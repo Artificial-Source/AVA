@@ -76,7 +76,7 @@ TuiTimerHandle TuiTimeoutHandler::register_timer(TuiTimer::Callback callback) /*
   }
   while (!next_timer_id_.compare_exchange_weak(timer_id, timer_id + 1, std::memory_order_relaxed));
   timers_ts::wat(timers_)->by_id.try_emplace(timer_id, std::move(callback));
-  return TuiTimerHandle(*this, timer_id);
+  return TuiTimerHandle({}, *this, timer_id);
 }
 
 void TuiTimeoutHandler::remove_timer(TuiTimerId timer_id) /*threadsafe-*/ const noexcept

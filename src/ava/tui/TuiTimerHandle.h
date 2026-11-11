@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ava/debug/print_members_on.h"
+#include "utils/Badge.h"
 
 #include <chrono>
 #include <cstdint>
@@ -82,14 +83,14 @@ class TuiTimerHandle
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 
+ public:
+  // After inserting timer_id: borrow tui_timeout_handler and assume exclusive responsibility for removing that timer before registry destruction.
+  // Only TuiTimeoutHandler may manufacture a handle for an ID it already owns.
+  TuiTimerHandle(utils::Badge<TuiTimeoutHandler>, TuiTimeoutHandler const& tui_timeout_handler, TuiTimerId timer_id) noexcept;
+
  private:
-  // The registry alone may manufacture a handle for an ID it already owns.
-  friend class TuiTimeoutHandler;
-  // After inserting timer_id: borrow tui_timeout_handler and assume exclusive responsibility
-  // for removing that timer before registry destruction.
-  TuiTimerHandle(TuiTimeoutHandler const& tui_timeout_handler, TuiTimerId timer_id) noexcept;
-  // With the borrowed registry alive: erase the timer then become
-  // empty. Used by destruction/move assignment so neither leaves a stale callback.
+  // With the borrowed registry alive: erase the timer then become empty.
+  // Used by destruction/move assignment so neither leaves a stale callback.
   void release() noexcept;
 };
 

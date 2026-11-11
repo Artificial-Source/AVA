@@ -8,7 +8,8 @@
 
 namespace ava::tui {
 
-TuiTimerHandle::TuiTimerHandle(TuiTimeoutHandler const& tui_timeout_handler, TuiTimerId timer_id) noexcept : registry_(&tui_timeout_handler), timer_id_(timer_id)
+TuiTimerHandle::TuiTimerHandle(utils::Badge<TuiTimeoutHandler>, TuiTimeoutHandler const& tui_timeout_handler, TuiTimerId timer_id) noexcept :
+  registry_(&tui_timeout_handler), timer_id_(timer_id)
 {
 }
 
