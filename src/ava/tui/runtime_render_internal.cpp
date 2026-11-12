@@ -113,16 +113,19 @@ RuntimeRenderer::RuntimeRenderer(TuiTimeoutHandler const& tui_timeout_handler, T
                                  terminal::Context* terminal_context)
     : presentation_(presentation), draft_state_(composer), terminal_context_(terminal_context), transcript_(presentation, composer), frontend_(frontend)
 {
+#if 0
   // Register while all callback targets are alive. The caller services the registry
   // only after construction; partially constructed handles retire on failure.
   frame_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeRenderer::frame_due);
   indicator_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeRenderer::indicator_due);
   autoscroll_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeRenderer::autoscroll_due);
   synchronize_timers();
+#endif
 }
 
 void RuntimeRenderer::synchronize_timers()
 {
+#if 0
   // A failed terminal write retires every render-related callback; deadlines must not keep waking a closing
   // session.
   if (frame_scheduler_.failed())
@@ -164,6 +167,7 @@ void RuntimeRenderer::synchronize_timers()
     else
       autoscroll_timer_.disarm();
   }
+#endif
 }
 
 void RuntimeRenderer::frame_due(std::chrono::steady_clock::time_point)
@@ -400,7 +404,9 @@ bool RuntimeRenderer::paint_for_handoff()
   if (frame_scheduler_.failed())
     return false;
   frame_scheduler_.discard_pending();
+#if 0
   frame_timer_.disarm();
+#endif
   armed_frame_deadline_.reset();
   pending_thaw_ = false;
   auto const succeeded = render_full(false);
@@ -499,7 +505,9 @@ bool RuntimeRenderer::paint_ready_frame()
   if (!kind)
     return true;
   auto const freeze_transcript_layout = !std::exchange(pending_thaw_, false);
+#if 0
   frame_timer_.disarm();
+#endif
   armed_frame_deadline_.reset();
   // Consume timer/deadline state before terminal output so a later invalidation starts a fresh pending frame;
   // then latch failure and reconcile remaining timers.

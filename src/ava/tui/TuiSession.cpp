@@ -110,8 +110,10 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
   branch_summary_.create_timers(tui_timeout_handler);
   subagent_workspace_.create_timers(tui_timeout_handler);
   mermaid_presentation_.create_timers(tui_timeout_handler, wakeup_);
+#if 0
   control_timer_ = tui_timeout_handler.create_timer(*this, &TuiSession::wake_for_control);
   control_timer_.arm_every(kControlObservationInterval, control_epoch);
+#endif
 }
 
 void TuiSession::wake_for_control(TuiTimerHandle::Clock::time_point)

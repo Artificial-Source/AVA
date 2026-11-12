@@ -691,8 +691,11 @@ bool is_direct_foreground_plugin_run_submission(std::string_view submitted)
 RuntimePluginUiCoordinator::RuntimePluginUiCoordinator(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, RuntimePresentationState& presentation)
     : presentation_(presentation),
       state_(std::make_shared<RuntimePluginUiCoordinatorState>(std::move(wakeup))),
-      runtime_token_(std::make_shared<int const>(1)),
+      runtime_token_(std::make_shared<int const>(1))
+#if 0
+      ,
       deadline_timer_(tui_timeout_handler.create_timer(*state_, &RuntimePluginUiCoordinatorState::expire))
+#endif
 {
 }
 
@@ -713,7 +716,9 @@ std::optional<TuiPluginUiEndpoint> RuntimePluginUiCoordinator::begin_submission(
   auto const generation = state_->begin({.plugin_id = binding->first, .command = binding->second, .invocation_id = std::move(invocation_id)}, deadline);
   if (!generation)
     return std::nullopt;
+#if 0
   deadline_timer_.arm_at(deadline);
+#endif
   std::weak_ptr<RuntimePluginUiCoordinatorState> weak_state = state_;
   // Copied endpoints can outlive the coordinator. A call pins transport only;
   // no endpoint captures screen data, timer, or coordinator references.
@@ -754,7 +759,9 @@ bool RuntimePluginUiCoordinator::cancel_unfittable_surfaces()
   // Close transport and release waiters before clearing their visible surfaces.
   // A buffered key can no longer authorize a choice in the discarded geometry.
   cancel_active();
+#if 0
   deadline_timer_.disarm();
+#endif
   presentation_.publish_plugin_dock(std::nullopt);
   presentation_.publish_plugin_modal(std::nullopt);
   return true;
@@ -765,8 +772,10 @@ TuiPluginUiPollResult RuntimePluginUiCoordinator::poll(bool host_modal_conflict)
   auto const geometry_changed = cancel_unfittable_surfaces();
   auto result = state_->poll(presentation_, host_modal_conflict);
   result.changed = result.changed || geometry_changed;
+#if 0
   if (!state_->active())
     deadline_timer_.disarm();
+#endif
   return result;
 }
 
@@ -865,14 +874,18 @@ void RuntimePluginUiCoordinator::cancel_active()
 
 void RuntimePluginUiCoordinator::finish_submission()
 {
+#if 0
   deadline_timer_.disarm();
+#endif
   state_->finish();
   static_cast<void>(presentation_.clear_plugin_surface());
 }
 
 void RuntimePluginUiCoordinator::shutdown()
 {
+#if 0
   deadline_timer_.disarm();
+#endif
   state_->shutdown();
   runtime_token_.reset();
   static_cast<void>(presentation_.clear_plugin_surface());

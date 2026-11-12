@@ -120,12 +120,14 @@ RuntimeActionController::RuntimeActionController(TuiFrontEnd& frontend, RuntimeP
 
 void RuntimeActionController::create_timers(TuiTimeoutHandler const& tui_timeout_handler, TuiTimerHandle::Clock::time_point epoch)
 {
+#if 0
   // Attach display discovery once before servicing this nonmoving controller.
   ASSERT(!display_reload_timer_.armed());
   if (display_reload_timer_.armed())
     return;
   display_reload_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeActionController::mark_display_reload_due);
   display_reload_timer_.arm_every(kDisplayReloadPollInterval, epoch);
+#endif
 }
 
 void RuntimeActionController::mark_display_reload_due(TuiTimerHandle::Clock::time_point)

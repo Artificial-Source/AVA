@@ -11,7 +11,7 @@ still apply to every change.
 Read `TuiFrontEnd::run` in [TuiFrontEnd.cpp](../../src/ava/tui/TuiFrontEnd.cpp) for the
 event loop, then [TuiSession.h](../../src/ava/tui/TuiSession.h) for ownership and
 `TuiSession::flush` in [TuiSession.cpp](../../src/ava/tui/TuiSession.cpp) for the work done per wakeup.
-Read [TuiTimeoutHandler.h](../../src/ava/tui/TuiTimeoutHandler.h) next for timer lifetimes.
+Read [TuiTimer.h](../../src/ava/tui/TuiTimer.h) next for how to use a timer and for timer lifetimes.
 These files coordinate work. Keep feature algorithms in the owners listed below.
 
 For a submitted message, follow `RuntimeSubmitController::submit`,
@@ -83,7 +83,8 @@ owner prepares a frame.
 | --- | --- |
 | `TuiFrontEnd` | Owns the TUI thread's `utils::threading::EventLoop`. `run()` is the only code that waits on it and dispatches its events; `terminate()` ends it. |
 | `TuiSession` | Composition, the order of work per wakeup, control decisions and transitions between owners. |
-| `TuiTimeoutHandler` | Member of `TuiFrontEnd`. Owns the timers, runs the due ones and reports the next deadline. It does not wait, own feature state or decode keys, and knows nothing about `TuiSession`. |
+| `TuiTimeoutHandler` | Member of `TuiFrontEnd`, found by timers through `TuiTimeoutHandler::instance()`. Keeps the running `TuiTimer`s sorted by expiration point, calls the callbacks of the expired ones and reports the next deadline. It does not own the timers, wait, own feature state or decode keys, and knows nothing about `TuiSession`. |
+| `TuiTimer` | A one-shot timer that its feature owns. Any thread may start and stop it; its callback is called by the TUI thread. |
 | `RuntimePresentationState` | The screen and sidebar projections. Readers get const views; features publish through named operations that preserve bounds and generations. |
 | `Composer` | Draft, cursor, selection, editing history, completion choices and Escape state. |
 | `RuntimeRenderer` | Frame scheduling, completion/layout caches and `TranscriptView`. It prepares layout around viewport changes. |
@@ -173,13 +174,13 @@ this distinction. A debug marker alone does not sanitize content.
 ## One wakeup of the loop
 
 `TuiFrontEnd::run` registers the terminal input descriptor, one notification
-event and one event for timers armed on other threads (see `TuiTimeoutHandler::attach`), then repeats:
+event and one event for timers started on other threads (see `TuiTimeoutHandler::attach`), then repeats:
 
-1. **Due timers.** `TuiTimeoutHandler::expire` dispatches the timers whose
-   deadlines are due, unless the session stopped them with `TuiTimeoutHandler::stop`.
-   Timer callbacks update their feature or request a frame. Running this before the wait
-   also catches deadlines that passed while the previous events were handled. When nothing
-   is due it only looks at the earliest deadline.
+1. **Expired timers.** `TuiTimeoutHandler::expire` calls the callbacks of the timers that
+   expired, earliest first. After the session called `TuiTimeoutHandler::stop` no timer is
+   running anymore. Timer callbacks update their feature or request a frame. Running this before the wait
+   also catches timers that expired while the previous events were handled. When nothing
+   expired it only looks at the first running timer.
 2. **Flush.** `TuiSession::flush` does the remaining work, for now still by
    checking every mailbox:
    1. **Control.** Observe signals, terminal closure, descriptor errors and recorded
@@ -199,19 +200,20 @@ event and one event for timers armed on other threads (see `TuiTimeoutHandler::a
       ncurses that do not make the descriptor readable, or a bounded event backlog),
       notify the session's own wakeup so that the next wait returns immediately.
 3. **Wait.** Sleep until terminal input is ready, a producer notifies, or the
-   earliest armed timer deadline passes. `expire` returns that deadline; for as long as
-   the flush above exists, which may arm timers, `run` asks `TuiTimeoutHandler::next_deadline`
-   again instead. Both record the deadline, so that a timer that another thread arms before it
-   wakes the TUI thread. A deadline in the past, armed during this turn, makes the wait a poll.
+   first running timer expires. `expire` returns that deadline; for as long as
+   the flush above exists, which may start timers, `run` asks `TuiTimeoutHandler::next_deadline`
+   again instead. Both record the deadline, so that a timer that another thread starts, to expire
+   before it, wakes the TUI thread. A deadline in the past, of a timer that was started during this
+   turn, makes the wait a poll.
    The only way out of the loop is the `terminated` status set by `terminate()`.
 4. **Dispatch.** Pass input readiness, including hangup and error, to
    `TuiTerminalInputHandler::input_ready` and notifications to
    `TuiNotificationHandler::notified`. For now these two handlers only forward
-   to `TuiSession`. The event of a timer armed on another thread needs no handling:
+   to `TuiSession`. The event of a timer started on another thread needs no handling:
    step 1 of the next turn takes the new deadline into account.
 
-There is no second timer/application pass after painting. A timer that becomes
-due during input or paint is dispatched at the start of the next turn, after a wait that does not sleep.
+There is no second timer/application pass after painting. A timer that expires
+during input or paint is called at the start of the next turn, after a wait that does not sleep.
 Scheduled frames normally use a 16 ms interval from the previous completed paint;
 explicit urgent redraws and terminal handoffs have their own immediate paths.
 Once the session stopped it does no more work; it waits for the termination.
@@ -415,30 +417,33 @@ plugin dialog does not grant access to mutable session or permission state.
 
 ### Add a timer
 
-1. Let the feature own a `TuiTimerHandle`. Construct the registry before that feature;
-   declare the handle after the state its callback uses. Create the timer with
-   `timer_registry.create_timer(*this, &Owner::callback)` at a stable object address.
-   Creating it does not invoke the callback. Any thread that has a
-   `TuiTimeoutHandler const&` may do this, and the handle's owner may arm and disarm it on
-   any thread. Arming on another thread wakes the TUI thread only when the new deadline is
-   earlier than the one it sleeps until; disarming never wakes it.
-2. Use `arm_at` for an absolute one-shot deadline or `arm_every` for a positive
-   interval. In the callback, mark work due or request a frame, then return.
+1. Let the feature own a `TuiTimer`, constructed with its callback or default constructed.
+   A timer can not be copied or moved, so the feature needs a stable address. Declare the timer
+   after the state that its callback uses. Any thread may construct a timer; nothing is
+   registered until it is started.
+2. Call `start(interval)` to have the callback called once, by the TUI thread, after that
+   interval. While the timer is running only `stop` and `has_expired` may be called on it.
+   Starting it on another thread wakes the TUI thread when the timer expires before the
+   deadline that it sleeps until. There is no repeating timer: a callback that wants to be
+   called again restarts its timer with `start(interval)`.
+3. In the callback, mark work due or request a frame, then return.
    For work that calls the frontend or other features, add a service method and
    call it from `TuiSession::service_presentations` or the appropriate existing
    application-update owner. See
    [BranchSummaryOperation](../../src/ava/tui/BranchSummaryOperation.cpp).
-3. Disarm before callback dependencies are destroyed. `disarm()` clears the
-   deadline; destroying the handle removes the timer. Neither joins a worker.
-   The target must stay alive until any callback already running has returned.
-4. Extend [timer registry tests](../../tests/tui_timer_registry_tests.cpp) for scheduling
-   rules, or feature tests for the work it triggers. Use supplied clock values
-   to check deadlines rather than relying on how quickly the test machine runs.
+4. Call `stop` before what the callback uses is destroyed. It returns true when it prevented
+   the callback. When it returns false the callback was called or is being called: call
+   `wait_for_possible_expire_to_finish` before destroying anything that it uses, unless you
+   are on the TUI thread. The destructor of the timer does both, but by then the rest of
+   the feature may already be half destroyed. Never destroy a timer from its own callback.
+5. Extend [timer registry tests](../../tests/tui_timer_registry_tests.cpp) for scheduling
+   rules, or feature tests for the work it triggers.
 
-Timer dispatch copies timer IDs and generations before invoking callbacks.
-A callback can rearm, disarm or remove timers; stale entries from that
-pass are skipped. Repeating timers skip missed ticks rather than replay a burst.
-Do not decode input, paint, handle signals, recursively service timers or wait
+The comment above `class TuiTimer` in [TuiTimer.h](../../src/ava/tui/TuiTimer.h) lists everything
+that is and is not allowed, per thread and inside the callback.
+`TuiTimeoutHandler::expire` takes the expired timers out of the running timers one at a time and
+calls each callback without holding a lock, so a callback can start, stop and destroy other timers.
+Do not decode input, paint, handle signals, call `TuiTimeoutHandler::expire` or wait
 inside a callback.
 
 ## Validation and limits

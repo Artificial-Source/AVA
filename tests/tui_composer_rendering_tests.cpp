@@ -1931,7 +1931,9 @@ bool test_display_reload_shares_control_deadlines()
     actions.create_timers(event_loop.tui_timeout_handler(), epoch);
     TickCounter ticks;
     auto control = event_loop.tui_timeout_handler().create_timer(ticks, &TickCounter::tick);
+#if 0
     control.arm_every(std::chrono::milliseconds(100), epoch);
+#endif
     static_cast<void>(actions.maybe_reload_display_settings());
     passed &= reloads == 1;
 

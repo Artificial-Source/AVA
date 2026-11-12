@@ -8,6 +8,7 @@
 
 namespace ava::tui {
 
+#if 0
 TuiTimerHandle::TuiTimerHandle(utils::Badge<TuiTimeoutHandler>, TuiTimeoutHandler const& tui_timeout_handler, TuiTimerId timer_id) noexcept :
   registry_(&tui_timeout_handler), timer_id_(timer_id)
 {
@@ -72,5 +73,6 @@ void TuiTimerHandle::arm_every(Clock::duration interval, Clock::time_point now)
   if (registry_)
     registry_->arm_timer_every(timer_id_, interval, now);
 }
+#endif
 
 } // namespace ava::tui

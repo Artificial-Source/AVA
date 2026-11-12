@@ -48,9 +48,11 @@ RuntimePromptCoordinator::RuntimePromptCoordinator(TuiFrontEnd const& frontend, 
       session_grants_(session_grants),
       renderer_(renderer),
       selectors_(selectors),
-      wakeup_(std::move(wakeup)),
+      wakeup_(std::move(wakeup)) //,
+#if 0
       auto_resolution_timer_(tui_timeout_handler.create_timer(*this, &RuntimePromptCoordinator::mark_auto_resolution_due)),
       wheel_expiry_timer_(tui_timeout_handler.create_timer(*this, &RuntimePromptCoordinator::expire_wheel_suppression))
+#endif
 {
 }
 
@@ -358,7 +360,9 @@ std::optional<RuntimePromptCoordinator::QuestionResult> RuntimePromptCoordinator
   if (prompt.auto_resolve)
   {
     auto_resolution_due_ = true;
+#if 0
     auto_resolution_timer_.arm_every(std::chrono::milliseconds{100});
+#endif
   }
   return std::nullopt;
 }
@@ -586,15 +590,19 @@ void RuntimePromptCoordinator::expire_wheel_suppression(TuiTimerHandle::Clock::t
 
 void RuntimePromptCoordinator::suppress_wheel_input()
 {
+#if 0
   wheel_suppression_deadline_ = TuiTimerHandle::Clock::now() + WheelBurstGovernor::kAcceptedEventInterval;
   wheel_expiry_timer_.arm_at(*wheel_suppression_deadline_);
+#endif
 }
 
 RuntimePromptCoordinator::ClaimedPromptRequest RuntimePromptCoordinator::retire_active_callbacks()
 {
   input_quarantined_ = false;
+#if 0
   auto_resolution_timer_.disarm();
   wheel_expiry_timer_.disarm();
+#endif
   auto_resolution_due_ = false;
   wheel_suppression_deadline_.reset();
   wheel_governor_.reset();
@@ -753,7 +761,9 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_input(RuntimeInput const& 
       return PromptServiceOutcome::Active;
     if (input.resize)
     {
+#if 0
       wheel_expiry_timer_.disarm();
+#endif
       expire_wheel_suppression(TuiTimerHandle::Clock::now());
       if (!renderer_.render())
       {
@@ -771,7 +781,9 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_input(RuntimeInput const& 
     if (key != terminal::Key::MouseWheelUp && key != terminal::Key::MouseWheelDown)
     {
       wheel_suppression_deadline_.reset();
+#if 0
       wheel_expiry_timer_.disarm();
+#endif
     }
     if (!wheel_governor_.accept_input(key))
       return PromptServiceOutcome::Active;

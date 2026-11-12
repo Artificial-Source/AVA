@@ -100,7 +100,9 @@ void RuntimeMermaidPresentationController::create_timers(TuiTimeoutHandler const
   // Supply set_completion_notifier before attaching any nonempty bridge, even
   // while disabled; otherwise accepted work can finish without waking its owner.
   ASSERT((!bridge_.enqueue && !bridge_.cancel && !bridge_.drain) || bridge_.set_completion_notifier);
+#if 0
   retry_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeMermaidPresentationController::mark_retry_due);
+#endif
   if (bridge_.set_completion_notifier)
   {
     bridge_.set_completion_notifier([ready = completion_ready_, wakeup = std::move(wakeup)]() noexcept {
@@ -115,6 +117,7 @@ void RuntimeMermaidPresentationController::create_timers(TuiTimeoutHandler const
 
 void RuntimeMermaidPresentationController::synchronize_retry_timer()
 {
+#if 0
   if (shutdown_ || !bridge_busy_)
   {
     retry_timer_.disarm();
@@ -127,6 +130,7 @@ void RuntimeMermaidPresentationController::synchronize_retry_timer()
     retry_timer_.arm_at(*retry_at_);
     retry_delay_ = std::chrono::milliseconds(250);
   }
+#endif
 }
 
 void RuntimeMermaidPresentationController::mark_retry_due(TuiTimerHandle::Clock::time_point)
@@ -470,7 +474,9 @@ void RuntimeMermaidPresentationController::shutdown() noexcept
   shutdown_ = true;
   // Retire TUI retry callbacks first. Unregistration prevents future stored callbacks, but independently copied
   // shared/weak notifications may safely finish later.
+#if 0
   retry_timer_.disarm();
+#endif
   retry_at_.reset();
   if (bridge_.set_completion_notifier)
   {

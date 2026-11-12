@@ -113,8 +113,10 @@ class RuntimePluginUiCoordinator final
   // Coordinator's shared identity is exposed weakly in endpoints. Reset at shutdown
   // invalidates lifetime checks without keeping the coordinator or screen data alive.
   std::shared_ptr<void const> runtime_token_;
+#if 0
   // TUI timer targets the retained state; disarm before shutdown releases state.
   TuiTimerHandle deadline_timer_;
+#endif
 };
 
 }  // namespace ava::tui

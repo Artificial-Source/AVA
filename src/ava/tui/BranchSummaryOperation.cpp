@@ -22,9 +22,11 @@ BranchSummaryOperation::BranchSummaryOperation(BranchSummaryActions& frontend, R
 
 void BranchSummaryOperation::create_timers(TuiTimeoutHandler const& tui_timeout_handler)
 {
+#if 0
   discovery_timer_ = tui_timeout_handler.create_timer(*this, &BranchSummaryOperation::discover_progress);
   if (active_)
     discovery_timer_.arm_every(std::chrono::milliseconds{250});
+#endif
 }
 
 std::optional<BranchSummaryOutcome> BranchSummaryOperation::service_if_due()
@@ -106,7 +108,9 @@ BranchSummaryOutcome BranchSummaryOperation::settle(TuiBranchSummarySnapshot con
                                 : runtime_views::branch_summary_terminal_status(operation));
   active_ = false;
   discovery_due_ = false;
+#if 0
   discovery_timer_.disarm();
+#endif
   phase_ = operation.phase;
   if (exit_requested)
   {
@@ -182,8 +186,10 @@ BranchSummaryOutcome BranchSummaryOperation::start(SelectListView session_view, 
   prior_selected_index_ = selected_index;
   selected_source_value_ = std::move(selected_value);
   auto const outcome = consume(*prepared);
+#if 0
   if (active_)
     discovery_timer_.arm_every(std::chrono::milliseconds{250});
+#endif
   return outcome;
 }
 

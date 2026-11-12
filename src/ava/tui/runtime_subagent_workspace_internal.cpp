@@ -71,9 +71,11 @@ RuntimeSubagentWorkspaceController::~RuntimeSubagentWorkspaceController()
 
 void RuntimeSubagentWorkspaceController::create_timers(TuiTimeoutHandler const& tui_timeout_handler)
 {
+#if 0
   discovery_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeSubagentWorkspaceController::discover_progress);
   if (active())
     discovery_timer_.arm_every(kPollInterval);
+#endif
 }
 
 bool RuntimeSubagentWorkspaceController::service_if_due()
@@ -163,15 +165,19 @@ bool RuntimeSubagentWorkspaceController::open_selector(Clock::time_point now)
   }
   selector_.freeze_underlying_transcript_layout = true;
   selector_.selected_item_index = clamp_select_list_selection(selector_, selector_.selected_item_index);
+#if 0
   // Start discovery only after local mode/checkpoint state is coherent, then publish the complete selector.
   discovery_timer_.arm_every(kPollInterval, now);
+#endif
   publish();
   return true;
 }
 
 void RuntimeSubagentWorkspaceController::close()
 {
+#if 0
   discovery_timer_.disarm();
+#endif
   discovery_due_ = false;
   mode_ = Mode::Closed;
   selector_ = {};

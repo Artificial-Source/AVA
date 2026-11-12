@@ -1,19 +1,167 @@
 #include "sys.h"
 #include "TuiTimeoutHandler.h"
 
-#include <atomic>
-#include <limits>
 #include <optional>
-#include <stdexcept>
 #include <thread>
 #include <utility>
-#include <vector>
 #include "debug.h"
 #if CW_DEBUG
 #include "utils/at_scope_end.h"
 #endif
 
 namespace ava::tui {
+
+//static
+TuiTimeoutHandler* TuiTimeoutHandler::s_instance = nullptr;
+
+bool TuiTimeoutHandler::Timers::must_wake_for(Clock::time_point expiration_point)
+{
+  // The TUI thread is awake when it starts a timer itself, and calls `expire` or `next_deadline` before it sleeps again.
+  if (expiration_point >= sleeping_until || std::this_thread::get_id() == tui_thread)
+    return false;
+  // The TUI thread will call `expire` after this wakeup, which records a new sleeping_until.
+  sleeping_until = Clock::time_point::min();
+  return true;
+}
+
+std::optional<TuiTimeoutHandler::Clock::time_point> TuiTimeoutHandler::Timers::record_sleep() noexcept
+{
+  std::optional<Clock::time_point> deadline;
+  if (!running.empty())
+    deadline = running.begin()->first.first;
+  sleeping_until = deadline.value_or(Clock::time_point::max());
+  return deadline;
+}
+
+TuiTimeoutHandler::TuiTimeoutHandler()
+{
+  // There can only be one TuiTimeoutHandler at a time: timers find it through instance().
+  // Destroy the previous TuiFrontEnd (or test fixture) before constructing another one.
+  ASSERT(s_instance == nullptr);
+  s_instance = this;
+}
+
+TuiTimeoutHandler::~TuiTimeoutHandler()
+{
+#if CW_DEBUG
+  // Do not destroy the TuiTimeoutHandler from a timer callback.
+  ASSERT(!inside_expire_);
+#endif
+  // Timers that are still running never expire anymore. Mark them as stopped, so that stopping
+  // or destroying them later does not use this object.
+  stop();
+  s_instance = nullptr;
+}
+
+void TuiTimeoutHandler::attach(TuiWakeup wakeup)
+{
+  timers_ts::wat timers_w(timers_);
+  timers_w->tui_thread = std::this_thread::get_id();
+  timers_w->wakeup = std::move(wakeup);
+}
+
+void TuiTimeoutHandler::stop() noexcept
+{
+  timers_ts::wat timers_w(timers_);
+  timers_w->stopped = true;
+  // A timer whose owner is stopping it at this moment is stopped already; its call to `cancel` then finds nothing.
+  // The owner of a timer can not destroy it before we are done with it: either its TuiTimer::stop is still
+  // waiting in `cancel` for the lock that we hold, or it found the state that we set here, after which we no longer use the timer.
+  for (auto const& running_timer : timers_w->running)
+    running_timer.second->set_stopped({});
+  timers_w->running.clear();
+  // No timer expires anymore, so there is no point in waking the TUI thread for one.
+  timers_w->sleeping_until = Clock::time_point::min();
+}
+
+std::optional<TuiTimeoutHandler::Clock::time_point> TuiTimeoutHandler::expire(Clock::time_point now)
+{
+#if CW_DEBUG
+  // Do not call expire from a timer callback; start a timer with a zero interval to get called in the next turn of the loop instead.
+  ASSERT(!inside_expire_);
+  inside_expire_ = true;
+  auto&& reset_inside_expire = at_scope_end([this]() { inside_expire_ = false; });
+#endif
+
+  // Take the expired timers out one at a time, because every callback can start, stop and destroy any other timer.
+  // This ends: a timer that a callback starts expires after now, unless the clock did not advance since now was taken.
+  for (;;)
+  {
+    TuiTimer* timer;
+    TuiTimer::ExpiredStart expired_start;
+    {
+      timers_ts::wat timers_w(timers_);
+      auto const first = timers_w->running.begin();
+      // The common case: nothing expired (anymore), so record and return the next deadline under this same lock.
+      if (first == timers_w->running.end() || first->first.first > now)
+        return timers_w->record_sleep();
+      timer = first->second;
+      // This is where is decided whether the callback is called: under the lock, so that the timer can not be
+      // stopped and started again between taking it out and calling its callback.
+      expired_start = timer->expired_start({});
+      // If TuiTimer::stop was first then forget the timer: its owner may destroy it as soon as we release the lock.
+      if (expired_start != TuiTimer::ExpiredStart::try_again)
+        timers_w->running.erase(first);
+    }
+    if (expired_start == TuiTimer::ExpiredStart::call_expire)
+    {
+      // `expired_start` keeps the timer alive until this returns. No lock is held: see above.
+      timer->expire({});
+    }
+    else if (expired_start == TuiTimer::ExpiredStart::try_again)
+    {
+      // Another thread holds the mutex of the timer, without waiting for anything; give it the chance to release it.
+      std::this_thread::yield();
+    }
+  }
+}
+
+std::optional<TuiTimeoutHandler::Clock::time_point> TuiTimeoutHandler::next_deadline() noexcept
+{
+  return timers_ts::wat(timers_)->record_sleep();
+}
+
+void TuiTimeoutHandler::push(utils::Badge<TuiTimer>, TuiTimer& timer, Clock::time_point expiration_point) /*threadsafe-*/ const
+{
+  // Notify after releasing the lock; an inert token does nothing.
+  TuiWakeup wakeup;
+  {
+    timers_ts::wat timers_w(timers_);
+    // TuiTimer::start asserts that the timer is not running. Should it be running anyway, then stop it first:
+    // two entries for one timer would leave a dangling pointer behind when that timer is destroyed.
+    if (timer.is_running({}))
+    {
+      timers_w->running.erase(Timers::key_type{timer.get_expiration_point(), timer.sequence({})});
+      timer.set_stopped({});
+    }
+    if (timers_w->stopped)
+    {
+      timer.set_stopped({});
+      return;
+    }
+    std::uint64_t const sequence = timers_w->next_sequence++;
+    timers_w->running.emplace(Timers::key_type{expiration_point, sequence}, &timer);
+    // Only now that the timer was added: when emplace throws the timer is not running.
+    timer.set_running({}, expiration_point, sequence);
+    if (timers_w->must_wake_for(expiration_point))
+      wakeup = timers_w->wakeup;
+  }
+  wakeup.notify();
+}
+
+void TuiTimeoutHandler::cancel(utils::Badge<TuiTimer>, TuiTimer const& timer) /*threadsafe-*/ const noexcept
+{
+  timers_ts::wat timers_w(timers_);
+  // The key of timer is read under the lock, under which TuiTimer::set_running wrote it.
+  // Nothing is erased when `expire` or `stop` took the timer out first, which is fine.
+  timers_w->running.erase(Timers::key_type{timer.get_expiration_point(), timer.sequence({})});
+}
+
+} // namespace ava::tui
+
+#if 0
+// Fragments of the previous implementation, which kept TuiTimer objects by ID and handed out TuiTimerHandle's.
+// Kept for reference until every user is ported.
 
 void TuiTimeoutHandler::Timers::reindex(by_id_type::iterator timer, std::optional<Clock::time_point> old_deadline)
 {
@@ -58,11 +206,8 @@ std::optional<TuiTimeoutHandler::Clock::time_point> TuiTimeoutHandler::Timers::r
   return deadline;
 }
 
-TuiTimeoutHandler::~TuiTimeoutHandler()
-{
   // Destroy every TuiTimerHandle before its registry, including disarmed handles; declare the registry before its clients.
   ASSERT(timers_ts::crat(timers_)->by_id.empty());
-}
 
 TuiTimerHandle TuiTimeoutHandler::register_timer(TuiTimer::Callback callback) /*threadsafe-*/ const
 {
@@ -142,22 +287,12 @@ void TuiTimeoutHandler::arm_timer_every(TuiTimerId timer_id, Clock::duration int
   arm_timer(timer_id, [interval, now](TuiTimer& timer) { timer.arm_every(interval, now); });
 }
 
-void TuiTimeoutHandler::attach(TuiWakeup wakeup)
-{
-  timers_ts::wat timers_w(timers_);
   timers_w->tui_thread = std::this_thread::get_id();
-  timers_w->wakeup = std::move(wakeup);
-}
 
-void TuiTimeoutHandler::stop() noexcept
-{
   stopping_ = true;
   // No timer runs anymore, so there is no point in waking the TUI thread for one.
   timers_ts::wat(timers_)->sleeping_until = Clock::time_point::min();
-}
 
-std::optional<TuiTimeoutHandler::Clock::time_point> TuiTimeoutHandler::expire(Clock::time_point now)
-{
 #if CW_DEBUG
   // Do not call expire from a timer callback; arm it for the next loop turn instead.
   ASSERT(!inside_expire_);
@@ -206,7 +341,6 @@ std::optional<TuiTimeoutHandler::Clock::time_point> TuiTimeoutHandler::expire(Cl
   if (stopping_)
     return std::nullopt;
   return timers_ts::wat(timers_)->record_sleep();
-}
 
 std::optional<TuiTimeoutHandler::Clock::time_point> TuiTimeoutHandler::next_deadline() noexcept
 {
@@ -222,5 +356,4 @@ bool TuiTimeoutHandler::has_due_work(Clock::time_point now) noexcept
   timers_ts::crat timers_r(timers_);
   return !timers_r->by_deadline.empty() && timers_r->by_deadline.begin()->first <= now;
 }
-
-} // namespace ava::tui
+#endif

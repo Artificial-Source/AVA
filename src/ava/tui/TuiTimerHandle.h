@@ -11,8 +11,10 @@ namespace ava::tui {
 
 class TuiTimeoutHandler;
 
+#if 0
 // Identifies one TuiTimer in its TuiTimeoutHandler; IDs are never reused.
 using TuiTimerId = std::uint64_t;
+#endif
 
 // Move-only handle owned by the feature whose callback TuiTimeoutHandler stores.
 //
@@ -28,6 +30,11 @@ using TuiTimerId = std::uint64_t;
 // Moving transfers responsibility for removing the timer without changing its callback target.
 class TuiTimerHandle
 {
+ public:
+  // Share the registry's monotonic time domain for every arm operation.
+  using Clock = std::chrono::steady_clock;
+
+#if 0
  private:
   // Borrowed stable registry address, changed only by moves/release.
   // Null means empty; a nonnull pointer must stay valid until this timer is removed.
@@ -37,9 +44,6 @@ class TuiTimerHandle
   TuiTimerId timer_id_ = 0;
 
  public:
-  // Share the registry's monotonic time domain for every arm operation.
-  using Clock = std::chrono::steady_clock;
-
   // Create an empty handle; scheduling calls remain harmless no-ops.
   TuiTimerHandle() = default;
   // Before the registry dies: remove this timer, even if disarmed.
@@ -80,9 +84,11 @@ class TuiTimerHandle
   // Require a positive interval and schedule the first tick after now.
   // Dispatch skips missed ticks while keeping the original cadence; empty is harmless.
   void arm_every(Clock::duration interval, Clock::time_point now = Clock::now());
+#endif
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 
+#if 0
  public:
   // After inserting timer_id: borrow tui_timeout_handler and assume exclusive responsibility for removing that timer before registry destruction.
   // Only TuiTimeoutHandler may manufacture a handle for an ID it already owns.
@@ -92,6 +98,7 @@ class TuiTimerHandle
   // With the borrowed registry alive: erase the timer then become empty.
   // Used by destruction/move assignment so neither leaves a stale callback.
   void release() noexcept;
+#endif
 };
 
 } // namespace ava::tui

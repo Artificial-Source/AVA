@@ -51,9 +51,11 @@ class Spinner
   // TUI-thread phase seeded by start and incremented by tick; the consumer maps
   // this running counter to a glyph, so stopping preserves the current animation.
   std::size_t frame_ = 0;
+#if 0
   // TUI-thread RAII handle borrowing this owner; declared last so destruction
   // removes its callback before frame_ and publish_frame_ are released.
   TuiTimerHandle timer_;
+#endif
 };
 
 } // namespace ava::tui
