@@ -18,12 +18,8 @@ class TuiTimeoutHandler;
 
 // TuiTimer
 //
-// A one-shot timer: `start` it with an interval and the TUI thread calls its callback once,
-// after that interval has passed, unless the timer is stopped first.
-//
-// The API, and the way it is made thread-safe (an atomic state plus a mutex that is held while
-// the callback is being called), follow threadpool::Timer.
-// TuiTimeoutHandler takes the role of threadpool::RunningTimers.
+// A one-shot timer: `start` it with an interval and the TUI thread calls its callback once after
+// that interval has passed, unless the timer is stopped first.
 //
 // Usage:
 //
@@ -38,9 +34,22 @@ class TuiTimeoutHandler;
 //     // The callback was not called and will not be called: the timer is not running anymore.
 //   }
 //
-// A timer is "running" from the moment that `start` added it to the running timers of TuiTimeoutHandler
-// until either the TUI thread takes it out again in order to call its callback, or it is stopped; whichever
-// happens first. Hence for every `start` the callback is called at most once, and never after `stop` returned true.
+// TuiTimer has the following public member functions:
+//
+//   void start(Clock::duration interval);
+//   void start(Clock::duration interval, std::function<void()> callback);
+//   bool stop() noexcept;
+//
+//   void wait_for_possible_expire_to_finish();
+//   std::function<void()> release_callback();
+//
+//   static Clock::time_point now();
+//   utils::FuzzyBool has_expired() const;
+//   Clock::time_point get_expiration_point() const;
+//
+// A timer is "running" from the moment that `start` added it to the running timers of TuiTimeoutHandler until either
+// the TUI thread takes it out again in order to call its callback, or it is stopped; whichever happens first.
+// Hence for every `start` the callback is called exactly once, or never if a call to `stop` returned true.
 //
 // What is allowed, and when:
 //
@@ -68,15 +77,22 @@ class TuiTimeoutHandler;
 //   The timer is no longer running when its callback is called. The callback of a timer may
 //     - restart that timer with `start(interval)`,
 //     - call its `get_expiration_point`, `has_expired` (returns WasFalse) and `stop` (returns false),
+//     - take its own callback away with `release_callback` (see there for what that implies),
 //     - construct, start, stop and destroy other timers.
 //   It may not
 //     - destroy that timer,
-//     - call its `start(interval, callback)`, `release_callback` or `wait_for_possible_expire_to_finish`.
+//     - call its `start(interval, callback)` or `wait_for_possible_expire_to_finish`.
 //   Each of those waits until the callback returned, hence would wait forever.
 //
-// * For the same reason `start(interval, callback)`, `release_callback`, `wait_for_possible_expire_to_finish`
-//   and the destructor block while the callback is being called. Do not call them while holding a lock
-//   that the callback locks too.
+// * For the same reason `start(interval, callback)`, `wait_for_possible_expire_to_finish` and the destructor
+//   block while the callback is being called. Do not call them while holding a lock that the callback locks too.
+//
+// * `release_callback` does not wait for the callback to return. Outside the callback, call it only after
+//   making sure that the timer is not running and its callback is not being called either:
+//     if (!timer.stop())
+//       timer.wait_for_possible_expire_to_finish();
+//   Afterwards no other thread can start the timer again: that would require it to be synchronized with this
+//   thread already, otherwise it could just as well have started the running timer, which is not allowed.
 //
 // * When the callback restarts its timer, then other threads can no longer tell what `stop` returning false
 //   means: the callback may be about to start the timer again. Let such a callback test a flag of your own
@@ -211,8 +227,13 @@ class TuiTimer
 
   // Take the callback out of the timer and return it; destroying the returned object destroys whatever the callback holds.
   //
-  // The timer may not be running. This waits for a still being called callback to return:
-  // do not call this from the callback of this timer.
+  // The timer may not be running. This may be called from the callback of this timer itself.
+  // Any other caller must make sure first that the callback is not being called either, by calling `stop`,
+  // followed by `wait_for_possible_expire_to_finish` if that returned false; this does not wait for it.
+  // When called from the callback, the returned object is the one that is being called: the callback may not
+  // use what it holds (its captures) anymore once the returned object was destroyed, which happens at the end
+  // of the full expression when the result is discarded. Keep the result alive until the callback returns
+  // when that is a problem.
   // Afterwards the timer has no callback anymore; pass a new one to `start`.
   [[nodiscard]] std::function<void()> release_callback();
 
@@ -276,78 +297,5 @@ class TuiTimer
   friend std::ostream& operator<<(std::ostream& os, std::atomic<State> const& state);
 #endif
 };
-
-#if 0
-// The previous TuiTimer, which TuiTimerHandle and TuiTimeoutHandler used. Kept for reference until every user is ported.
-
-// Stored by value in TuiTimeoutHandler's map.
-//
-// This class is not thread-safe, and its const members are const in the C++ sense only.
-// It is safe anyway because a TuiTimer can only be reached through TuiTimeoutHandler::timers_,
-// so every access, from whichever thread, happens under that map's lock.
-// Only the callback, invoked by TuiTimeoutHandler::expire, is bound to the TUI thread.
-//
-// TuiTimerHandle operations update its schedule; the registry snapshots its generation to
-// reject work changed by an earlier callback. prepare_dispatch copies the callback
-// and advances/disarms the schedule before invocation, so removing a timer
-// inside a callback is safe. Callback targets must survive the executing call as
-// well as their handle; destroying this record does not destroy borrowed targets.
-class TuiTimer
-{
- public:
-  // Use the same monotonic clock as the registry and public timer handles.
-  using Clock = std::chrono::steady_clock;
-  // Callback, run on the TUI thread, that updates feature state or requests a frame. It must not
-  // paint, poll input, run session control checks, wait or recursively dispatch timers. Its target
-  // stays alive until the callback returns.
-  using Callback = std::function<void(Clock::time_point)>;
-
-  // Own a nonempty binding in a disarmed record. The binding's borrowed
-  // targets must survive removal of this timer and any copied invocation in progress.
-  explicit TuiTimer(Callback callback);
-  // Read the revision used to reject a stale due-work snapshot; this
-  // does not retain the record, so dispatch must look up its ID again before use.
-  [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
-  // Copy the current wake deadline; absence means disarmed. Later
-  // scheduling changes may invalidate this value, so callers retain no reference.
-  [[nodiscard]] std::optional<Clock::time_point> deadline() const noexcept { return deadline_; }
-  // Check whether the deadline is due at now without changing the schedule
-  // or running the callback; the registry rechecks after earlier callbacks have run.
-  [[nodiscard]] bool due(Clock::time_point now) const noexcept;
-  // Remove deadline/repetition and advance the generation so a saved
-  // due entry cannot fire; preserve the callback so this timer can be armed again.
-  void disarm() noexcept;
-  // Replace any repeating/one-shot schedule and advance generation.
-  // A deadline at or before now becomes eligible on the next dispatch pass.
-  void arm_at(Clock::time_point deadline);
-  // Arm once relative to now, mapping nonpositive delay to now and
-  // overflow to time_point::max; invalidates old dispatch work through arm_at.
-  void arm_after(Clock::duration delay, Clock::time_point now);
-  // Require a positive interval and replace the schedule, first due
-  // after now. Invalidates old work; invalid intervals disarm in nonasserting builds.
-  void arm_every(Clock::duration interval, Clock::time_point now);
-  // After checking due(now) and the saved generation: copy the binding,
-  // advance generation and disarm one shots or advance repeats beyond now. The copy
-  // may run after this record is removed, provided its target stays alive through return.
-  [[nodiscard]] Callback prepare_dispatch(Clock::time_point now);
-
-  AVA_DEBUG_PRINT_MEMBERS_ON
-
- private:
-  // Binding installed on construction and copied for dispatch. It owns
-  // the callable, not the lifetime of create_timer's borrowed target.
-  Callback callback_;
-  // Scheduling methods set/clear the next eligible time; prepare_dispatch clears
-  // one shots or advances repeats before the callback is allowed to mutate the registry.
-  std::optional<Clock::time_point> deadline_;
-  // Records positive repeat cadence, or zero for one shot/disarmed.
-  // Dispatch skips missed periods instead of calling back once per missed tick.
-  Clock::duration interval_{};
-  // Incremented on every arm/disarm and prepare_dispatch. The registry
-  // snapshots (id, generation) before callbacks, then skips entries changed by earlier
-  // callbacks; no callback retains a registry iterator across an invocation.
-  std::uint64_t generation_ = 0;
-};
-#endif
 
 } // namespace ava::tui
