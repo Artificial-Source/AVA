@@ -127,13 +127,6 @@ void TuiTimeoutHandler::push(utils::Badge<TuiTimer>, TuiTimer& timer, Clock::tim
   TuiWakeup wakeup;
   {
     timers_ts::wat timers_w(timers_);
-    // TuiTimer::start asserts that the timer is not running. Should it be running anyway, then stop it first:
-    // two entries for one timer would leave a dangling pointer behind when that timer is destroyed.
-    if (timer.is_running({}))
-    {
-      timers_w->running.erase(Timers::key_type{timer.get_expiration_point(), timer.sequence({})});
-      timer.set_stopped({});
-    }
     if (timers_w->stopped)
     {
       timer.set_stopped({});

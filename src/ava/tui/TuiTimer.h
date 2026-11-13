@@ -27,12 +27,19 @@ class TuiTimeoutHandler;
 //   ...
 //   timer.start(std::chrono::milliseconds(250));
 //   // The timer is running now: do not access it anymore until its callback is called.
-//   ...
-//   // Except that it may be stopped before that happens:
+//
+// Except that it may be stopped before that happens:
+//
 //   if (timer.stop())
 //   {
-//     // The callback was not called and will not be called: the timer is not running anymore.
+//     // The callback was never called and will not be called: the timer is not running anymore.
 //   }
+//
+// Or alternatively:
+//
+//   if (!timer.stop())
+//     timer.wait_for_possible_expire_to_finish();
+//   // Callback will not be called anymore: the timer is not running anymore.
 //
 // TuiTimer has the following public member functions:
 //
@@ -267,9 +274,6 @@ class TuiTimer
   // Called for a timer that is in the running timers, when TuiTimeoutHandler removes it without expiring it,
   // and for a timer that is not running, when TuiTimeoutHandler refuses to add it.
   void set_stopped(utils::Badge<TuiTimeoutHandler>);
-
-  // Return true if the timer is in the running timers and was not stopped.
-  [[nodiscard]] bool is_running(utils::Badge<TuiTimeoutHandler>) const { return state_.load() == State::running; }
 
   // Return the sequence number that was passed to `set_running`.
   [[nodiscard]] std::uint64_t sequence(utils::Badge<TuiTimeoutHandler>) const { return sequence_; }

@@ -163,10 +163,9 @@ void TuiTimer::expire(utils::Badge<TuiTimeoutHandler>)
     state_.compare_exchange_strong(state, State::expired);
   });
   Debug(s_calling_callback_of = this);
-  // `start` asserts that there is a callback and `release_callback` asserts that the timer is not running,
-  // so there always is one here; only release builds, which omit those assertions, can get here without it.
-  if (callback_)
-    callback_();
+  // `start` already asserts that there is a callback and `release_callback` asserts that the timer is not running.
+  // Hence `callback_` is set.
+  callback_();
 }
 
 #ifdef CWDEBUG
