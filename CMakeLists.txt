@@ -139,7 +139,7 @@ function(ava_apply_warnings target)
       # Limit number of errors to five (if this option isn't already set in CXXFLAGS).
       target_compile_options(${target} PRIVATE
         $<$<CXX_COMPILER_ID:GNU>:-fmax-errors=5>
-        $<$<CXX_COMPILER_ID:Clang>:-ferror-limit=5>
+        $<$<CXX_COMPILER_ID:Clang>:-ferror-limit=50>
         $<$<CXX_COMPILER_ID:AppleClang>:-ferror-limit=5>
       )
     endif()

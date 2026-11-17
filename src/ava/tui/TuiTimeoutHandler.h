@@ -3,6 +3,7 @@
 #include "TuiTimer.h"
 #include "TuiTimerHandle.h"                     // Only needed by users that were not ported to TuiTimer yet.
 #include "TuiWakeup.h"
+#include "TuiRunningTimers.h"
 #include "threadsafe/threadsafe.h"
 #include "utils/Badge.h"
 
@@ -31,7 +32,7 @@ namespace ava::tui {
 // which is the thread that called `attach`.
 // Once `attach` was called, starting a timer on another thread wakes the TUI thread when needed.
 //
-// A running timer is only pointed to: its owner keeps it alive for as long as it is running (see ~TuiTimer).
+// A running timer is only pointed to: ~TuiTimer stops it, and waits until the TUI thread is done with it, before it disappears.
 //
 class TuiTimeoutHandler
 {
@@ -40,48 +41,7 @@ class TuiTimeoutHandler
   using Clock = TuiTimer::Clock;
 
  private:
-  // All state that is protected by the mutex of timers_ts.
-  struct Timers
-  {
-    // Sorts the running timers by expiration point, and timers that expire at the same time in the order in which
-    // they were started. The sequence number also makes every key unique.
-    using key_type = std::pair<Clock::time_point, std::uint64_t>;
-
-    // The running timers, the one that expires first in front.
-    //
-    // `push` adds a timer; it is removed again by whichever comes first: `expire` (in order to call its callback),
-    // `cancel` or `stop`. A timer is in here if and only if its state is `running`, apart from the moment
-    // in which TuiTimer::stop already changed that state but did not call `cancel` yet.
-    // Hence none of these pointers dangles: a TuiTimer can not be destroyed without leaving the running state first,
-    // and its destructor does not return before `cancel` did, or before `expire` finished using it.
-    std::map<key_type, TuiTimer*> running;
-    // The sequence number for the next timer that is started. It can not overflow in practice.
-    std::uint64_t next_sequence = 0;
-    // Until when the TUI thread sleeps, as far as starting timers on other threads is concerned:
-    // a timer that expires before this must wake the TUI thread.
-    // Clock::time_point::max() means "without deadline", which is also the initial value.
-    // Clock::time_point::min() means that waking it is pointless: it is already being woken, or `stop` was called.
-    Clock::time_point sleeping_until = Clock::time_point::max();
-    // The TUI thread, as recorded by `attach`. Starting a timer on the TUI thread never needs to wake it.
-    std::thread::id tui_thread;
-    // Wakes the TUI thread; inert until `attach`.
-    TuiWakeup wakeup;
-    // Set by `stop`: no timer is added to `running` anymore.
-    bool stopped = false;
-
-    // Return true when a timer that the current thread just started, to expire at expiration_point, must wake the TUI thread.
-    //
-    // Returning true sets sleeping_until to Clock::time_point::min(), so that timers that are started later do not wake it again.
-    [[nodiscard]] bool must_wake_for(Clock::time_point expiration_point);
-
-    // Return the earliest expiration point of the running timers, or nothing when no timer is running,
-    // and record it as the deadline that the TUI thread is about to sleep until.
-    std::optional<Clock::time_point> record_sleep() noexcept;
-
-    AVA_DEBUG_PRINT_MEMBERS_ON
-  };
-
-  using timers_ts = threadsafe::Unlocked<Timers, threadsafe::policy::Primitive<std::mutex>>;
+  using running_timers_ts = threadsafe::Unlocked<TuiRunningTimers, threadsafe::policy::Primitive<std::mutex>>;
 
   // The one TuiTimeoutHandler, or nullptr when there is none.
   // Set by the constructor and reset by the destructor; see `instance`.
@@ -93,7 +53,7 @@ class TuiTimeoutHandler
   // The running timers and their bookkeeping.
   // Mutable because it is thread-safe. Callbacks are called without holding its lock,
   // so that they may start, stop and destroy timers.
-  mutable timers_ts timers_;
+  mutable running_timers_ts running_timers_;
 
   //---------------------------------------------------------------------------
   // These members may only be accessed by the TUI thread.
@@ -112,7 +72,7 @@ class TuiTimeoutHandler
   // Stop every timer that is still running, as `stop` does; their callbacks are never called.
   //
   // Must not be called while `expire` is running, or while another thread is starting or stopping a timer:
-  // end every thread that uses timers first. Timers that are not running may be destroyed later.
+  // end every thread that uses timers first. Timers may be destroyed later, but not started anymore.
   ~TuiTimeoutHandler();
 
   // Not copyable or movable: `instance` and the timers refer to this object by address.
@@ -142,14 +102,13 @@ class TuiTimeoutHandler
   //
   // Call this once, before the TUI thread starts calling `expire`.
   // Before this call, starting a timer on another thread wakes nothing.
-  void attach(TuiWakeup wakeup);
+  void attach(TuiWakeup wakeup) { running_timers_ts::wat{running_timers_}->attach(std::move(wakeup)); }
 
   // Stop every running timer, as if TuiTimer::stop was called on each of them and returned true: no callback is called anymore.
   //
   // From now on `expire` and `next_deadline` return nothing, starting a timer leaves it stopped, and nothing
   // wakes the TUI thread for a timer anymore. This can not be undone. Calling it again has no effect.
-  // May be called from a timer callback.
-  void stop() noexcept;
+  void stop() { running_timers_ts::wat{running_timers_}->stop_all(); }
 
   // Call the callbacks of all timers that expired at now, earliest first, then return until when the caller may
   // sleep: the earliest expiration point of the timers that are still running, or nothing when no timer is running.
@@ -160,8 +119,9 @@ class TuiTimeoutHandler
   // When nothing expired this takes the lock once and only looks at the first running timer.
   //
   // May not be called recursively, from a callback. The callbacks are called one at a time, without holding
-  // the lock, and may start, stop and destroy timers; a timer that was stopped in time is not called.
-  // An exception thrown by a callback propagates; timers that expired but were not called yet then stay running.
+  // the lock on the running timers, and may start, stop and destroy timers; a timer that was stopped in time is not called.
+  // A periodic timer is moved to its next period, interval after now, before its callback is called.
+  // Callbacks may not throw: the timer would be left in its callback state, which this function can not recover from.
   std::optional<Clock::time_point> expire(Clock::time_point now);
 
   // Return the earliest expiration point of the running timers, or nothing when no timer is running, without calling anything.
@@ -169,7 +129,7 @@ class TuiTimeoutHandler
   // Like `expire`, this records the returned time point as the deadline that the TUI thread is about to sleep until:
   // call it instead of using the return value of `expire` when timers might have been started on the TUI thread since.
   // Cheap: it only looks at the first running timer.
-  [[nodiscard]] std::optional<Clock::time_point> next_deadline() noexcept;
+  [[nodiscard]] std::optional<Clock::time_point> next_deadline();
 
   // End of TUI-thread-only functions.
   //===========================================================================
@@ -177,19 +137,37 @@ class TuiTimeoutHandler
   //===========================================================================
   // The member functions below can only be called by TuiTimer.
 
-  // Add timer, which must not be running, to the running timers, to expire at expiration_point.
+  // Add timer, which must not be running, with interval to the running timers, to expire interval after now.
   //
-  // Called by TuiTimer::start. Wakes the TUI thread when this is called on another thread and expiration_point
+  // Called by TuiTimer::start. Wakes the TUI thread when this is called on another thread and the expiration point
   // lies before the deadline that the TUI thread sleeps until.
   // After `stop` the timer is not added but marked as stopped instead.
-  // When this throws (out of memory) the timer was not started.
-  void push(utils::Badge<TuiTimer>, TuiTimer& timer, Clock::time_point expiration_point) /*threadsafe-*/ const;
+  void add_to_running_timers(utils::Badge<TuiTimer>, TuiTimer* timer, Clock::duration interval, Clock::time_point now) /*threadsafe-*/ const;
 
-  // Remove timer from the running timers, if it is still there.
+  // Give timer, which is in the running timers, the new interval, and let it expire interval after now instead.
   //
-  // Called by TuiTimer::stop after it changed the state of timer from running to stopped.
+  // Called by TuiTimer::start when the callback of timer restarts it. Never wakes the TUI thread: that is calling the callback.
+  void reschedule_running_timer(utils::Badge<TuiTimer>, TuiTimer const* timer, Clock::duration interval, Clock::time_point now) /*threadsafe-*/ const
+  {
+    running_timers_ts::wat{running_timers_}->reschedule(timer, interval, now);
+  }
+
+  // Return the time point at which timer expires, or nothing when it is not in the running timers.
+  //
+  // Called by TuiTimer::get_expiration_point.
+  [[nodiscard]] std::optional<Clock::time_point> running_timer_expiration_point(utils::Badge<TuiTimer>, TuiTimer const* timer) /*threadsafe-*/ const
+  {
+    return running_timers_ts::crat{running_timers_}->expiration_point_of(timer);
+  }
+
+  // Remove timer from the running timers; it must be there, unless `stop` removed it already.
+  //
+  // Called by TuiTimer::stop after it changed the state of timer from running to idle.
   // Never wakes the TUI thread: a removed timer at most causes one wakeup in which nothing expired.
-  void cancel(utils::Badge<TuiTimer>, TuiTimer const& timer) /*threadsafe-*/ const noexcept;
+  void remove_from_running_timers(utils::Badge<TuiTimer>, TuiTimer const* timer) /*threadsafe-*/ const
+  {
+    running_timers_ts::wat{running_timers_}->remove(timer);
+  }
 
   // End of TuiTimer-only functions.
   //===========================================================================

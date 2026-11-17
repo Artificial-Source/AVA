@@ -1,0 +1,59 @@
+digraph Timer {
+  // Each node identifier is the exact logical state name.
+  // R: A future expiration is intended.
+  // M: Cancellation is sticky until the callback leaves.
+  // P: Automatic periodic rearming is enabled.
+  // C: A callback is active or already committed to execute.
+  // Edges have event, caller, and mode attributes when applicable.
+  // result is the boolean returned by an Owner stop.
+  // effect documents nonstandard behavior; omitted means normal behavior.
+
+  idle                      [R=0, M=0, P=0, C=0];
+  running_oneshot           [R=1, M=0, P=0, C=0];
+  running_periodic          [R=1, M=0, P=1, C=0];
+  callback_oneshot          [R=0, M=0, P=0, C=1];
+  callback_running_oneshot  [R=1, M=0, P=0, C=1];
+  callback_running_periodic [R=1, M=0, P=1, C=1];
+  callback_must_idle        [R=0, M=1, P=0, C=1];
+
+  // Only the Owner can start a timer outside a callback, and only from idle.
+  idle -> running_oneshot  [event="start", caller="owner", mode="oneshot"];
+  idle -> running_periodic [event="start", caller="owner", mode="periodic"];
+
+  // Owner stop succeeds whenever no callback is active or committed.
+  idle             -> idle [event="stop", caller="owner", result="true"];
+  running_oneshot  -> idle [event="stop", caller="owner", result="true"];
+  running_periodic -> idle [event="stop", caller="owner", result="true"];
+
+  // Expiration commits a callback; periodic rearming intent is retained.
+  running_oneshot  -> callback_oneshot          [event="expire"];
+  running_periodic -> callback_running_periodic [event="expire"];
+
+  // The TUI thread may restart/change the timer while inside the callback.
+  callback_oneshot -> callback_running_oneshot  [event="start", caller="tui", mode="oneshot"];
+  callback_oneshot -> callback_running_periodic [event="start", caller="tui", mode="periodic"];
+  callback_running_oneshot -> callback_running_oneshot  [event="start", caller="tui", mode="oneshot"];
+  callback_running_oneshot -> callback_running_periodic [event="start", caller="tui", mode="periodic"];
+  callback_running_periodic -> callback_running_oneshot  [event="start", caller="tui", mode="oneshot"];
+  callback_running_periodic -> callback_running_periodic [event="start", caller="tui", mode="periodic"];
+
+  // Either thread can stop a committed callback. Only Owner stop returns a bool.
+  callback_oneshot -> callback_must_idle [event="stop", caller="owner", result="false"];
+  callback_oneshot -> callback_must_idle [event="stop", caller="tui", result="false"];
+  callback_running_oneshot -> callback_must_idle [event="stop", caller="owner", result="false"];
+  callback_running_oneshot -> callback_must_idle [event="stop", caller="tui", result="false"];
+  callback_running_periodic -> callback_must_idle [event="stop", caller="owner", result="false"];
+  callback_running_periodic -> callback_must_idle [event="stop", caller="tui", result="false"];
+
+  // Once cancellation is requested, starts are ignored and stops remain sticky.
+  callback_must_idle -> callback_must_idle [event="start", caller="tui", mode="oneshot", effect="ignored"];
+  callback_must_idle -> callback_must_idle [event="start", caller="tui", mode="periodic", effect="ignored"];
+  callback_must_idle -> callback_must_idle [event="stop", caller="owner", result="false"];
+  callback_must_idle -> callback_must_idle [event="stop", caller="tui", result="false"];
+
+  // Only the callback thread generates leave, after its callback returns.
+  callback_oneshot          -> idle             [event="leave"];
+  callback_running_oneshot  -> running_oneshot  [event="leave", effect="rearm"];
+  callback_running_periodic -> running_periodic [event="leave", effect="rearm"];
+  callback_must_idle        -> idle             [event="leave"];
+}

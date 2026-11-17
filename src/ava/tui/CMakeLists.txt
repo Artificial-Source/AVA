@@ -59,6 +59,7 @@ add_library(ava_tui
   "TuiTimerHandle.cpp"
   "TuiWakeup.cpp"
   "TuiTimer.cpp"
+  "TuiRunningTimers.cpp"
   "Spinner.cpp"
   "TranscriptView.cpp"
   "TranscriptPositionIndicatorState.cpp"

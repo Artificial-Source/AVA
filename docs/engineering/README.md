@@ -7,6 +7,7 @@ replacement for current architecture or policy.
 
 - [TUI architecture](tui-architecture.md): issue #93 implementation guide for
   ownership, loop order, worker publication and safe feature changes.
+- [TuiTimer state machine overview](TuiTimer-state-machine.dot): overview of the TuiTimer state machine as directed graph.
 - [Backend modernization progress](backend-modernization-progress.md): active
   program ledger and its acceptance-evidence record.
 - [Backend current state](backend-current-state.md): M0.1 ownership, process,
