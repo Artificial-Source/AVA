@@ -62,7 +62,7 @@ class BasicWindow
 
     HandlePointer& operator=(HandlePointer&& handle);
 
-    auto get() const { return ptr_.get(); }
+    Handle* get() const { return ptr_.get(); }
     Handle* operator->()
     {
       // Only call this function from the TUI thread.
@@ -482,8 +482,10 @@ class BasicWindow
       attr_set(original_rendition);
   }
 
+#ifdef CWDEBUG
   // We have a custom print_members.
   AVA_PRINT_ON_MEMBERS
+#endif
 };
 
 } // namespace ava::tui::terminal

@@ -8,6 +8,9 @@
 #include <utility>
 #include <vector>
 #include "debug.h"
+#ifdef CWDEBUG
+#include "utils/print_pointer.h"
+#endif
 
 // This header must be included last.
 #include "private_convert.h"
@@ -2023,6 +2026,12 @@ void BasicWindow::addspaces(columns_t n, Rendition const& rendition)
 #ifdef CWDEBUG
 BasicWindow::HandlePointer::HandlePointer(std::unique_ptr<BasicWindow::Handle>&& ptr) : ptr_(std::move(ptr)) { }
 BasicWindow::HandlePointer& BasicWindow::HandlePointer::operator=(BasicWindow::HandlePointer&& handle) { ptr_ = std::move(handle.ptr_); return *this; }
+
+void BasicWindow::print_members(std::ostream& os, char const* prefix) const
+{
+  os << prefix;
+  impl_->print_members(os, "impl_->");
+}
 #endif
 
 } // namespace ava::tui::terminal

@@ -13,12 +13,6 @@
 
 namespace ava::tui::terminal {
 
-void BasicWindow::print_members(std::ostream& os, char const* prefix) const
-{
-  os << prefix;
-//  impl_->print_members(os, "impl_->");
-}
-
 void Box::print_members(std::ostream& os, char const* prefix) const
 {
   os << prefix;
