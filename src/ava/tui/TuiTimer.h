@@ -278,16 +278,16 @@ class TuiTimer
   State state_snapshot() const { return state_.load(); }
 #endif
 
-  // Store the current state in state_out, and return whether the timer is running.
-  //
-  // Only for the TUI thread, while the timer is in a callback state (after the callback returned, before `leave`).
-  // Returns WasTrue when it is running: the owner thread may stop it at any moment.
-  // Returns False when it is not running (callback_oneshot or callback_must_idle): nobody can start it anymore before `leave`.
-  utils::FuzzyBool was_running(timer::State& state_out) const;
-
   //===========================================================================
   // The member functions below can only be called by TuiTimeoutHandler and TuiRunningTimers, on the TUI thread.
   // `expire` and `terminating` are called while holding the lock on the running timers.
+
+  // Store the current state in state_out, and return whether the timer is running.
+  //
+  // Only for the TUI thread while the timer is in a callback state (after the callback returned, before `leave`).
+  // Returns WasFalse when it is running: the owner thread may stop it at any moment.
+  // Returns True when it is not running (callback_oneshot or callback_must_idle): nobody can start it anymore before `leave`.
+  utils::FuzzyBool not_running(utils::Badge<TuiTimeoutHandler>, timer::State& state_out) const;
 
   // Called by the TUI thread, while holding the lock on the running timers, when it finds that this timer,
   // which is in the running timers, expired; locks the callback into opt_callback_w when that must be called.
@@ -306,12 +306,12 @@ class TuiTimer
   static void set_calling_callback_of(utils::Badge<TuiTimeoutHandler>, TuiTimer const* timer) { s_calling_callback_of = timer; }
 #endif
 
-  // Leave the callback state current_state, as returned by `was_running`, after the callback returned.
+  // Leave the callback state current_state, as returned by `not_running`, after the callback returned.
   //
   // Called while still holding the lock on the callback; that must be released right after this returned true,
   // without touching the timer anymore: the owner thread may destroy it as soon as it obtained that lock.
   // Returns false when the owner thread stopped the timer since current_state was read, and the timer was running then:
-  // the caller must then remove the timer from the running timers, and call this again with the new state from `was_running`.
+  // the caller must then remove the timer from the running timers, and call this again with the new state from `not_running`.
   bool leave(utils::Badge<TuiTimeoutHandler, TuiRunningTimers>, State current_state);
 
   // Make the timer stay idle: `stop` returns true and `start` does nothing anymore.

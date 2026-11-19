@@ -185,7 +185,7 @@ std::function<void()> TuiTimer::release_callback()
   return result;
 }
 
-utils::FuzzyBool TuiTimer::was_running(timer::State& state_out) const
+utils::FuzzyBool TuiTimer::not_running(utils::Badge<TuiTimeoutHandler>, timer::State& state_out) const
 {
   state_out = state_.load();
 #if CW_DEBUG
@@ -193,7 +193,7 @@ utils::FuzzyBool TuiTimer::was_running(timer::State& state_out) const
   // This function should only be called from inside the callback.
   ASSERT(is_tui_thread && is_inside_callback(state_out));
 #endif
-  return is_running(state_out) ? fuzzy::WasTrue : fuzzy::False;
+  return is_running(state_out) ? fuzzy::WasFalse : fuzzy::True;
 }
 
 bool TuiTimer::expire(utils::Badge<TuiTimeoutHandler, TuiRunningTimers>, std::optional<callback_ts::wat>& opt_callback_w)

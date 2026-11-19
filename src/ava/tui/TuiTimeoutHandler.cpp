@@ -77,12 +77,12 @@ std::optional<TuiTimeoutHandler::Clock::time_point> TuiTimeoutHandler::expire(Cl
 #endif
         (*opt_callback_w)->fn();
       }
-      // `was_running` writes the current state, that was used to determine if we're running, into this variable.
+      // `not_running` writes the current state, that was used to determine if we're running, into this variable.
       timer::State state;
       bool removed = false;
       do
       {
-        if (timer->was_running(state).is_false() &&     // Definitely not running.
+        if (timer->not_running({}, state).is_true() &&              // Definitely not running.
             !removed)
         {
           running_timers_ts::wat{running_timers_}->remove(timer);
