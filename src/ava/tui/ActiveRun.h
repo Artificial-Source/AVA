@@ -252,5 +252,7 @@ class ActiveRun final
   std::optional<Operation> operation_;
   // TUI timer binds this owner; stop it before operation reset or destruction.
   Spinner spinner_;
+  // Tracks whether start or stop was called last on spinner_.
+  bool spinner_active_ = false;
 };
 } // namespace ava::tui

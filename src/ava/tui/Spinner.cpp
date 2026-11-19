@@ -8,12 +8,9 @@
 
 namespace ava::tui {
 
-Spinner::Spinner(TuiTimeoutHandler const& tui_timeout_handler, std::function<void(std::size_t)> publish_frame)
-    : publish_frame_(std::move(publish_frame))
-#if 0
-      ,
-      timer_(tui_timeout_handler.create_timer(*this, &Spinner::tick))
-#endif
+Spinner::Spinner(std::function<void(std::size_t)> publish_frame)
+    : publish_frame_(std::move(publish_frame)),
+      timer_([this]() { tick(); })
 {
   // Supply a live presentation member binding; an empty callback cannot publish animation frames.
   ASSERT(publish_frame_);
@@ -22,33 +19,20 @@ Spinner::Spinner(TuiTimeoutHandler const& tui_timeout_handler, std::function<voi
 void Spinner::start(std::size_t current_frame)
 {
   frame_ = current_frame;
-#if 0
-  if (publish_frame_)
-    timer_.arm_every(detail::kProcessingIndicatorFrameDelay);
-#endif
+  // Start a periodic timer that calls `tick` every kProcessingIndicatorFrameDelay.
+  timer_.start(detail::kProcessingIndicatorFrameDelay, true);
 }
 
 void Spinner::stop()
 {
-#if 0
-  timer_.disarm();
-#endif
+  // Outside the callback of timer_ this makes the timer idle at once; from within publish_frame_ it becomes idle when that returns.
+  timer_.stop();
 }
 
-bool Spinner::active()
-{
-#if 0
-  return timer_.armed();
-#endif
-  return false;
-}
-
-void Spinner::tick(TuiTimeoutHandler::Clock::time_point)
+void Spinner::tick()
 {
   ++frame_;
-#if 0
   publish_frame_(frame_);
-#endif
 }
 
 } // namespace ava::tui

@@ -2,7 +2,6 @@
 // session's paint stage rather than running inside a timer callback.
 #pragma once
 
-#include "TuiTimerHandle.h"
 #include "TuiTimeoutHandler.h"
 #include "ava/debug/print_members_on.h"
 
@@ -11,39 +10,45 @@
 
 namespace ava::tui {
 
-// ActiveRun owns this TUI-thread animation state and its timer. The
-// timer registry and the target of publish_frame_ outlive this stationary object. All calls
-// and destruction run on the TUI thread, with no callback active during destruction.
-// The implicit destructor removes the timer before releasing publish_frame_;
-// stop disarms animation but keeps that timer available for another start.
+// ActiveRun owns this TUI-thread animation state and its timer.
+// All calls and destruction run on the TUI thread; do not destroy a Spinner from its publish_frame_.
+// The implicit destructor stops the timer before releasing publish_frame_.
+// `stop` stops the animation but keeps the timer available for another start.
+// The Spinner does not track whether it was started: the owner must know whether it called `start` or `stop` last.
+//
+// The Spinner only advances the animation phase; whether the indicator is visible at all is decided by the owner.
 class Spinner
 {
  public:
-  // TUI thread with tui_timeout_handler and publish_frame's target alive: bind a disarmed member timer.
-  // publish_frame must be nonempty and only update display data or request a frame;
+  // Construct a Spinner that, if started, calls `publish_frame` at regular intervals.
+  // `publish_frame` must be nonempty and only update display data or request a frame;
   // it must not paint, poll input, run session control checks, wait or dispatch timers recursively.
-  Spinner(TuiTimeoutHandler const& tui_timeout_handler, std::function<void(std::size_t)> publish_frame);
+  Spinner(std::function<void(std::size_t)> publish_frame);
   // Not copyable or movable: one spinner owns the animation and its timer borrows this address.
   Spinner(Spinner const&) = delete;
   Spinner& operator=(Spinner const&) = delete;
   Spinner(Spinner&&) = delete;
   Spinner& operator=(Spinner&&) = delete;
 
-  // TUI thread: resume from the caller's current display phase and reset the
-  // repeating schedule; the first new phase reaches publish_frame_ on a later tick.
+  // TUI thread, while stopped: continue the animation from current_frame.
+  //
+  // Every kProcessingIndicatorFrameDelay the next phase is passed to publish_frame_, starting with current_frame + 1
+  // one interval from now.
   void start(std::size_t current_frame);
-  // TUI thread: suppress future ticks without changing the last display phase.
-  // Any executing publish_frame_ call must return before this owner can be destroyed.
+  // TUI thread: stop advancing the phase; frame_ keeps its last value.
+  //
+  // The indicator stays visible (frozen): hiding it is up to the owner.
+  // May be called from publish_frame_.
   void stop();
-  // TUI thread: report whether the animation has an armed deadline; does not advance it.
-  [[nodiscard]] bool active();
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 
  private:
-  // TUI timer stage while this owner and publish_frame_'s target live: advance
-  // one phase per dispatched tick and pass it to publish_frame_; missed ticks are skipped.
-  void tick(TuiTimeoutHandler::Clock::time_point now);
+  // Called by timer_ on the TUI thread, every kProcessingIndicatorFrameDelay while the spinner is started:
+  // advance one phase and pass it to publish_frame_.
+  //
+  // A late tick still advances a single phase: after a stall the animation continues where it was, without skipping phases.
+  void tick();
 
   // Constructor-installed binding, invoked only by TUI timer ticks. Its borrowed
   // presentation target outlives this owner; the timer is removed first.
@@ -51,11 +56,9 @@ class Spinner
   // TUI-thread phase seeded by start and incremented by tick; the consumer maps
   // this running counter to a glyph, so stopping preserves the current animation.
   std::size_t frame_ = 0;
-#if 0
-  // TUI-thread RAII handle borrowing this owner; declared last so destruction
-  // removes its callback before frame_ and publish_frame_ are released.
-  TuiTimerHandle timer_;
-#endif
+  // Periodic timer that calls `tick`, owned by the TUI thread. Declared last, so that it is destroyed first:
+  // its destructor stops it and waits until the TUI thread is done with it, before frame_ and publish_frame_ are released.
+  TuiTimer timer_;
 };
 
 } // namespace ava::tui

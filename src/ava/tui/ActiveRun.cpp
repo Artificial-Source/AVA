@@ -78,7 +78,7 @@ ActiveRun::ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wak
       attachments_(attachments),
       terminal_context_(terminal_context),
       wakeup_(std::move(wakeup)),
-      spinner_(tui_timeout_handler, std::bind_front(&ActiveRun::publish_spinner_frame, this))
+      spinner_(std::bind_front(&ActiveRun::publish_spinner_frame, this))
 {
 }
 
@@ -225,6 +225,7 @@ bool ActiveRun::start(std::string submitted)
     operation_->worker = ava::core::make_async(
         "tui_submit", std::bind_front(&ActiveRun::submit_worker, &frontend_, operation_->inbox, operation_->submitted, std::move(context)));
     spinner_.start(snapshot.spinner_frame);
+    spinner_active_ = true;
     return true;
   }
   catch (...)
@@ -326,6 +327,7 @@ void ActiveRun::before_prompt()
   // Stop the spinner while a host prompt is active. Restart from its displayed
   // frame after the prompt completes, preserving the existing animation cadence.
   spinner_.stop();
+  spinner_active_ = false;
   transcript_search_.close_before_prompt();
 }
 
@@ -400,8 +402,11 @@ RuntimeEventDrainResult ActiveRun::consume(std::size_t max_events)
   // them before releasing that worker. Workers never read the prompt view.
   if (prompt_coordinator_.has_active())
     return RuntimeEventDrainResult::NoEvents;
-  if (!spinner_.active())
+  if (!spinner_active_)
+  {
     spinner_.start(presentation_state_.screen().spinner_frame);
+    spinner_active_ = true;
+  }
   auto const drained = drain_events(max_events);
   if (drained == RuntimeEventDrainResult::RenderFailed)
     operation_->terminal_write_failed = true;
@@ -539,6 +544,7 @@ std::optional<ActiveRunOutcome> ActiveRun::complete()
     }
     prompt_coordinator_.set_audit_sink(nullptr);
     spinner_.stop();
+    spinner_active_ = false;
     // The inbox is closed and the worker has joined: the backlog is now finite.
     // Drain it in bounded batches in this call. The first drain also updates the
     // transcript with command events matching the backend's ordinary-turn IDs.
@@ -586,6 +592,7 @@ std::optional<ActiveRunOutcome> ActiveRun::complete()
 void ActiveRun::retire_operation()
 {
   spinner_.stop();
+  spinner_active_ = false;
   prompt_coordinator_.fail_pending_requests();
   static_cast<void>(prompt_coordinator_.cancel_active(PromptCancelReason::Shutdown));
   prompt_coordinator_.set_audit_sink(nullptr);
@@ -617,6 +624,7 @@ ActiveRunOutcome ActiveRun::shutdown() noexcept
     }
   };
   spinner_.stop();
+  spinner_active_ = false;
   // Attempt every independent release before deciding whether joining is safe.
   // Retire callbacks that borrow worker data, and release prompt/plugin waiters.
   bool released = cleanup("stop request", [this] {
