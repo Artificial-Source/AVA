@@ -62,7 +62,7 @@ add_library(ava_tui
   "TuiRunningTimers.cpp"
   "Spinner.cpp"
   "TranscriptView.cpp"
-  "TranscriptPositionIndicatorState.cpp"
+  "TranscriptScrollbar.cpp"
   "DeferredDetachedViewport.cpp"
   "SelectorInputController.cpp"
   "SelectorHost.cpp"

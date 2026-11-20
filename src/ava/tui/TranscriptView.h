@@ -2,7 +2,6 @@
 #pragma once
 
 #include "DeferredDetachedViewport.h"
-#include "TranscriptPositionIndicatorState.h"
 #include "ava/debug/print_members_on.h"
 #include "ava/tui/TranscriptUpdate.h"
 #include "ava/tui/runtime_transcript_selection_internal.h"
@@ -36,7 +35,7 @@ enum class TranscriptSelectionProjection
 class TranscriptView final
 {
  public:
-  // Use the renderer's monotonic timer clock for indicator and selection deadlines on the TUI thread.
+  // Use the renderer's monotonic timer clock for selection deadlines on the TUI thread.
   using Clock = std::chrono::steady_clock;
   // TUI thread: bind session-owned projection and Composer, both of which must remain alive through this view's
   // destruction.
@@ -63,7 +62,7 @@ class TranscriptView final
   // its context.
   void freeze_sidebar();
   // TUI thread: move toward older rows within the renderer-prepared maximum and freeze the sidebar on
-  // detachment. Scroll operations leave the layout unchanged; the renderer requests indicator painting.
+  // detachment. Scroll operations leave the layout unchanged; the renderer moves the scrollbar.
   void scroll_up(std::size_t amount, std::size_t maximum);
   // TUI thread: use the renderer-prepared maximum; reaching zero clears count/sidebar without refreshing layout
   // here.
@@ -124,16 +123,9 @@ class TranscriptView final
   // TUI thread timer servicing: when authority_ready confirms usable selection geometry, advance a held
   // edge drag and update scroll/sidebar/count state. Return whether painting is needed.
   [[nodiscard]] bool service_autoscroll(detail::TranscriptLayoutCache const& layout, bool authority_ready, Clock::time_point now);
-  // TUI thread: renew the deadline and publish visibility; renderer must reconcile its timer afterward.
-  void show_position_indicator(Clock::time_point now);
-  // TUI thread: retire a due indicator and report whether its projected visibility changed.
-  [[nodiscard]] bool expire_position_indicator(Clock::time_point now);
-  // TUI thread: copy the absolute expiry so RuntimeRenderer can arm/cancel its timer without borrowing
-  // mutable indicator state.
-  [[nodiscard]] std::optional<Clock::time_point> indicator_deadline() const noexcept;
   // TUI thread: copy the next edge-drag deadline; no deadline means no selection wake is needed.
   [[nodiscard]] std::optional<Clock::time_point> autoscroll_deadline() const noexcept;
-  // TUI thread before new session projection: clear old selection, anchors, and indicator while borrowed owners
+  // TUI thread before new session projection: clear old selection and anchors while borrowed owners
   // remain alive.
   void reset_for_session_transition();
 
@@ -170,8 +162,6 @@ class TranscriptView final
   // TUI-thread item-index adjustment since selection was last updated: removing N front items adds -N.
   // Apply it before using live selection indices; detached selection uses its deferred anchor's shift.
   std::ptrdiff_t pending_live_selection_item_index_shift_ = 0;
-  // Owned TUI-thread deadline value; renderer owns the timer and retires it before this view dies.
-  TranscriptPositionIndicatorState position_indicator_;
   // Owned first detached anchor and cumulative eviction shift; reset only when synchronized or explicitly
   // abandoned.
   std::optional<DeferredDetachedViewport> deferred_viewport_;

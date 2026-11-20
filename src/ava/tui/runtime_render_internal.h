@@ -3,7 +3,9 @@
 
 #include "ava/debug/print_members_on.h"
 #include "ava/tui/Composer.h"
+#include "ava/tui/TranscriptScrollbar.h"
 #include "ava/tui/TranscriptView.h"
+#include "ava/tui/TuiTimer.h"
 #include "ava/tui/TuiTimerHandle.h"
 #include "ava/tui/composer_internal.h"
 
@@ -146,6 +148,9 @@ enum class TranscriptUpdateMode
 class RuntimeRenderer final
 {
  public:
+  // How long the scrollbar of the transcript stays visible after the transcript was last scrolled.
+  static constexpr auto kScrollbarVisibleDuration = std::chrono::milliseconds(1000);
+
   // TUI thread: register timers in the earlier-lived registry, then borrow presentation,
   // Composer, frontend and optional Context. Registration never dispatches callbacks.
   // A null frontend is supported; a supplied Context applies cursor settings.
@@ -178,8 +183,11 @@ class RuntimeRenderer final
   // callbacks must keep renderer and view alive.
   [[nodiscard]] TranscriptSelectionMouseResult handle_transcript_selection_mouse(InputEvent const& event, std::function<bool(std::size_t)> const& toggle_tool,
                                                                                  std::function<bool(std::size_t)> const& toggle_thinking);
-  // TUI thread: renew indicator visibility, request a full frame, and mirror its expiry into the timer registry.
-  void show_transcript_position_indicator(TranscriptPositionIndicatorState::Clock::time_point now = TranscriptPositionIndicatorState::Clock::now());
+  // Report that the transcript was scrolled, or that a navigation action tried to.
+  //
+  // Moves the scrollbar and shows it until kScrollbarVisibleDuration after the last call.
+  // Must be called by the TUI thread: see scrollbar_shown_.
+  void transcript_scrolled();
   // TUI thread: copy from the retained layout cache and reconcile interaction deadlines. Copy does not
   // rebuild it, but earlier layout preparation may have changed it since the last paint.
   [[nodiscard]] bool copy_transcript_selection();
@@ -188,8 +196,8 @@ class RuntimeRenderer final
   // Ends Selecting/HeaderArmed and draft mouse-select without discarding a committed
   // transcript range. Used on Shift cancel, suspend/editor handoff, and mouse rearm.
   void cancel_pointer_interaction();
-  // TUI thread before replacement session data: clear viewport/selection, invalidate old layout/frame caches,
-  // and reset wheel history.
+  // TUI thread before replacement session data: clear viewport/selection, hide the scrollbar, invalidate old
+  // layout/frame caches, and reset wheel history.
   void reset_for_session_transition();
 
   // TUI thread: synchronize deferred updates and prepare the scroll limit before scrolling; positive rows
@@ -259,14 +267,15 @@ class RuntimeRenderer final
   [[nodiscard]] bool paint(FrameRenderKind kind, bool freeze_transcript_layout);
   // TUI thread: refresh only live layout; deferred detached selection must remain bound to rows actually drawn.
   [[nodiscard]] bool prepare_transcript_selection_authority();
-  // TUI thread after mutations: mirror semantic deadlines into member timers; latched paint failure cancels
-  // every render-related timer.
+  // TUI thread after mutations: mirror the frame and edge-autoscroll deadlines into frame_timer_ and autoscroll_timer_;
+  // latched paint failure cancels both. scrollbar_timer_ is started and stopped directly, not mirrored here.
   void synchronize_timers();
   // TUI timer callback: supplies the wake deadline only. The paint stage checks
   // the scheduler clock itself, including deadlines crossed during input decode.
   void frame_due(std::chrono::steady_clock::time_point now);
-  // TUI timer callback: expire indicator, publish frame invalidation, and synchronize timers without painting.
-  void indicator_due(std::chrono::steady_clock::time_point now);
+  // Callback of scrollbar_timer_, hence called by the TUI thread: hide the scrollbar,
+  // kScrollbarVisibleDuration after the transcript was last scrolled.
+  void scrollbar_timed_out();
   // TUI timer callback: use validated selection geometry to advance one edge-scroll step and invalidate a frame
   // without painting.
   void autoscroll_due(std::chrono::steady_clock::time_point now);
@@ -302,19 +311,31 @@ class RuntimeRenderer final
   // TUI-thread copy of the registered frame deadline; prevents rearming an expired wake before paint consumes
   // it.
   std::optional<FrameScheduler::Clock::time_point> armed_frame_deadline_;
-  // TUI-thread copy used to rearm the indicator timer only when its semantic expiry changes.
-  std::optional<FrameScheduler::Clock::time_point> armed_indicator_deadline_;
   // TUI-thread copy used to mirror selection edge-drag cadence without redundant timer rearming.
   std::optional<FrameScheduler::Clock::time_point> armed_autoscroll_deadline_;
   // TUI-thread wake timer; destroyed before its scheduler/view callback dependencies and the
   // earlier-lived registry.
   TuiTimerHandle frame_timer_;
-  // TUI-thread timer hides the scroll-position indicator; destroyed before the indicator owner and earlier-lived
-  // event loop.
-  TuiTimerHandle indicator_timer_;
   // TUI-thread timer drives held edge drags; destruction retires callbacks before TranscriptView is
   // destroyed.
   TuiTimerHandle autoscroll_timer_;
+  // The scrollbar of the transcript; publishes into presentation_ and requests frames from frame_scheduler_.
+  TranscriptScrollbar scrollbar_;
+  // Whether `show` (true) or `hide` (false) was called last on scrollbar_. While true, scrollbar_timer_ is running.
+  //
+  // scrollbar_shown_, scrollbar_ and scrollbar_timer_ are single-threaded: only the TUI thread uses them, which is
+  // also the thread that calls the callback of scrollbar_timer_. That is what makes the code that uses them correct:
+  // - The owner side can never run while scrollbar_timed_out is running, so reading scrollbar_shown_, calling
+  //   `show` or `hide`, and then updating scrollbar_shown_ can not interleave with the callback.
+  // - Outside the callback, scrollbar_timer_.force_idle() always stops the timer in time; on another thread the
+  //   TUI thread could already have committed to calling scrollbar_timed_out, which would then call `hide` a
+  //   second time after reset_for_session_transition hid the scrollbar.
+  // transcript_scrolled, scrollbar_timed_out and reset_for_session_transition assert that they run on the TUI thread.
+  bool scrollbar_shown_ = false;
+  // One-shot timer that calls scrollbar_timed_out; only used by the TUI thread (see scrollbar_shown_).
+  // Declared last, so that it is destroyed first: its destructor stops it before scrollbar_ and scrollbar_shown_,
+  // which its callback uses, are destroyed.
+  TuiTimer scrollbar_timer_;
 };
 
 } // namespace ava::tui

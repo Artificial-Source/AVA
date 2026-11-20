@@ -20,10 +20,14 @@ namespace tui_test_support {
 
 // Test-thread stand-in for the event loop of TuiFrontEnd::run.
 //
-// Owns the utils event loop (watching one input fd and one notification Event) and a TuiTimeoutHandler;
-// wakeup() returns tokens that notify that Event. Construct it before every feature borrowing
-// tui_timeout_handler(); destroy those features first so their timers retire before the registry. It never services
-// timer callbacks itself and creates no worker.
+// Owns the utils event loop (watching one input fd, one notification Event and one timer-started Event) and a
+// TuiTimeoutHandler; wakeup() returns tokens that notify the notification Event. Construct it before every feature
+// borrowing tui_timeout_handler(); destroy those features first so their timers retire before the registry. It never
+// services timer callbacks itself and creates no worker.
+//
+// Like TuiFrontEnd::run, the constructor attaches the TuiTimeoutHandler: the constructing thread becomes the TUI thread
+// (TuiRunningTimers::is_tui_thread), and a timer started on another thread notifies the timer-started Event, which only
+// ends a wait without counting as a notification.
 class TuiEventLoopFixture
 {
  public:
@@ -82,8 +86,10 @@ class TuiEventLoopFixture
       : descriptors_(std::move(descriptors)),
         event_loop_(std::make_shared<utils::threading::EventLoop>()),
         input_event_(event_loop_->watch_fd(input_fd >= 0 ? input_fd : descriptors_.first.get(), utils::threading::EventLoop::PollEvents::read)),
-        notification_event_(event_loop_->watch_event())
+        notification_event_(event_loop_->watch_event()),
+        timer_started_event_(event_loop_->watch_event())
   {
+    tui_timeout_handler_.attach(ava::tui::TuiWakeup(event_loop_, timer_started_event_));
   }
 
   // Fail construction before exposing a loop with an invalid readiness descriptor.
@@ -101,6 +107,8 @@ class TuiEventLoopFixture
   std::shared_ptr<utils::threading::EventLoop> event_loop_;
   utils::threading::EventLoop::Event input_event_;
   utils::threading::EventLoop::Event notification_event_;
+  // Notified when another thread starts a timer that expires before the deadline that wait() sleeps until.
+  utils::threading::EventLoop::Event timer_started_event_;
   // Destroyed first; all borrowed feature timers must already be gone.
   ava::tui::TuiTimeoutHandler tui_timeout_handler_;
   bool notified_ = false;

@@ -1,5 +1,6 @@
 // Prepares feature display data and transcript layout before the session's single paint stage.
 #include "sys.h"
+#include "TuiRunningTimers.h"
 #include "TuiTimeoutHandler.h"
 #include "runtime_state_internal.h"
 #include "ava/tui/command_output.h"
@@ -109,15 +110,20 @@ bool FrameScheduler::failed() const
   return failed_;
 }
 
-RuntimeRenderer::RuntimeRenderer(TuiTimeoutHandler const& tui_timeout_handler, TuiFrontEnd* frontend, RuntimePresentationState& presentation, Composer& composer,
-                                 terminal::Context* terminal_context)
-    : presentation_(presentation), draft_state_(composer), terminal_context_(terminal_context), transcript_(presentation, composer), frontend_(frontend)
+RuntimeRenderer::RuntimeRenderer(TuiTimeoutHandler const& tui_timeout_handler, TuiFrontEnd* frontend, RuntimePresentationState& presentation,
+                                 Composer& composer, terminal::Context* terminal_context)
+    : presentation_(presentation),
+      draft_state_(composer),
+      terminal_context_(terminal_context),
+      transcript_(presentation, composer),
+      frontend_(frontend),
+      scrollbar_(presentation, frame_scheduler_),
+      scrollbar_timer_([this]() { scrollbar_timed_out(); })
 {
 #if 0
   // Register while all callback targets are alive. The caller services the registry
   // only after construction; partially constructed handles retire on failure.
   frame_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeRenderer::frame_due);
-  indicator_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeRenderer::indicator_due);
   autoscroll_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeRenderer::autoscroll_due);
   synchronize_timers();
 #endif
@@ -131,10 +137,8 @@ void RuntimeRenderer::synchronize_timers()
   if (frame_scheduler_.failed())
   {
     frame_timer_.disarm();
-    indicator_timer_.disarm();
     autoscroll_timer_.disarm();
     armed_frame_deadline_.reset();
-    armed_indicator_deadline_.reset();
     armed_autoscroll_deadline_.reset();
     return;
   }
@@ -148,15 +152,6 @@ void RuntimeRenderer::synchronize_timers()
       frame_timer_.arm_at(*frame);
     else
       frame_timer_.disarm();
-  }
-  auto const indicator = transcript_.indicator_deadline();
-  if (indicator != armed_indicator_deadline_)
-  {
-    armed_indicator_deadline_ = indicator;
-    if (indicator)
-      indicator_timer_.arm_at(*indicator);
-    else
-      indicator_timer_.disarm();
   }
   auto const autoscroll = transcript_.autoscroll_deadline();
   if (autoscroll != armed_autoscroll_deadline_)
@@ -176,12 +171,13 @@ void RuntimeRenderer::frame_due(std::chrono::steady_clock::time_point)
   // consumes it, so intervening invalidations do not re-arm an expired timer.
 }
 
-void RuntimeRenderer::indicator_due(std::chrono::steady_clock::time_point now)
+void RuntimeRenderer::scrollbar_timed_out()
 {
-  armed_indicator_deadline_.reset();
-  if (transcript_.expire_position_indicator(now))
-    frame_scheduler_.request(FrameRenderKind::Full, now);
-  synchronize_timers();
+  // Paranoia check: TuiTimeoutHandler::expire calls this callback, and only the TUI thread calls `expire`.
+  // The single-threaded use of scrollbar_shown_ depends on that (see its declaration).
+  ASSERT(TuiRunningTimers::is_tui_thread());
+  scrollbar_.hide();
+  scrollbar_shown_ = false;
 }
 
 void RuntimeRenderer::autoscroll_due(std::chrono::steady_clock::time_point now)
@@ -190,8 +186,11 @@ void RuntimeRenderer::autoscroll_due(std::chrono::steady_clock::time_point now)
   if (auto const deadline = transcript_.autoscroll_deadline(); deadline && now >= *deadline)
   {
     auto const authority_ready = prepare_transcript_selection_authority();
+    auto const before = transcript_.scroll_offset();
     if (transcript_.service_autoscroll(transcript_layout_cache_, authority_ready, now))
       frame_scheduler_.request(FrameRenderKind::Full, now);
+    if (transcript_.scroll_offset() != before)
+      transcript_scrolled();
   }
   synchronize_timers();
 }
@@ -200,6 +199,7 @@ TranscriptView const& RuntimeRenderer::transcript() const noexcept
 {
   return transcript_;
 }
+
 void RuntimeRenderer::scroll_transcript(std::ptrdiff_t rows)
 {
   synchronize_detached_transcript_layout();
@@ -208,14 +208,17 @@ void RuntimeRenderer::scroll_transcript(std::ptrdiff_t rows)
     transcript_.scroll_up(static_cast<std::size_t>(rows), maximum);
   else
     transcript_.scroll_down(static_cast<std::size_t>(-(rows + 1)) + 1, maximum);
-  show_transcript_position_indicator();
+  frame_scheduler_.request(FrameRenderKind::Full, std::chrono::steady_clock::now());
+  transcript_scrolled();
   synchronize_timers();
 }
+
 void RuntimeRenderer::navigate_transcript(std::size_t offset)
 {
   transcript_.navigate_to_offset(offset, prepare_transcript_layout());
   synchronize_timers();
 }
+
 void RuntimeRenderer::show_live_tail(LiveTailReason reason)
 {
   switch (reason)
@@ -232,6 +235,7 @@ void RuntimeRenderer::show_live_tail(LiveTailReason reason)
   }
   synchronize_timers();
 }
+
 void RuntimeRenderer::complete_transcript_update(TranscriptUpdate const& update, std::ptrdiff_t shift, std::size_t event_count, TranscriptUpdateMode mode)
 {
   if (mode == TranscriptUpdateMode::Immediate)
@@ -246,30 +250,36 @@ void RuntimeRenderer::complete_transcript_update(TranscriptUpdate const& update,
     transcript_.complete_transcript_update(update, shift, event_count);
   synchronize_timers();
 }
+
 void RuntimeRenderer::note_transcript_eviction(std::ptrdiff_t shift)
 {
   transcript_.note_live_selection_item_shift(shift);
   synchronize_timers();
 }
+
 void RuntimeRenderer::reset_wheel_input()
 {
   wheel_governor_.reset();
 }
+
 bool RuntimeRenderer::accept_wheel_input(terminal::Key key, WheelBurstGovernor::Clock::time_point now)
 {
   return wheel_governor_.accept_input(key, now);
 }
+
 std::size_t RuntimeRenderer::prepare_transcript_layout()
 {
   return detail::composer_max_transcript_scroll_offset_cached(presentation_.screen(), presentation_.screen().width, presentation_.screen().height,
                                                               completion_cache_, presentation_.screen().file_references_generation, transcript_layout_cache_,
                                                               presentation_.screen().transcript_generation);
 }
+
 detail::TranscriptViewportAnchor RuntimeRenderer::capture_transcript_viewport()
 {
   auto const maximum = prepare_transcript_layout();
   return detail::capture_transcript_viewport_anchor(transcript_layout_cache_.layout, maximum, transcript_.scroll_offset());
 }
+
 TranscriptUpdate RuntimeRenderer::begin_transcript_update()
 {
   auto const detached = transcript_.scroll_offset() > 0;
@@ -280,39 +290,47 @@ TranscriptUpdate RuntimeRenderer::begin_transcript_update()
     transcript_.freeze_sidebar();
   return TranscriptUpdate(detached, anchor);
 }
+
 detail::TranscriptLayoutCache const& RuntimeRenderer::prepared_transcript_layout() const noexcept
 {
   return transcript_layout_cache_;
 }
+
 detail::CompletionMatchCache const& RuntimeRenderer::completion_cache() const noexcept
 {
   return completion_cache_;
 }
+
 detail::CompletionMatchModel const* RuntimeRenderer::refresh_completion_cache()
 {
   detail::refresh_completion_match_cache(completion_cache_, presentation_.screen(), presentation_.screen().file_references_generation);
   return completion_cache_.model ? &*completion_cache_.model : nullptr;
 }
+
 std::size_t RuntimeRenderer::clamp_completion(std::size_t selected)
 {
   static_cast<void>(refresh_completion_cache());
   return detail::clamp_completion_selection(completion_cache_, selected);
 }
+
 std::optional<std::string> RuntimeRenderer::selected_completion_disabled_reason(std::size_t selected)
 {
   static_cast<void>(refresh_completion_cache());
   return detail::completion_selection_disabled_reason(completion_cache_, presentation_.screen().file_references, selected);
 }
+
 FileReferenceSelectionText RuntimeRenderer::selected_completion_text(std::size_t selected)
 {
   static_cast<void>(refresh_completion_cache());
   return detail::completion_selection_text(completion_cache_, presentation_.screen(), selected);
 }
+
 std::optional<std::size_t> RuntimeRenderer::file_reference_completion_at(std::size_t row, std::size_t column)
 {
   return detail::file_reference_palette_selection_for_screen_position_cached(presentation_.screen(), row, column, completion_cache_,
                                                                              presentation_.screen().file_references_generation);
 }
+
 std::optional<std::size_t> RuntimeRenderer::path_completion_at(std::size_t row, std::size_t column)
 {
   return detail::path_completion_palette_selection_for_screen_position_cached(presentation_.screen(), row, column, completion_cache_,
@@ -333,6 +351,7 @@ void RuntimeRenderer::synchronize_detached_transcript_layout()
   auto const maximum = transcript_.scroll_offset() > 0 ? prepare_transcript_layout() : 0;
   transcript_.synchronize_deferred(transcript_layout_cache_, maximum);
 }
+
 bool RuntimeRenderer::prepare_transcript_selection_authority()
 {
   // A deferred detached viewport stays bound to the cache actually drawn.
@@ -347,6 +366,7 @@ bool RuntimeRenderer::prepare_transcript_selection_authority()
   }
   return transcript_.prepare_selection_authority(transcript_layout_cache_);
 }
+
 TranscriptSelectionMouseResult RuntimeRenderer::handle_transcript_selection_mouse(InputEvent const& event, std::function<bool(std::size_t)> const& toggle_tool,
                                                                                   std::function<bool(std::size_t)> const& toggle_thinking)
 {
@@ -355,40 +375,73 @@ TranscriptSelectionMouseResult RuntimeRenderer::handle_transcript_selection_mous
   auto const before = transcript_.scroll_offset();
   auto const result = transcript_.handle_mouse(event, transcript_layout_cache_, toggle_tool, toggle_thinking);
   if (transcript_.scroll_offset() != before)
+  {
     frame_scheduler_.request(FrameRenderKind::Full, std::chrono::steady_clock::now());
+    transcript_scrolled();
+  }
   synchronize_timers();
   return result;
 }
-void RuntimeRenderer::show_transcript_position_indicator(TranscriptPositionIndicatorState::Clock::time_point now)
+
+void RuntimeRenderer::transcript_scrolled()
 {
-  transcript_.show_position_indicator(now);
-  frame_scheduler_.request(FrameRenderKind::Full, now);
-  synchronize_timers();
+  // Only call transcript_scrolled from the TUI thread, the thread that also calls scrollbar_timed_out.
+  // The single-threaded use of scrollbar_shown_ depends on that (see its declaration).
+  ASSERT(TuiRunningTimers::is_tui_thread());
+  scrollbar_.update();
+  if (scrollbar_shown_)
+  {
+    // The scrollbar is shown, so scrollbar_timer_ is running: stop it before restarting it below.
+    // Because only the TUI thread uses it, and this is not its callback, the timer is never inside its callback here:
+    // force_idle neither waits nor misses a call to scrollbar_timed_out.
+    scrollbar_timer_.force_idle();
+  }
+  else
+  {
+    scrollbar_.show();
+    scrollbar_shown_ = true;
+  }
+  scrollbar_timer_.start(kScrollbarVisibleDuration);
 }
+
 bool RuntimeRenderer::copy_transcript_selection()
 {
   auto const copied = transcript_.copy_selection(transcript_layout_cache_);
   synchronize_timers();
   return copied;
 }
+
 void RuntimeRenderer::clear_transcript_selection()
 {
   transcript_.clear_selection();
   synchronize_timers();
 }
+
 void RuntimeRenderer::cancel_pointer_interaction()
 {
   transcript_.cancel_pointer_interaction();
   synchronize_timers();
 }
+
 void RuntimeRenderer::reset_for_session_transition()
 {
   transcript_.reset_for_session_transition();
+  // Only call reset_for_session_transition from the TUI thread, the thread that also calls scrollbar_timed_out.
+  // The single-threaded use of scrollbar_shown_ depends on that (see its declaration).
+  ASSERT(TuiRunningTimers::is_tui_thread());
+  if (scrollbar_shown_)
+  {
+    // On the TUI thread this stops the timer before it can call scrollbar_timed_out.
+    scrollbar_timer_.force_idle();
+    scrollbar_.hide();
+    scrollbar_shown_ = false;
+  }
   transcript_layout_cache_ = {};
   screen_row_cache_.valid = false;
   wheel_governor_.reset();
   synchronize_timers();
 }
+
 bool RuntimeRenderer::render()
 {
   if (frame_scheduler_.failed())

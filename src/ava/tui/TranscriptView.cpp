@@ -223,10 +223,7 @@ TranscriptSelectionMouseResult TranscriptView::handle_mouse(InputEvent const& ev
   auto const before = scroll_offset_;
   auto const result = selection_.handle_mouse(event, presentation_, layout, &composer_, scroll_offset_, shift, toggle_tool, toggle_thinking);
   if (scroll_offset_ != before)
-  {
-    show_position_indicator(Clock::now());
     settle_scroll_change();
-  }
   return result;
 }
 bool TranscriptView::copy_selection(detail::TranscriptLayoutCache const& layout)
@@ -243,27 +240,8 @@ bool TranscriptView::service_autoscroll(detail::TranscriptLayoutCache const& lay
     result = selection_.tick_edge_autoscroll(presentation_, layout, scroll_offset_, shift, now);
   }
   if (scroll_offset_ != before)
-  {
-    show_position_indicator(now);
     settle_scroll_change();
-  }
   return result == TranscriptSelectionMouseResult::HandledNeedsRender;
-}
-void TranscriptView::show_position_indicator(Clock::time_point now)
-{
-  position_indicator_.show(now);
-  presentation_.publish_position_indicator(true);
-}
-bool TranscriptView::expire_position_indicator(Clock::time_point now)
-{
-  if (!position_indicator_.expire_if_due(now))
-    return false;
-  presentation_.publish_position_indicator(false);
-  return true;
-}
-std::optional<TranscriptView::Clock::time_point> TranscriptView::indicator_deadline() const noexcept
-{
-  return position_indicator_.expires_at();
 }
 std::optional<TranscriptView::Clock::time_point> TranscriptView::autoscroll_deadline() const noexcept
 {
@@ -273,9 +251,7 @@ void TranscriptView::reset_for_session_transition()
 {
   clear_selection();
   return_to_live_tail();
-  position_indicator_.hide();
   presentation_.publish_transcript_chrome(0, 0);
-  presentation_.publish_position_indicator(false);
 }
 
 } // namespace ava::tui

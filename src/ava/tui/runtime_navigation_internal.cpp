@@ -296,7 +296,7 @@ void RuntimeNavigationController::jump_to_bottom(std::string status)
 {
   draft_state_.cancel_escape();
   renderer_.show_live_tail(LiveTailReason::Navigation);
-  renderer_.show_transcript_position_indicator();
+  renderer_.transcript_scrolled();
   presentation_.publish_status(std::move(status));
 }
 
@@ -317,7 +317,7 @@ void RuntimeNavigationController::jump_to_transcript_item(std::size_t item_index
   auto const position = static_cast<std::size_t>(message - layout.message_item_indices.begin());
   auto const target_start = std::min(layout.message_starts[position], max_scroll);
   renderer_.navigate_transcript(max_scroll - target_start);
-  renderer_.show_transcript_position_indicator();
+  renderer_.transcript_scrolled();
   presentation_.publish_status(std::move(status));
 }
 
@@ -346,7 +346,7 @@ void RuntimeNavigationController::scroll_to_message_boundary(bool previous)
   }
   if (user_starts.empty())
   {
-    renderer_.show_transcript_position_indicator();
+    renderer_.transcript_scrolled();
     presentation_.publish_status("no retained user turns");
     return;
   }
@@ -366,7 +366,7 @@ void RuntimeNavigationController::scroll_to_message_boundary(bool previous)
     }
     if (!target_start)
     {
-      renderer_.show_transcript_position_indicator();
+      renderer_.transcript_scrolled();
       presentation_.publish_status("oldest retained user turn");
       return;
     }
@@ -389,7 +389,7 @@ void RuntimeNavigationController::scroll_to_message_boundary(bool previous)
   }
 
   renderer_.navigate_transcript(max_scroll > *target_start ? max_scroll - *target_start : 0);
-  renderer_.show_transcript_position_indicator();
+  renderer_.transcript_scrolled();
   presentation_.publish_status(previous ? "previous retained user turn" : "next retained user turn");
 }
 

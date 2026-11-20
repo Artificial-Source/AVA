@@ -239,25 +239,11 @@ void test_selection_projection_and_pointer_cancel()
          "Suppressed publication clears selection authority and its projected highlight");
 }
 
-// Advance only the view's supplied monotonic clock, then retire all old-session state on the same thread.
-void test_indicator_renewal_expiry_and_session_reset()
+// Retire all old-session state on the same thread.
+void test_session_reset()
 {
   TranscriptViewFixture fixture;
   auto const& screen = fixture.presentation.screen();
-  auto const started = ava::tui::TranscriptView::Clock::time_point{};
-  fixture.view.show_position_indicator(started);
-  auto const first_deadline = fixture.view.indicator_deadline();
-  expect(first_deadline && *first_deadline == started + std::chrono::seconds(1) && screen.transcript_position_indicator_visible,
-         "show_position_indicator publishes visibility and a one-second semantic deadline");
-  fixture.view.show_position_indicator(started + std::chrono::milliseconds(500));
-  auto const renewed_deadline = fixture.view.indicator_deadline();
-  expect(renewed_deadline && *renewed_deadline == started + std::chrono::milliseconds(1500) &&
-             !fixture.view.expire_position_indicator(started + std::chrono::seconds(1)) && screen.transcript_position_indicator_visible,
-         "renewal prevents the earlier indicator deadline from hiding the current indicator");
-  expect(fixture.view.expire_position_indicator(started + std::chrono::milliseconds(1500)) && !fixture.view.indicator_deadline() &&
-             !screen.transcript_position_indicator_visible && !fixture.view.expire_position_indicator(started + std::chrono::seconds(2)),
-         "indicator expiry changes publication once at the renewed deadline");
-
   fixture.presentation.publish_transcript(transcript_items(3));
   auto const layout = layout_for(screen);
   if (!select_row(fixture, layout, 3))
@@ -265,17 +251,15 @@ void test_indicator_renewal_expiry_and_session_reset()
   fixture.presentation.publish_activity_item({.id = "reset", .label = "before reset"});
   detach_with_output(fixture);
   fixture.presentation.publish_activity_item({.id = "reset", .label = "after reset"});
-  fixture.view.show_position_indicator(started + std::chrono::seconds(3));
   fixture.view.begin_frame();
   expect(screen.transcript_new_output_count == 2 && screen.sidebar && !screen.sidebar->activity.empty() &&
              screen.sidebar->activity.front().label == "before reset",
          "session reset fixture publishes old detached count and sidebar before retirement");
   fixture.view.reset_for_session_transition();
-  expect(!fixture.view.has_selection() && !fixture.view.has_deferred_update() && fixture.view.scroll_offset() == 0 && !fixture.view.indicator_deadline() &&
-             !fixture.view.autoscroll_deadline() && screen.transcript_selection_anchor_item == std::string::npos &&
-             screen.transcript_selection_focus_item == std::string::npos && screen.transcript_scroll_offset == 0 && screen.transcript_new_output_count == 0 &&
-             !screen.transcript_position_indicator_visible,
-         "session transition retires old viewport, selection, detached chrome, and indicator state together");
+  expect(!fixture.view.has_selection() && !fixture.view.has_deferred_update() && fixture.view.scroll_offset() == 0 && !fixture.view.autoscroll_deadline() &&
+             screen.transcript_selection_anchor_item == std::string::npos && screen.transcript_selection_focus_item == std::string::npos &&
+             screen.transcript_scroll_offset == 0 && screen.transcript_new_output_count == 0,
+         "session transition retires old viewport, selection, and detached chrome together");
   // Re-detach before paint so begin_frame cannot repair a reset that left old state behind.
   fixture.view.scroll_up(3, 8);
   fixture.view.begin_frame();
@@ -292,5 +276,5 @@ void run_tui_transcript_view_tests()
   test_detached_chrome_and_tail_transitions();
   test_first_deferred_anchor_and_accumulated_shifts();
   test_selection_projection_and_pointer_cancel();
-  test_indicator_renewal_expiry_and_session_reset();
+  test_session_reset();
 }

@@ -462,7 +462,8 @@ void test_arming_on_other_threads_wakes_the_loop()
     return;
   Fixture event_loop(pipe.input());
   TuiTimeoutHandler& tui_timeout_handler = event_loop.tui_timeout_handler();
-  // The test thread plays the TUI thread.
+  // The fixture already made the test thread the TUI thread; attach again so that arming on another thread
+  // notifies the notification Event, which notified() reports.
   tui_timeout_handler.attach(event_loop.wakeup());
   TimerRecorder recorder;
   auto timer = tui_timeout_handler.create_timer(recorder, &TimerRecorder::tick);

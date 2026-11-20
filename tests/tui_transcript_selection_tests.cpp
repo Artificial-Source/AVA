@@ -355,18 +355,29 @@ void run_tui_transcript_selection_tests()
     ava::tui::detail::apply_transcript_position_indicator_overlay(plain_lines, 8, thumb, true);
     auto const plain_unchanged = plain_lines == indicator_source;
 
-    using IndicatorClock = ava::tui::TranscriptPositionIndicatorState::Clock;
-    ava::tui::TranscriptPositionIndicatorState indicator;
-    auto const started = IndicatorClock::time_point{};
-    indicator.show(started);
-    auto const expiry = indicator.expires_at();
-    auto const waits_one_second = expiry && *expiry - started == ava::tui::TranscriptPositionIndicatorState::kVisibleDuration;
-    auto const early_visible = !indicator.expire_if_due(started + std::chrono::milliseconds(999)) && indicator.visible();
-    auto const expired = indicator.expire_if_due(started + std::chrono::milliseconds(1000)) && !indicator.visible();
     ava::tui::RuntimePresentationState streaming_snapshot_presentation(frontend.frontend(), {});
     ava::tui::Composer streaming_draft;
     tui_test_support::TuiEventLoopFixture event_loop;
     ava::tui::RuntimeRenderer streaming_renderer(event_loop.tui_timeout_handler(), frontend.frontend(), streaming_snapshot_presentation, streaming_draft);
+    auto const& streaming_screen = streaming_snapshot_presentation.screen();
+    // Scrolling shows the scrollbar until kScrollbarVisibleDuration after the last scroll.
+    auto const scrolled_at = ava::tui::TuiTimer::now();
+    streaming_renderer.scroll_transcript(3);
+    auto const shown_by_scroll = streaming_screen.transcript_position_indicator_visible;
+    auto const deadline = event_loop.tui_timeout_handler().next_deadline();
+    auto const waits_one_second = deadline && *deadline >= scrolled_at + ava::tui::RuntimeRenderer::kScrollbarVisibleDuration &&
+                                  *deadline <= ava::tui::TuiTimer::now() + ava::tui::RuntimeRenderer::kScrollbarVisibleDuration;
+    // Scrolling again while shown keeps it shown and leaves exactly one timer running.
+    streaming_renderer.scroll_transcript(-3);
+    static_cast<void>(event_loop.tui_timeout_handler().expire(scrolled_at));
+    auto const early_visible = streaming_screen.transcript_position_indicator_visible;
+    static_cast<void>(event_loop.tui_timeout_handler().expire(ava::tui::TuiTimer::now() + std::chrono::seconds(2)));
+    auto const expired = !streaming_screen.transcript_position_indicator_visible && !event_loop.tui_timeout_handler().next_deadline();
+    // After hiding, the next scroll shows it again; a session transition hides it and stops the timer.
+    streaming_renderer.scroll_transcript(3);
+    auto const shown_again = streaming_screen.transcript_position_indicator_visible;
+    streaming_renderer.reset_for_session_transition();
+    auto const reset_hides = !streaming_screen.transcript_position_indicator_visible && !event_loop.tui_timeout_handler().next_deadline();
     change_transcript(streaming_snapshot_presentation, [&](auto& transcript) {
       transcript.push_back(ava::tui::TranscriptItem{.label = "ava", .text = "streaming", .stream_id = "live", .append_only_stream = true});
     });
@@ -374,10 +385,11 @@ void run_tui_transcript_selection_tests()
     auto const streaming_stays_hidden = !streaming_snapshot_presentation.screen().transcript_position_indicator_visible;
     expect(top.visible && top.thumb_start == 0 && middle.visible && middle.thumb_start > top.thumb_start && middle.thumb_start < bottom.thumb_start &&
                bottom.visible && bottom.thumb_start + bottom.thumb_length == 10 && proportional.thumb_length == 5 && !fits.visible && styled_content_survives &&
-               only_thumb_rows_styled && exact_thumb_widths && no_destructive_glyphs && plain_unchanged && waits_one_second && early_visible && expired &&
-               streaming_stays_hidden,
+               only_thumb_rows_styled && exact_thumb_widths && no_destructive_glyphs && plain_unchanged && shown_by_scroll && waits_one_second &&
+               early_visible && expired && shown_again && reset_hides && streaming_stays_hidden,
            "the paint-only transcript indicator derives proportional geometry, styles only complete right-edge thumb cells without replacing ASCII, wide, "
-           "combining, ZWJ, SGR, or OSC8 content, leaves plain output unchanged, expires after one second, and stays hidden for live-tail streaming alone");
+           "combining, ZWJ, SGR, or OSC8 content, leaves plain output unchanged, is shown by scrolling until one second after the last scroll, is "
+           "hidden by a session transition, and stays hidden for live-tail streaming alone");
   }
 
   ava::tui::RuntimePresentationState snapshot_presentation(frontend.frontend(), {});
