@@ -179,7 +179,7 @@ void TuiSession::settle_opened_session(std::string status)
 
 bool TuiSession::synchronize_committed_session()
 {
-  auto const committed_session_id = frontend_.read_committed_session_id();
+  auto committed_session_id = frontend_.read_committed_session_id();
   return session_transitions_.apply(std::move(committed_session_id));
 }
 
@@ -580,13 +580,10 @@ TuiInputOutcome TuiSession::handle_session_input(runtime_input::RuntimeInput con
 TuiInputOutcome TuiSession::handle_transcript_input(runtime_input::RuntimeInput const& input)
 {
   auto const& event = input.event;
-  if (is_action(TuiAction::TranscriptHalfPageUp, event))
+  if (is_action(TuiAction::TranscriptHalfPageUp, event) ||
+      is_action(TuiAction::TranscriptHalfPageDown, event))
   {
     navigation_.scroll_up(navigation_.transcript_page_size());
-  }
-  else if (is_action(TuiAction::TranscriptHalfPageDown, event))
-  {
-    navigation_.scroll_down(navigation_.transcript_page_size());
   }
   else if (is_action(TuiAction::PageUp, event))
   {
