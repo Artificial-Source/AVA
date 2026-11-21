@@ -28,6 +28,8 @@ struct CommandRequest
   std::function<bool()> cancel_requested = nullptr;
   std::shared_ptr<PluginUiInvocationCapability> plugin_ui_capability = nullptr;
   bool propagate_compaction_errors = false;
+  // Set for `!!cmd`: the shell command and its output are recorded in the session, but never sent to the model.
+  bool exclude_shell_output_from_context = false;
   std::vector<CommandHotkey> hotkeys = {};
 
   AVA_DEBUG_PRINT_MEMBERS_ON

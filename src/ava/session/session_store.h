@@ -600,6 +600,17 @@ class SessionAppendTarget
 [[nodiscard]] std::string to_string(EntryType type);
 [[nodiscard]] ava::core::Result<EntryType> parse_entry_type(std::string_view value);
 [[nodiscard]] bool is_internal_replay_user_message(SessionEntry const& entry);
+
+// Return true when entry is a user message that records a shell command the user ran (`!cmd`, `!!cmd`, `/bash cmd`).
+//
+// Such a message carries a "shell_command" string field next to its "text" (the command and its output).
+// It is part of the conversation, but it is not a prompt: it never starts a turn or names a session.
+[[nodiscard]] bool is_shell_user_message(SessionEntry const& entry);
+
+// Return true when entry is a user message that must not be sent to the model, like the output of `!!cmd`.
+//
+// It is marked with "exclude_from_context": true; it stays visible in the session history.
+[[nodiscard]] bool is_context_excluded_user_message(SessionEntry const& entry);
 [[nodiscard]] std::string now_timestamp();
 [[nodiscard]] std::string json_escape(std::string_view value);
 

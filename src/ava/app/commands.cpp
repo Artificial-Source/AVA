@@ -196,6 +196,7 @@ ava::core::Result<CommandResult> run_command(runtime::session_ts& unlocked_sessi
     auto const shell_command = shell_helper_argument(request.command);
     if (shell_command.empty())
       return handled_text(missing_argument("!<command> or !!<command>"));
+    request.exclude_shell_output_from_context = std::string_view(request.command).starts_with("!!");
     request.command = "/bash " + shell_command;
   }
 

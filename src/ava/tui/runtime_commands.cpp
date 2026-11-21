@@ -37,6 +37,11 @@ bool shell_helper_submission(std::string_view submitted)
   return submitted.starts_with('!');
 }
 
+bool user_shell_submission(std::string_view submitted)
+{
+  return shell_helper_submission(submitted) || starts_with_command_submission(submitted, "/bash");
+}
+
 bool exact_command(std::string_view submitted, std::string_view command)
 {
   while (!submitted.empty() && std::isspace(static_cast<unsigned char>(submitted.front())) != 0)

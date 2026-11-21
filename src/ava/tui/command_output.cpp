@@ -2,6 +2,7 @@
 #include "ava/tui/command_output.h"
 #include "ava/tui/composer_internal.h"
 #include "ava/tui/event_state.h"
+#include "ava/tui/runtime_commands_internal.h"
 #include "ava/tui/tool_cards.h"
 #include "ava/core/json.h"
 
@@ -160,6 +161,18 @@ TuiSubmissionSettlement settle_tui_submission(std::vector<TranscriptItem> const&
   auto settlement = TuiSubmissionSettlement{
       .policy = tui_submission_projection_policy(is_command_submission, ordinary_turn_committed), .transcript = {}, .command_output = {}, .command_tools = {}};
   settlement.policy.present_command_output = settlement.policy.present_command_output || present_command_output;
+  // The backend records a shell command that ran in the session; show it in the transcript as well. Without a tool
+  // card the command did not run (for example a missing argument): then its output goes to the panel as usual.
+  if (is_command_submission && !ordinary_turn_committed && !tools.empty() && runtime_commands::user_shell_submission(submitted))
+  {
+    settlement.policy = TuiSubmissionProjectionPolicy{.project_conversation = false, .preserve_transcript = true, .present_command_output = false};
+    settlement.transcript = submitted_transcript;
+    settlement.transcript.push_back(TranscriptItem{.label = "you", .text = std::string(submitted)});
+    for (auto const& tool : tools)
+      settlement.transcript.push_back(TranscriptItem{.tool = tool});
+    settlement.command_tools = std::move(tools);
+    return settlement;
+  }
   if (settlement.policy.preserve_transcript)
   {
     settlement.transcript = submitted_transcript;

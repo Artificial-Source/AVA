@@ -173,6 +173,9 @@ bool valid_compaction_boundary(SessionEntry const& entry)
 
 bool token_bearing_entry(SessionEntry const& entry)
 {
+  // The output of `!!cmd` stays in the session but is never sent to the model.
+  if (is_context_excluded_user_message(entry))
+    return false;
   return entry.type == EntryType::UserMessage || entry.type == EntryType::AssistantMessage || entry.type == EntryType::ReasoningBlock ||
          entry.type == EntryType::ToolCall || entry.type == EntryType::ToolResult || entry.type == EntryType::Compaction;
 }

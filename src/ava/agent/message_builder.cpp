@@ -1075,6 +1075,9 @@ ava::core::Result<HistoryProjection> project_history_for_request(std::vector<ava
 
     if (entry.type == ava::session::EntryType::UserMessage)
     {
+      // The output of `!!cmd` is kept in the session for the user, but is never sent to the model (nor compacted).
+      if (ava::session::is_context_excluded_user_message(entry))
+        continue;
       if (auto valid_message = validate_message_entry_for_provider_replay(entry); !valid_message)
         return std::unexpected(std::move(valid_message.error()));
       pending_reasoning_parts.clear();

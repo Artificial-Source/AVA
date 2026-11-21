@@ -730,6 +730,13 @@ ActiveRunOutcome ActiveRun::settle_completion(TuiSubmitResult const& result, boo
     // A command with only local output must leave the conversation unchanged.
     // Restore the exact pre-submit sequence before presenting its local result.
     presentation_state_.publish_transcript(std::move(settlement.transcript));
+    // Index the tool cards of a shell command that was added to the transcript, so that their details can be toggled.
+    if (!settlement.policy.present_command_output && !settlement.command_tools.empty())
+    {
+      for (auto const& tool : settlement.command_tools)
+        presentation_state_.publish_tool(tool, TuiToolIndexOrigin::LocalCommand);
+      transcript_search_.refresh_after_transcript_mutation(0, operation_->events->baseline().size());
+    }
 
     presentation_state_.publish_run_summary(event_state, result.tool_timeline);
   }

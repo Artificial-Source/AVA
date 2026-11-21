@@ -11,6 +11,7 @@ void test_request_time_history_projection_rejects_unproven_source_identity();
 void test_request_time_history_projection_compaction_requires_replay_provenance();
 void test_request_time_history_projection_reserves_images_for_active_turn();
 void test_agent_loop_assistant_turn_lifecycle_validation();
+void test_shell_user_messages_respect_context_exclusion();
 void test_usage_accounting_saturates_without_signed_overflow();
 void test_agent_loop_text_only_turn();
 void test_agent_loop_uses_established_session_read_limits();

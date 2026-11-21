@@ -13,6 +13,7 @@ void run_agent_loop_tests()
   test_request_time_history_projection_compaction_requires_replay_provenance();
   test_request_time_history_projection_reserves_images_for_active_turn();
   test_agent_loop_assistant_turn_lifecycle_validation();
+  test_shell_user_messages_respect_context_exclusion();
   test_agent_loop_text_only_turn();
   test_agent_loop_uses_established_session_read_limits();
   test_agent_loop_authority_policy_applies_between_provider_iterations();

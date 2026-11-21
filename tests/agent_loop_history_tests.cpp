@@ -894,6 +894,36 @@ void test_request_time_history_projection_reserves_images_for_active_turn()
          "a text-only switched target receives only MIME-and-size historical image placeholders without attachment identifiers or paths");
 }
 
+// A shell command that the user ran is a user message in the session. The output of `!cmd` is sent to the model;
+// the output of `!!cmd` ("exclude_from_context": true) is not.
+void test_shell_user_messages_respect_context_exclusion()
+{
+  using ava::session::EntryType;
+  using ava::session::SessionEntry;
+  auto user = [](std::string id, std::string data_json) {
+    return SessionEntry{
+        .id = std::move(id), .parent_id = "", .type = EntryType::UserMessage, .timestamp = "2026-11-21T00:00:00Z", .data_json = std::move(data_json)};
+  };
+  std::vector<SessionEntry> const entries{
+      SessionEntry{.id = "shell_start",
+                   .parent_id = "",
+                   .type = EntryType::SessionStart,
+                   .timestamp = "2026-11-21T00:00:00Z",
+                   .data_json = R"({"provider":"openai","model":"gpt-5.5"})"},
+      user("shell_included", R"({"text":"Ran `ls`\n```\nINCLUDED_SHELL_CANARY\n```","shell_command":"ls"})"),
+      user("shell_excluded", R"({"text":"Ran `ls`\n```\nEXCLUDED_SHELL_CANARY\n```","shell_command":"ls","exclude_from_context":true})"),
+      user("prompt", R"({"text":"what do you see?"})")};
+  auto messages = ava::agent::build_provider_messages_from_entries(entries);
+  auto const contains = [&messages](std::string_view canary) {
+    return messages &&
+           std::ranges::any_of(*messages, [canary](ava::provider::ChatMessage const& message) { return message.content.find(canary) != std::string::npos; });
+  };
+  expect(messages && contains("INCLUDED_SHELL_CANARY") && !contains("EXCLUDED_SHELL_CANARY") && contains("what do you see?") &&
+             ava::session::is_shell_user_message(entries[1]) && !ava::session::is_context_excluded_user_message(entries[1]) &&
+             ava::session::is_context_excluded_user_message(entries[2]) && !ava::session::is_shell_user_message(entries[3]),
+         "shell user messages reach the provider unless they are excluded from context (`!!`)");
+}
+
 void test_agent_loop_assistant_turn_lifecycle_validation()
 {
   auto event = [](ava::provider::StreamEventType type) {

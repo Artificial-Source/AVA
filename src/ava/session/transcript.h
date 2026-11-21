@@ -14,6 +14,8 @@ enum class TranscriptRole
 {
   User,
   Assistant,
+  // A shell command that the user ran (`!cmd`, `!!cmd`, `/bash cmd`) and its output; not a prompt.
+  Shell,
 };
 
 struct TranscriptItem

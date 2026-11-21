@@ -199,7 +199,9 @@ std::optional<std::string> committed_delivery_turn(std::vector<ava::session::Ses
       continue;
     for (std::size_t following = index + 1; following < entries.size(); ++following)
     {
-      if (entries[following].type == ava::session::EntryType::UserMessage && !ava::session::is_internal_replay_user_message(entries[following]))
+      // A shell command that the user ran in between is not a new turn.
+      if (entries[following].type == ava::session::EntryType::UserMessage && !ava::session::is_internal_replay_user_message(entries[following]) &&
+          !ava::session::is_shell_user_message(entries[following]))
         break;
       if (entries[following].type == ava::session::EntryType::AssistantTurnCommit)
       {

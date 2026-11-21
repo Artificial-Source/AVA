@@ -95,7 +95,7 @@ ava::core::Result<std::vector<SubagentLiveMessage>> SubagentLiveInspectionSource
   for (auto const& item : *transcript)
   {
     messages.push_back(SubagentLiveMessage{
-        .role = item.role == ava::session::TranscriptRole::User ? SubagentLiveMessageRole::User : SubagentLiveMessageRole::Assistant,
+        .role = item.role == ava::session::TranscriptRole::Assistant ? SubagentLiveMessageRole::Assistant : SubagentLiveMessageRole::User,
         .text = item.text,
     });
   }

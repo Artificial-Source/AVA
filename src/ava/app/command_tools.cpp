@@ -135,6 +135,28 @@ ava::core::VoidResult record_tool_event(runtime::session_ts const& unlocked_sess
   return {};
 }
 
+// Record a shell command that the user ran (`!cmd`, `!!cmd`, `/bash cmd`) and its result as a user message in the session.
+//
+// The message text is what the model sees on its next turn, unless exclude_from_context is set (`!!cmd`): then the
+// message only stays in the session history. Both carry "shell_command", so that they are not taken for prompts.
+ava::core::VoidResult record_shell_message(runtime::session_ts& unlocked_session, std::string_view command, std::string_view result_text,
+                                           bool exclude_from_context)
+{
+  while (!result_text.empty() && result_text.back() == '\n')
+    result_text.remove_suffix(1);
+  std::string const text = "Ran `" + std::string(command) + "`\n```\n" + std::string(result_text) + "\n```";
+  std::string data = "{\"text\":\"" + ava::core::json::escape(text) + "\",\"shell_command\":\"" + ava::core::json::escape(command) + "\"";
+  if (exclude_from_context)
+    data += ",\"exclude_from_context\":true";
+  data += '}';
+  auto entry = ava::session::SessionEntry{.id = ava::core::make_id("entry"),
+                                          .parent_id = "",
+                                          .type = ava::session::EntryType::UserMessage,
+                                          .timestamp = ava::session::now_timestamp(),
+                                          .data_json = std::move(data)};
+  return runtime::session_ts::wat(unlocked_session)->append_owned(std::move(entry));
+}
+
 void add_permission_request_ids(ava::agent::ToolTimelineEntry& entry, std::vector<std::string> const& permission_request_ids)
 {
   for (auto const& id : permission_request_ids)
@@ -518,6 +540,8 @@ ava::core::Result<CommandResult> run_tool_command(runtime::session_ts& unlocked_
       {
         return std::unexpected(std::move(recorded.error()));
       }
+      if (auto recorded = record_shell_message(unlocked_session, command, text, request.exclude_shell_output_from_context); !recorded)
+        return std::unexpected(std::move(recorded.error()));
       add_output(result, text);
       return result;
     }
@@ -559,6 +583,8 @@ ava::core::Result<CommandResult> run_tool_command(runtime::session_ts& unlocked_
     {
       return std::unexpected(std::move(recorded.error()));
     }
+    if (auto recorded = record_shell_message(unlocked_session, command, output, request.exclude_shell_output_from_context); !recorded)
+      return std::unexpected(std::move(recorded.error()));
     add_output(result, std::move(output));
     return result;
   }

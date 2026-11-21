@@ -707,6 +707,19 @@ bool is_internal_replay_user_message(SessionEntry const& entry)
   return start && entry.data_json.substr(*start, 4) == "true";
 }
 
+bool is_shell_user_message(SessionEntry const& entry)
+{
+  return entry.type == EntryType::UserMessage && ava::core::json::string_field(entry.data_json, "shell_command").has_value();
+}
+
+bool is_context_excluded_user_message(SessionEntry const& entry)
+{
+  if (entry.type != EntryType::UserMessage)
+    return false;
+  auto const start = ava::core::json::field_value_start(entry.data_json, "exclude_from_context");
+  return start && entry.data_json.substr(*start, 4) == "true";
+}
+
 std::string now_timestamp()
 {
   auto const now = std::chrono::system_clock::now();

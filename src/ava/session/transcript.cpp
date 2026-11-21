@@ -29,10 +29,10 @@ ava::core::Result<bool> append_transcript_item(std::vector<TranscriptItem>& tran
     return std::unexpected(std::move(error));
   }
   text_bytes += text->size();
-  transcript.push_back(TranscriptItem{.role = entry.type == EntryType::UserMessage ? TranscriptRole::User : TranscriptRole::Assistant,
-                                      .message_id = entry.id,
-                                      .timestamp = entry.timestamp,
-                                      .text = std::move(*text)});
+  auto const role = entry.type == EntryType::AssistantMessage ? TranscriptRole::Assistant
+                    : is_shell_user_message(entry)            ? TranscriptRole::Shell
+                                                              : TranscriptRole::User;
+  transcript.push_back(TranscriptItem{.role = role, .message_id = entry.id, .timestamp = entry.timestamp, .text = std::move(*text)});
   return true;
 }
 

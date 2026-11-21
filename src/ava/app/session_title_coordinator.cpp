@@ -379,7 +379,8 @@ bool captured_commit_belongs_to_first_ordinary_turn(std::vector<ava::session::Se
     if (entry.type == ava::session::EntryType::UserMessage)
     {
       auto const synthetic = ava::session::parse_synthetic_delivery_provenance(entry);
-      bool const ordinary = synthetic && !*synthetic && !ava::session::is_internal_replay_user_message(entry);
+      // A shell command that the user ran is not a prompt: it does not name the session.
+      bool const ordinary = synthetic && !*synthetic && !ava::session::is_internal_replay_user_message(entry) && !ava::session::is_shell_user_message(entry);
       if (ordinary)
       {
         if (found_first_ordinary_user)

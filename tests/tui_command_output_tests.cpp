@@ -428,6 +428,29 @@ void test_buffered_runtime_event_completion_settlement()
          "authority");
 }
 
+// A shell command that the user ran (`!`, `!!`, `/bash`) is part of the conversation: its settlement appends the
+// command and its tool card to the transcript instead of opening the command-output panel. Without a tool card (the
+// command did not run) the panel is used as before.
+void test_user_shell_command_settles_into_transcript()
+{
+  std::vector<ava::tui::TranscriptItem> const baseline{ava::tui::TranscriptItem{.label = "ava", .text = "prior answer"}};
+  auto const bash_tool = ava::tui::ToolTimelineItem{.status = ava::tui::ToolTimelineStatus::Success, .name = "bash", .call_id = "shell-call"};
+  bool all_projected = true;
+  for (auto const* submitted : {"!ls -l", "!!ls -l", "/bash ls -l"})
+  {
+    auto shell = ava::tui::settle_tui_submission(baseline, ava::tui::TuiEventState{}, submitted, true, false, {"exit: 0"}, {bash_tool}, false);
+    all_projected = all_projected && shell.policy.preserve_transcript && !shell.policy.present_command_output && shell.transcript.size() == 3 &&
+                    shell.transcript[1].label == "you" && shell.transcript[1].text == submitted && shell.transcript[2].tool &&
+                    shell.transcript[2].tool->call_id == "shell-call" && shell.command_tools.size() == 1;
+  }
+  auto missing = ava::tui::settle_tui_submission(baseline, ava::tui::TuiEventState{}, "!", true, false, {"missing argument"}, {}, false);
+  auto slash = ava::tui::settle_tui_submission(baseline, ava::tui::TuiEventState{}, "/write a.cpp x", true, false, {"wrote a.cpp"}, {bash_tool}, false);
+  expect(all_projected && missing.policy.present_command_output && transcript_semantics(missing.transcript) == transcript_semantics(baseline) &&
+             slash.policy.present_command_output && transcript_semantics(slash.transcript) == transcript_semantics(baseline),
+         "user shell commands append their command and tool card to the transcript; a shell command that did not run and other local commands "
+         "keep using the command-output panel");
+}
+
 }  // namespace
 
 void run_tui_command_output_tests()
@@ -438,4 +461,5 @@ void run_tui_command_output_tests()
   test_unified_tool_index_chronology();
   test_unauthorized_command_event_tool_merge();
   test_buffered_runtime_event_completion_settlement();
+  test_user_shell_command_settles_into_transcript();
 }

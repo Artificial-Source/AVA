@@ -51,6 +51,10 @@ struct TuiEventState;
 // Pure completion boundary for buffered RuntimeEvents. Production uses this
 // result to restore local transcripts and settle local output only after the
 // backend reports whether a command committed an ordinary provider turn.
+//
+// A shell command that the user ran (`!cmd`, `!!cmd`, `/bash cmd`) is part of the conversation: instead of the
+// command-output panel, the settlement appends the command and its tool card to the transcript, and lists those
+// tools in command_tools so that the caller can index them.
 struct TuiSubmissionSettlement
 {
   TuiSubmissionProjectionPolicy policy;

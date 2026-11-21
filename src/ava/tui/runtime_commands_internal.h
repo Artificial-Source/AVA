@@ -30,6 +30,8 @@ enum class ReloadTarget
 
 [[nodiscard]] bool is_compact_command(std::string_view line) noexcept;
 [[nodiscard]] bool shell_helper_submission(std::string_view submitted);
+// Return true when submitted runs a shell command typed by the user: `!cmd`, `!!cmd` or `/bash cmd`.
+[[nodiscard]] bool user_shell_submission(std::string_view submitted);
 [[nodiscard]] bool exact_command(std::string_view submitted, std::string_view command);
 [[nodiscard]] bool session_switching_command(std::string_view submitted);
 [[nodiscard]] bool local_display_settings_command(std::string_view submitted);
