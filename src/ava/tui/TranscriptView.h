@@ -6,7 +6,6 @@
 #include "ava/tui/TranscriptUpdate.h"
 #include "ava/tui/runtime_transcript_selection_internal.h"
 
-#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <optional>
@@ -35,11 +34,11 @@ enum class TranscriptSelectionProjection
 class TranscriptView final
 {
  public:
-  // Use the renderer's monotonic timer clock for selection deadlines on the TUI thread.
-  using Clock = std::chrono::steady_clock;
   // TUI thread: bind session-owned projection and Composer, both of which must remain alive through this view's
-  // destruction.
-  TranscriptView(RuntimePresentationState& presentation, Composer& composer);
+  // destruction, and lend edge_autoscroll_timer to the selection state.
+  //
+  // edge_autoscroll_timer is the renderer's timer whose callback calls service_autoscroll; it must outlive this view.
+  TranscriptView(RuntimePresentationState& presentation, Composer& composer, TuiTimer& edge_autoscroll_timer);
   // Not copyable: one renderer owns the selection and pending viewport updates.
   TranscriptView(TranscriptView const&) = delete;
   TranscriptView& operator=(TranscriptView const&) = delete;
@@ -120,11 +119,9 @@ class TranscriptView final
   // display settings no longer match the selection, copy nothing and report failure; otherwise report
   // whether the clipboard request was sent.
   [[nodiscard]] bool copy_selection(detail::TranscriptLayoutCache const& layout);
-  // TUI thread timer servicing: when authority_ready confirms usable selection geometry, advance a held
-  // edge drag and update scroll/sidebar/count state. Return whether painting is needed.
-  [[nodiscard]] bool service_autoscroll(detail::TranscriptLayoutCache const& layout, bool authority_ready, Clock::time_point now);
-  // TUI thread: copy the next edge-drag deadline; no deadline means no selection wake is needed.
-  [[nodiscard]] std::optional<Clock::time_point> autoscroll_deadline() const noexcept;
+  // From the callback of the edge-autoscroll timer (TUI thread): when authority_ready confirms usable selection
+  // geometry, advance a held edge drag and update scroll/sidebar/count state. Return whether painting is needed.
+  [[nodiscard]] bool service_autoscroll(detail::TranscriptLayoutCache const& layout, bool authority_ready);
   // TUI thread before new session projection: clear old selection and anchors while borrowed owners
   // remain alive.
   void reset_for_session_transition();

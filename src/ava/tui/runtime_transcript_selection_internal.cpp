@@ -1,5 +1,6 @@
 // Maps pointer input and copied text through the layout that supplies transcript rows.
 #include "sys.h"
+#include "TuiRunningTimers.h"
 #include "runtime_state_internal.h"
 #include "ava/tui/composer_internal.h"
 #include "ava/tui/runtime_transcript_internal.h"
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <limits>
 #include <utility>
+#include "debug.h"
 
 namespace ava::tui {
 namespace {
@@ -509,7 +511,7 @@ void RuntimeTranscriptSelectionState::reset_granular_drag() noexcept
 {
   granularity_ = SelectionGranularity::Character;
   granular_anchor_.reset();
-  edge_autoscroll_due_.reset();
+  stop_edge_autoscroll();
   edge_mouse_row_ = 0;
   edge_mouse_column_ = 0;
 }
@@ -1127,31 +1129,53 @@ bool RuntimeTranscriptSelectionState::can_autoscroll_for_row(TranscriptSelection
 }
 
 void RuntimeTranscriptSelectionState::update_edge_autoscroll(TranscriptSelectionViewport const& viewport, InputEvent const& event,
-                                                             std::size_t transcript_scroll_offset, Clock::time_point now)
+                                                             std::size_t transcript_scroll_offset)
 {
   if (!can_autoscroll_for_row(viewport, event.mouse_row, transcript_scroll_offset))
   {
-    edge_autoscroll_due_.reset();
+    stop_edge_autoscroll();
     return;
   }
+  // The next step uses the latest pointer position. A timer that is already running keeps its cadence:
+  // further drag events at the edge do not postpone the next step.
   edge_mouse_row_ = event.mouse_row;
   edge_mouse_column_ = event.mouse_column;
-  edge_autoscroll_due_ = now + kEdgeAutoscrollInterval;
+  start_edge_autoscroll();
 }
 
-std::optional<RuntimeTranscriptSelectionState::Clock::time_point> RuntimeTranscriptSelectionState::edge_autoscroll_deadline() const noexcept
+void RuntimeTranscriptSelectionState::start_edge_autoscroll()
 {
-  return edge_autoscroll_due_;
+  // Only start edge autoscroll from the TUI thread, the thread that also calls the callback of edge_autoscroll_timer_.
+  // From another thread, the flag update could interleave with that callback stopping the timer.
+  // Pass the mouse event to the TUI thread and handle it there.
+  ASSERT(TuiRunningTimers::is_tui_thread());
+  if (edge_autoscroll_running_)
+    return;
+  edge_autoscroll_timer_.start(kEdgeAutoscrollInterval, true);
+  edge_autoscroll_running_ = true;
+}
+
+void RuntimeTranscriptSelectionState::stop_edge_autoscroll() noexcept
+{
+  // Only stop edge autoscroll from the TUI thread, the thread that also calls the callback of edge_autoscroll_timer_.
+  // From another thread, stop() could be too late to prevent a callback that is about to run.
+  // Retire the selection or drag on the TUI thread instead.
+  ASSERT(TuiRunningTimers::is_tui_thread());
+  if (!edge_autoscroll_running_)
+    return;
+  // Returns false only when called from the callback itself; then the timer becomes idle when that returns.
+  static_cast<void>(edge_autoscroll_timer_.stop());
+  edge_autoscroll_running_ = false;
 }
 
 TranscriptSelectionMouseResult RuntimeTranscriptSelectionState::tick_edge_autoscroll(RuntimePresentationState& presentation,
                                                                                      detail::TranscriptLayoutCache const& layout_cache,
                                                                                      std::size_t& transcript_scroll_offset,
-                                                                                     std::ptrdiff_t frozen_to_live_item_index_shift, Clock::time_point now)
+                                                                                     std::ptrdiff_t frozen_to_live_item_index_shift)
 {
   auto const& snapshot = presentation.screen();
-  if (!edge_autoscroll_due_ || now < *edge_autoscroll_due_)
-    return TranscriptSelectionMouseResult::Ignored;
+  // Paranoia check: the timer is stopped together with this flag, so the callback only runs while it is set.
+  ASSERT(edge_autoscroll_running_);
   if (drag_ != DragKind::Selecting || snapshot.permission_prompt || snapshot.question_prompt || snapshot.plugin_ui_modal || snapshot.select_list ||
       snapshot.subagent_workspace || snapshot.sidebar_drawer_visible || !ensure_authority(layout_cache, &snapshot))
   {
@@ -1169,7 +1193,7 @@ TranscriptSelectionMouseResult RuntimeTranscriptSelectionState::tick_edge_autosc
   auto const changed = autoscroll_for_row(presentation, *viewport, edge_mouse_row_, transcript_scroll_offset);
   if (!changed)
   {
-    edge_autoscroll_due_.reset();
+    stop_edge_autoscroll();
     return TranscriptSelectionMouseResult::Handled;
   }
 
@@ -1195,11 +1219,10 @@ TranscriptSelectionMouseResult RuntimeTranscriptSelectionState::tick_edge_autosc
     else if (auto const unit = selection_unit_for_hit(*hit, layout_cache.layout, granularity_))
       extend_granular_selection(*unit, snapshot, frozen_to_live_item_index_shift, layout_cache.layout);
   }
+  // The periodic timer takes the next step, unless that is no longer possible.
   viewport = viewport_for(snapshot, layout_cache);
-  if (viewport && can_autoscroll_for_row(*viewport, edge_mouse_row_, transcript_scroll_offset))
-    edge_autoscroll_due_ = now + kEdgeAutoscrollInterval;
-  else
-    edge_autoscroll_due_.reset();
+  if (!viewport || !can_autoscroll_for_row(*viewport, edge_mouse_row_, transcript_scroll_offset))
+    stop_edge_autoscroll();
   presentation.publish_status("selection active");
   return TranscriptSelectionMouseResult::HandledNeedsRender;
 }
@@ -1242,7 +1265,7 @@ TranscriptSelectionMouseResult RuntimeTranscriptSelectionState::handle_mouse(Inp
   // granularity without toggling on press.
   if (key == Key::MouseLeftPress)
   {
-    edge_autoscroll_due_.reset();
+    stop_edge_autoscroll();
     pointer_moved_ = false;
     if (!hit || !word)
     {
@@ -1349,7 +1372,7 @@ TranscriptSelectionMouseResult RuntimeTranscriptSelectionState::handle_mouse(Inp
 
     viewport = viewport_for(snapshot, layout_cache);
     if (viewport)
-      update_edge_autoscroll(*viewport, event, transcript_scroll_offset, now);
+      update_edge_autoscroll(*viewport, event, transcript_scroll_offset);
     presentation.publish_status("selection active");
     return TranscriptSelectionMouseResult::HandledNeedsRender;
   }
@@ -1358,7 +1381,7 @@ TranscriptSelectionMouseResult RuntimeTranscriptSelectionState::handle_mouse(Inp
   // chain.
   if (key == Key::MouseLeftRelease)
   {
-    edge_autoscroll_due_.reset();
+    stop_edge_autoscroll();
     if (drag_ == DragKind::HeaderArmed)
     {
       auto const pressed = armed_press_endpoint_;

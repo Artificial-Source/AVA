@@ -7,7 +7,8 @@
 
 namespace ava::tui {
 
-TranscriptView::TranscriptView(RuntimePresentationState& presentation, Composer& composer) : presentation_(presentation), composer_(composer)
+TranscriptView::TranscriptView(RuntimePresentationState& presentation, Composer& composer, TuiTimer& edge_autoscroll_timer)
+    : presentation_(presentation), composer_(composer), selection_(edge_autoscroll_timer)
 {
 }
 std::size_t TranscriptView::scroll_offset() const noexcept
@@ -230,22 +231,18 @@ bool TranscriptView::copy_selection(detail::TranscriptLayoutCache const& layout)
 {
   return selection_.copy_selection(presentation_, layout);
 }
-bool TranscriptView::service_autoscroll(detail::TranscriptLayoutCache const& layout, bool authority_ready, Clock::time_point now)
+bool TranscriptView::service_autoscroll(detail::TranscriptLayoutCache const& layout, bool authority_ready)
 {
   auto const before = scroll_offset_;
   auto result = TranscriptSelectionMouseResult::HandledNeedsRender;
   if (authority_ready)
   {
     auto const shift = deferred_viewport_ ? deferred_viewport_->item_index_shift() : std::ptrdiff_t{0};
-    result = selection_.tick_edge_autoscroll(presentation_, layout, scroll_offset_, shift, now);
+    result = selection_.tick_edge_autoscroll(presentation_, layout, scroll_offset_, shift);
   }
   if (scroll_offset_ != before)
     settle_scroll_change();
   return result == TranscriptSelectionMouseResult::HandledNeedsRender;
-}
-std::optional<TranscriptView::Clock::time_point> TranscriptView::autoscroll_deadline() const noexcept
-{
-  return selection_.edge_autoscroll_deadline();
 }
 void TranscriptView::reset_for_session_transition()
 {

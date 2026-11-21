@@ -115,16 +115,17 @@ RuntimeRenderer::RuntimeRenderer(TuiTimeoutHandler const& tui_timeout_handler, T
     : presentation_(presentation),
       draft_state_(composer),
       terminal_context_(terminal_context),
-      transcript_(presentation, composer),
+      // Only the address of autoscroll_timer_ is stored here; it is constructed before anything can start it.
+      transcript_(presentation, composer, autoscroll_timer_),
       frontend_(frontend),
       scrollbar_(presentation, frame_scheduler_),
-      scrollbar_timer_([this]() { scrollbar_timed_out(); })
+      scrollbar_timer_([this]() { scrollbar_timed_out(); }),
+      autoscroll_timer_([this]() { autoscroll_due(); })
 {
 #if 0
   // Register while all callback targets are alive. The caller services the registry
   // only after construction; partially constructed handles retire on failure.
   frame_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeRenderer::frame_due);
-  autoscroll_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeRenderer::autoscroll_due);
   synchronize_timers();
 #endif
 }
@@ -137,9 +138,7 @@ void RuntimeRenderer::synchronize_timers()
   if (frame_scheduler_.failed())
   {
     frame_timer_.disarm();
-    autoscroll_timer_.disarm();
     armed_frame_deadline_.reset();
-    armed_autoscroll_deadline_.reset();
     return;
   }
   // Mirror semantic deadlines only when changed. Urgent thaw work is painted at the batch boundary without
@@ -152,15 +151,6 @@ void RuntimeRenderer::synchronize_timers()
       frame_timer_.arm_at(*frame);
     else
       frame_timer_.disarm();
-  }
-  auto const autoscroll = transcript_.autoscroll_deadline();
-  if (autoscroll != armed_autoscroll_deadline_)
-  {
-    armed_autoscroll_deadline_ = autoscroll;
-    if (autoscroll)
-      autoscroll_timer_.arm_at(*autoscroll);
-    else
-      autoscroll_timer_.disarm();
   }
 #endif
 }
@@ -180,19 +170,25 @@ void RuntimeRenderer::scrollbar_timed_out()
   scrollbar_shown_ = false;
 }
 
-void RuntimeRenderer::autoscroll_due(std::chrono::steady_clock::time_point now)
+void RuntimeRenderer::autoscroll_due()
 {
-  armed_autoscroll_deadline_.reset();
-  if (auto const deadline = transcript_.autoscroll_deadline(); deadline && now >= *deadline)
-  {
-    auto const authority_ready = prepare_transcript_selection_authority();
-    auto const before = transcript_.scroll_offset();
-    if (transcript_.service_autoscroll(transcript_layout_cache_, authority_ready, now))
-      frame_scheduler_.request(FrameRenderKind::Full, now);
-    if (transcript_.scroll_offset() != before)
-      transcript_scrolled();
-  }
+  // Paranoia check: TuiTimeoutHandler::expire calls this callback, and only the TUI thread calls `expire`.
+  // The selection state relies on that to start and stop autoscroll_timer_ (see its edge_autoscroll_running_).
+  ASSERT(TuiRunningTimers::is_tui_thread());
+  // Preparing the authority clears the selection, which stops autoscroll_timer_, when the layout became unusable.
+  auto const authority_ready = prepare_transcript_selection_authority();
+  auto const before = transcript_.scroll_offset();
+  if (transcript_.service_autoscroll(transcript_layout_cache_, authority_ready))
+    frame_scheduler_.request(FrameRenderKind::Full, FrameScheduler::Clock::now());
+  if (transcript_.scroll_offset() != before)
+    transcript_scrolled();
   synchronize_timers();
+}
+
+void RuntimeRenderer::stop_after_paint_failure()
+{
+  // Ending the pointer interaction ends a held edge drag, which stops autoscroll_timer_.
+  transcript_.cancel_pointer_interaction();
 }
 
 TranscriptView const& RuntimeRenderer::transcript() const noexcept
@@ -464,6 +460,8 @@ bool RuntimeRenderer::paint_for_handoff()
   pending_thaw_ = false;
   auto const succeeded = render_full(false);
   frame_scheduler_.paint_completed(std::chrono::steady_clock::now(), succeeded);
+  if (!succeeded)
+    stop_after_paint_failure();
   synchronize_timers();
   return succeeded;
 }
@@ -566,6 +564,8 @@ bool RuntimeRenderer::paint_ready_frame()
   // then latch failure and reconcile remaining timers.
   auto const succeeded = paint(*kind, freeze_transcript_layout);
   frame_scheduler_.paint_completed(std::chrono::steady_clock::now(), succeeded);
+  if (!succeeded)
+    stop_after_paint_failure();
   synchronize_timers();
   return succeeded;
 }

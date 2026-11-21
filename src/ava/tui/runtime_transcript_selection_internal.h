@@ -3,6 +3,7 @@
 
 #include "ava/debug/print_members_on.h"
 #include "ava/tui/Composer.h"
+#include "ava/tui/TuiTimer.h"
 #include "ava/tui/composer.h"
 #include "ava/tui/composer_internal.h"
 #include "ava/tui/terminal.h"
@@ -179,17 +180,32 @@ enum class TranscriptSelectionMouseResult
 
 // TranscriptView owns this TUI-thread interaction state for idle and active-run input and supplies the
 // renderer's layout. Arguments are borrowed only for the call; owned source copies distinguish retained text
-// from replacement content. Starting a draft or transcript selection clears the other at the call site. The
-// renderer schedules copied deadlines and retires its callbacks before the view dies; this state owns no timer.
+// from replacement content. Starting a draft or transcript selection clears the other at the call site.
+//
+// It starts and stops the edge-autoscroll timer that RuntimeRenderer owns and lends it; that timer calls
+// RuntimeRenderer::autoscroll_due, which calls tick_edge_autoscroll. All of this is single-threaded: see
+// edge_autoscroll_running_.
 class RuntimeTranscriptSelectionState final
 {
  public:
-  // Monotonic TUI-thread clock for multi-click age and edge-drag cadence.
+  // Monotonic TUI-thread clock for multi-click age.
   using Clock = std::chrono::steady_clock;
   // Maximum interval between completed clicks on the same source word before restarting the chain.
   static constexpr auto kMultiClickInterval = std::chrono::milliseconds(500);
-  // Cadence exposed only while an active drag can move at a viewport edge.
+  // Interval between the steps of the transcript while a selecting drag is held at a viewport edge.
   static constexpr auto kEdgeAutoscrollInterval = std::chrono::milliseconds(50);
+
+  // Construct an empty selection state that starts and stops edge_autoscroll_timer while a selecting drag is held
+  // at a viewport edge.
+  //
+  // edge_autoscroll_timer must outlive this object, and its callback must call tick_edge_autoscroll (through the
+  // owner); it must not be started or stopped by anything else.
+  explicit RuntimeTranscriptSelectionState(TuiTimer& edge_autoscroll_timer) : edge_autoscroll_timer_(edge_autoscroll_timer) { }
+  // Not copyable or movable: the borrowed timer and edge_autoscroll_running_ belong together.
+  RuntimeTranscriptSelectionState(RuntimeTranscriptSelectionState const&) = delete;
+  RuntimeTranscriptSelectionState& operator=(RuntimeTranscriptSelectionState const&) = delete;
+  RuntimeTranscriptSelectionState(RuntimeTranscriptSelectionState&&) = delete;
+  RuntimeTranscriptSelectionState& operator=(RuntimeTranscriptSelectionState&&) = delete;
   // TUI thread: retire range, source copies, drag, and click chain; caller publishes the cleared highlight.
   void clear() noexcept;
   // Ends Selecting/HeaderArmed without discarding a committed range. Used for
@@ -231,13 +247,12 @@ class RuntimeTranscriptSelectionState final
                                                             std::size_t& transcript_scroll_offset, std::ptrdiff_t frozen_to_live_item_index_shift,
                                                             std::function<bool(std::size_t)> const& toggle_tool,
                                                             std::function<bool(std::size_t)> const& toggle_thinking, Clock::time_point now = Clock::now());
-  // TUI thread: copy next held-drag deadline for the renderer's timer; absence cancels its wake.
-  [[nodiscard]] std::optional<Clock::time_point> edge_autoscroll_deadline() const noexcept;
-  // TUI timer servicing: check modal visibility and layout compatibility, move one row, extend selection, and arm only the next
-  // necessary step.
+  // Perform one step of edge autoscroll; called from the callback of the edge-autoscroll timer, on the TUI thread.
+  //
+  // Checks modal visibility and layout compatibility, moves one row and extends the selection.
+  // Stops the timer when no further step is possible.
   [[nodiscard]] TranscriptSelectionMouseResult tick_edge_autoscroll(RuntimePresentationState& presentation, detail::TranscriptLayoutCache const& layout_cache,
-                                                                    std::size_t& transcript_scroll_offset, std::ptrdiff_t frozen_to_live_item_index_shift,
-                                                                    Clock::time_point now = Clock::now());
+                                                                    std::size_t& transcript_scroll_offset, std::ptrdiff_t frozen_to_live_item_index_shift);
 
   // TUI thread: require a valid cache with the bound generation, width, tool style, thinking visibility, and
   // spacing. Copy nonempty text within the clipboard byte limit; missing/mismatched/oversize selections copy
@@ -374,9 +389,12 @@ class RuntimeTranscriptSelectionState final
                                         std::size_t& transcript_scroll_offset);
   // TUI thread: check edge/bounds without mutation before scheduling a further drag step.
   [[nodiscard]] bool can_autoscroll_for_row(TranscriptSelectionViewport const& viewport, std::size_t screen_row, std::size_t transcript_scroll_offset) const;
-  // TUI thread: retain pointer coordinates and expose a deadline only for a scrollable selecting drag.
-  void update_edge_autoscroll(TranscriptSelectionViewport const& viewport, InputEvent const& event, std::size_t transcript_scroll_offset,
-                              Clock::time_point now);
+  // TUI thread: retain pointer coordinates and run edge autoscroll only for a scrollable selecting drag.
+  void update_edge_autoscroll(TranscriptSelectionViewport const& viewport, InputEvent const& event, std::size_t transcript_scroll_offset);
+  // Start edge_autoscroll_timer_ as a periodic timer, unless it is running already; TUI thread only.
+  void start_edge_autoscroll();
+  // Stop edge_autoscroll_timer_ if it is running; TUI thread only, also from within its callback.
+  void stop_edge_autoscroll() noexcept;
 
   // TUI-thread endpoints in the retained layout; clear on invalid source/layout or explicit retirement.
   std::optional<TranscriptSelectionRange> range_ = std::nullopt;
@@ -408,8 +426,19 @@ class RuntimeTranscriptSelectionState final
   std::size_t pending_click_count_ = 0;
   // TUI-thread motion evidence preventing a moved press/release from extending the click chain.
   bool pointer_moved_ = false;
-  // TUI-thread next held-edge step; clearing it causes renderer to retire the corresponding timer.
-  std::optional<Clock::time_point> edge_autoscroll_due_ = std::nullopt;
+  // Borrowed periodic timer, owned by RuntimeRenderer, whose callback calls tick_edge_autoscroll.
+  TuiTimer& edge_autoscroll_timer_;
+  // Whether start_edge_autoscroll (true) or stop_edge_autoscroll (false) was called last. While true,
+  // edge_autoscroll_timer_ is running.
+  //
+  // This, edge_autoscroll_timer_ and the edge_mouse_* members are single-threaded: only the TUI thread uses them,
+  // which is also the thread that calls the callback of edge_autoscroll_timer_. That is what makes this correct:
+  // - Outside the callback, edge_autoscroll_timer_.stop() always returns true: the callback is not running and will
+  //   not be called anymore. Inside the callback stop() returns false, but then the timer becomes idle as soon as
+  //   the callback returns. Either way the timer is idle before start_edge_autoscroll can be called again.
+  // - Updating this flag after start() or stop() can not interleave with the callback.
+  // start_edge_autoscroll and stop_edge_autoscroll assert that they run on the TUI thread.
+  bool edge_autoscroll_running_ = false;
   // Last TUI-thread drag row reused when timer movement occurs without a new pointer report.
   std::size_t edge_mouse_row_ = 0;
   // Last TUI-thread drag column reused when extending selection after timer scroll.

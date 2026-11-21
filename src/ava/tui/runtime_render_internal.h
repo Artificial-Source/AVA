@@ -267,8 +267,8 @@ class RuntimeRenderer final
   [[nodiscard]] bool paint(FrameRenderKind kind, bool freeze_transcript_layout);
   // TUI thread: refresh only live layout; deferred detached selection must remain bound to rows actually drawn.
   [[nodiscard]] bool prepare_transcript_selection_authority();
-  // TUI thread after mutations: mirror the frame and edge-autoscroll deadlines into frame_timer_ and autoscroll_timer_;
-  // latched paint failure cancels both. scrollbar_timer_ is started and stopped directly, not mirrored here.
+  // TUI thread after mutations: mirror the frame deadline into frame_timer_; latched paint failure cancels it.
+  // scrollbar_timer_ and autoscroll_timer_ are started and stopped directly, not mirrored here.
   void synchronize_timers();
   // TUI timer callback: supplies the wake deadline only. The paint stage checks
   // the scheduler clock itself, including deadlines crossed during input decode.
@@ -276,9 +276,11 @@ class RuntimeRenderer final
   // Callback of scrollbar_timer_, hence called by the TUI thread: hide the scrollbar,
   // kScrollbarVisibleDuration after the transcript was last scrolled.
   void scrollbar_timed_out();
-  // TUI timer callback: use validated selection geometry to advance one edge-scroll step and invalidate a frame
-  // without painting.
-  void autoscroll_due(std::chrono::steady_clock::time_point now);
+  // Callback of autoscroll_timer_, hence called by the TUI thread: use validated selection geometry to advance one
+  // edge-scroll step and invalidate a frame without painting.
+  void autoscroll_due();
+  // TUI thread, right after a paint failed: stop what would otherwise keep a closing session busy (edge autoscroll).
+  void stop_after_paint_failure();
 
   // Borrowed session projection, outliving this renderer; only TUI-thread feature publications alter it.
   RuntimePresentationState& presentation_;
@@ -311,14 +313,9 @@ class RuntimeRenderer final
   // TUI-thread copy of the registered frame deadline; prevents rearming an expired wake before paint consumes
   // it.
   std::optional<FrameScheduler::Clock::time_point> armed_frame_deadline_;
-  // TUI-thread copy used to mirror selection edge-drag cadence without redundant timer rearming.
-  std::optional<FrameScheduler::Clock::time_point> armed_autoscroll_deadline_;
   // TUI-thread wake timer; destroyed before its scheduler/view callback dependencies and the
   // earlier-lived registry.
   TuiTimerHandle frame_timer_;
-  // TUI-thread timer drives held edge drags; destruction retires callbacks before TranscriptView is
-  // destroyed.
-  TuiTimerHandle autoscroll_timer_;
   // The scrollbar of the transcript; publishes into presentation_ and requests frames from frame_scheduler_.
   TranscriptScrollbar scrollbar_;
   // Whether `show` (true) or `hide` (false) was called last on scrollbar_. While true, scrollbar_timer_ is running.
@@ -333,9 +330,15 @@ class RuntimeRenderer final
   // transcript_scrolled, scrollbar_timed_out and reset_for_session_transition assert that they run on the TUI thread.
   bool scrollbar_shown_ = false;
   // One-shot timer that calls scrollbar_timed_out; only used by the TUI thread (see scrollbar_shown_).
-  // Declared last, so that it is destroyed first: its destructor stops it before scrollbar_ and scrollbar_shown_,
-  // which its callback uses, are destroyed.
+  // Declared after scrollbar_ and scrollbar_shown_, so that it is destroyed before them: its destructor stops it
+  // before what its callback uses is destroyed.
   TuiTimer scrollbar_timer_;
+  // Periodic timer that calls autoscroll_due while a selecting drag is held at a viewport edge.
+  // Lent to transcript_: only its selection state starts and stops it, on the TUI thread (see
+  // RuntimeTranscriptSelectionState::edge_autoscroll_running_).
+  // Declared last, so that it is destroyed first: its destructor stops it before transcript_, the layout cache,
+  // frame_scheduler_ and the scrollbar members, which its callback uses, are destroyed.
+  TuiTimer autoscroll_timer_;
 };
 
 } // namespace ava::tui
