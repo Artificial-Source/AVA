@@ -62,9 +62,11 @@ At command sealing:
   directory. Ordinary projects nested under home are allowed.
 - The workspace must not overlap with any AVA authority node (config, state,
   session directories, or exact protected credential files).
-- Synthetic environment roots must be disjoint from workspace and trusted home.
-  An exact synthetic run root may live beneath the pre-opened session/spill
-  authority; granting that exact descriptor does not grant its authority parent.
+- Synthetic environment roots must be disjoint from the workspace and must not
+  contain the trusted home. They may live beneath it: an exact synthetic run root
+  lives beneath the pre-opened session/spill authority, which with the default
+  XDG layout is inside the trusted home (`~/.local/state/ava/sessions/...`);
+  granting that exact descriptor grants neither its authority parent nor the home.
 - PATH directories and executable/interpreter files must be disjoint from AVA
   authority roots and exact protected credential files. Executable checks cover
   both requested and canonical file paths; parent-directory grants are narrowed

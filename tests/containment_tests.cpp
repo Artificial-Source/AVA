@@ -432,8 +432,8 @@ void test_home_as_workspace_rejected()
   auto project_under_home = trusted_home / "ava-test-project-boundary";
   std::filesystem::create_directories(project_under_home, ec);
   ::chmod(project_under_home.c_str(), S_IRWXU);
-  // Synthetic roots must be disjoint from workspace and trusted_home; use
-  // temp_root() so they never overlap.
+  // The workspace is trusted_home here, and synthetic roots must be disjoint
+  // from the workspace; use temp_root() so they are.
   auto synth_base = temp_root() / "ava-boundary-synth";
   std::filesystem::create_directories(synth_base, ec);
   ::chmod(synth_base.c_str(), S_IRWXU);

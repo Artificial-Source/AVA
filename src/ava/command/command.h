@@ -180,8 +180,10 @@ struct CommandBuildOptions
   // found by basename lookup. The local executor reopens it through the shared
   // anchor authority and executes the verified descriptor.
   std::filesystem::path shell = "/bin/sh";
-  // Persistent AVA config, credential, and session roots which must stay
-  // disjoint from every synthetic child environment root.
+  // Persistent AVA config, credential, and session roots. The workspace, PATH
+  // entries and executables must stay disjoint from them. Synthetic child
+  // environment roots are the exception: they live beneath the session root
+  // (in its spill directory), and only that exact directory is granted.
   std::vector<std::filesystem::path> ava_authority_roots;
   CommandEnvironmentOptions environment;
   std::vector<WorkspaceScriptRecipe> workspace_script_recipes;

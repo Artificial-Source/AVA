@@ -959,17 +959,12 @@ ava::core::Result<SealedCommandContext> discover_command_context(CommandIntent c
     ava_authority_roots.push_back(std::move(*authority));
   }
 
-  auto const overlaps_synthetic_host_root = [&workspace_metadata, &trusted_home](std::filesystem::path const& candidate) {
-    auto const overlaps = [&candidate](std::filesystem::path const& protected_root) {
-      return is_within(candidate, protected_root) || is_within(protected_root, candidate);
-    };
-    // Synthetic roots live under the pre-opened spill anchor, which can itself
-    // be nested beneath a broader AVA session authority root. Granting the
-    // exact synthetic descriptor does not expose that parent authority.
-    return overlaps(workspace_metadata->canonical_path) || overlaps(trusted_home->canonical_path);
-  };
-  auto const capture_synthetic_root = [&options, &overlaps_synthetic_host_root](std::filesystem::path const& path,
-                                                                                std::string_view name) -> ava::core::Result<PathMetadata> {
+  // Synthetic roots live under the pre-opened spill anchor, which is nested beneath the AVA session authority root.
+  // With the default XDG layout that session directory, and therefore every synthetic root, lies inside the trusted
+  // home (~/.local/state/ava/sessions/...). That is fine: the command is granted only the exact synthetic directory,
+  // which does not expose its parents.
+  auto const capture_synthetic_root = [&options, &workspace_metadata, &trusted_home](std::filesystem::path const& path,
+                                                                                     std::string_view name) -> ava::core::Result<PathMetadata> {
     auto synthetic = normalized_absolute(path, name);
     if (!synthetic)
       return std::unexpected(std::move(synthetic.error()));
@@ -989,11 +984,20 @@ ava::core::Result<SealedCommandContext> discover_command_context(CommandIntent c
       return std::unexpected(std::move(metadata.error()));
     if (auto valid = validate_synthetic_environment_directory(*metadata, name); !valid)
       return std::unexpected(std::move(valid.error()));
-    if (overlaps_synthetic_host_root(metadata->canonical_path))
+    auto const& candidate = metadata->canonical_path;
+    // The model can write to the workspace: a synthetic root inside it could be prepared by the model, and one that
+    // contains it would grant more than the workspace.
+    auto const& workspace = workspace_metadata->canonical_path;
+    if (is_within(candidate, workspace) || is_within(workspace, candidate))
     {
-      return std::unexpected(command_error(ava::core::ErrorCategory::InvalidArgument,
-                                           std::string(name) + " must be disjoint from workspace and trusted AVA host roots", "path",
-                                           metadata->canonical_path.string()));
+      return std::unexpected(
+          command_error(ava::core::ErrorCategory::InvalidArgument, std::string(name) + " must be disjoint from the workspace", "path", candidate.string()));
+    }
+    // Granting a synthetic root that contains (or is) the trusted home would expose the whole home directory.
+    if (is_within(trusted_home->canonical_path, candidate))
+    {
+      return std::unexpected(
+          command_error(ava::core::ErrorCategory::InvalidArgument, std::string(name) + " must not contain the trusted home", "path", candidate.string()));
     }
     return metadata;
   };

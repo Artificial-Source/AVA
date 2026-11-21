@@ -236,6 +236,15 @@ ava::core::Result<bool> fresh_user_tool_or_strict(ExecutableMetadata const& meta
   return detail::user_tool_executable_metadata_is_fresh(metadata, trusted_home, anchor_set);
 }
 
+// Return true when path equals ancestor or lies beneath it; both must be absolute and are compared lexically normalized.
+bool path_is_within(std::filesystem::path const& path, std::filesystem::path const& ancestor)
+{
+  if (!path.is_absolute() || !ancestor.is_absolute())
+    return false;
+  auto const relative = path.lexically_normal().lexically_relative(ancestor.lexically_normal());
+  return !relative.empty() && *relative.begin() != "..";
+}
+
 bool paths_overlap(std::filesystem::path const& first, std::filesystem::path const& second)
 {
   if (!first.is_absolute() || !second.is_absolute())
@@ -417,8 +426,10 @@ ava::core::Result<bool> plan_is_fresh(CommandPlan const& plan)
       return std::unexpected(std::move(result.error()));
     if (!*result)
       return false;
+    // Same rules as at sealing (discover_command_context): disjoint from the workspace, and not containing the trusted
+    // home. A synthetic root inside the trusted home is the default layout (session state under ~/.local/state).
     if (paths_overlap(root->canonical_path, plan.workspace_metadata_.canonical_path) ||
-        paths_overlap(root->canonical_path, plan.trusted_home_metadata_.canonical_path))
+        path_is_within(plan.trusted_home_metadata_.canonical_path, root->canonical_path))
       return false;
   }
   for (auto const& entry : plan.path_entries_)

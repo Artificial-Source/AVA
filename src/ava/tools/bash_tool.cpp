@@ -554,7 +554,7 @@ ava::core::Result<ava::command::CommandBuildOptions> local_command_build_options
                                            .ava_authority_roots = context.ava_authority_roots,
                                            .environment = ava::command::CommandEnvironmentOptions{.profile_id = "ava-local-bash-prompt-v2",
                                                                                                   .user = trusted_account.user,
-                                                                                                  .logname = trusted_account.home,
+                                                                                                  .logname = trusted_account.user,
                                                                                                   .home = root / "home",
                                                                                                   .xdg_config_home = root / "xdg-config",
                                                                                                   .xdg_cache_home = root / "xdg-cache",

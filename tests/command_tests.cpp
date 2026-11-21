@@ -633,6 +633,42 @@ void test_environment_is_synthetic_and_digest_bound()
          "environment digest binds exact environment content to plans");
 }
 
+// Regression: with the default XDG layout the session spill directory, and therefore every synthetic HOME/XDG/TMP
+// root, lies inside the trusted home (~/.local/state/ava/sessions/<id>/spill/...). Sealing must accept that and the
+// plan must stay fresh; a synthetic root that contains the trusted home must still be rejected.
+void test_synthetic_roots_inside_trusted_home_are_accepted()
+{
+  CommandFixture fixture("synthetic-inside-home");
+  fixture.executable("tool");
+  auto const spill = fixture.trusted_home / ".local" / "state" / "ava" / "spill";
+  std::filesystem::create_directories(spill);
+  // Command planning validates ancestors: secure every directory between the trusted home and the spill anchor.
+  for (auto directory = spill; directory != fixture.trusted_home; directory = directory.parent_path())
+    ::chmod(directory.c_str(), S_IRWXU);
+  auto inside_options = fixture.options();
+  inside_options.anchor_set = fixture.open_anchors({}, {spill});
+  auto& environment = inside_options.environment;
+  for (auto* root : {&environment.home, &environment.xdg_config_home, &environment.xdg_cache_home, &environment.xdg_data_home, &environment.xdg_state_home,
+                     &environment.tmpdir})
+  {
+    *root = spill / root->filename();
+    std::filesystem::create_directories(*root);
+    ::chmod(root->c_str(), S_IRWXU);
+  }
+  auto inside = command::seal_command_plan(*command::CommandIntent::structured({"tool"}), inside_options);
+  auto inside_fresh =
+      inside ? command::plan_is_fresh(*inside) : ava::core::Result<bool>{std::unexpected(ava::core::Error(ava::core::ErrorCategory::Unknown, "no plan"))};
+
+  auto containing_options = fixture.options();
+  containing_options.anchor_set = fixture.open_anchors({}, {fixture.trusted_home});
+  containing_options.environment.home = fixture.trusted_home;
+  auto containing = command::seal_command_plan(*command::CommandIntent::structured({"tool"}), containing_options);
+
+  expect(inside && inside_fresh && *inside_fresh && !containing && containing.error().message().find("must not contain the trusted home") != std::string::npos,
+         "synthetic roots beneath the trusted home (default session state layout) seal and stay fresh, while a synthetic root that contains "
+         "the trusted home is rejected");
+}
+
 void test_delegated_context_omits_automatic_host_user_tools()
 {
   CommandFixture fixture("delegated-host-user-tools");
@@ -1444,6 +1480,7 @@ void run_command_tests()
   test_workspace_cwd_path_and_interpreter_freshness();
   test_raw_shell_binds_configured_shell_and_accepts_env_shebang();
   test_environment_is_synthetic_and_digest_bound();
+  test_synthetic_roots_inside_trusted_home_are_accepted();
   test_delegated_context_omits_automatic_host_user_tools();
   test_logical_workspace_and_cwd_spelling_is_preserved();
   test_only_direct_trusted_home_entry_churn_stays_fresh_for_user_tools();
