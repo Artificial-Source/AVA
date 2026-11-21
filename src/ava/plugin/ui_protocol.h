@@ -103,8 +103,8 @@ class PluginUiProtocolState final
  private:
   friend ava::core::Result<PluginUiRequest> parse_plugin_ui_request(std::string_view record, PluginUiProtocolState& state);
 
+  // Number of accepted records other than ui.status; status records are unlimited.
   std::size_t record_count_ = 0;
-  std::size_t status_count_ = 0;
   std::size_t widget_count_ = 0;
   std::size_t modal_count_ = 0;
   std::unordered_set<std::string> request_ids_;

@@ -3,7 +3,6 @@
 #include "ava/core/json.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -111,11 +110,10 @@ class PluginUiInvocationCapability::Impl final
     Closed,
   };
 
-  Impl(std::string canonical_command, PluginUiInvocationBinding binding, std::chrono::steady_clock::time_point deadline,
-       std::weak_ptr<void const> runtime_token, PluginUiPresenter presenter, PluginUiPresenterClose close_presenter)
+  Impl(std::string canonical_command, PluginUiInvocationBinding binding, std::weak_ptr<void const> runtime_token, PluginUiPresenter presenter,
+       PluginUiPresenterClose close_presenter)
       : canonical_command_(std::move(canonical_command)),
         binding_(std::move(binding)),
-        deadline_(deadline),
         runtime_token_(std::move(runtime_token)),
         presenter_(std::move(presenter)),
         close_presenter_(std::move(close_presenter))
@@ -130,7 +128,7 @@ class PluginUiInvocationCapability::Impl final
       std::lock_guard lock(mutex_);
       auto const runtime = runtime_token_.lock();
       claimed = state_ == State::Available && canonical_command == canonical_command_ && plugin_id == binding_.plugin_id &&
-                command_name == binding_.command_name && std::chrono::steady_clock::now() < deadline_ && runtime && presenter_;
+                command_name == binding_.command_name && runtime && presenter_;
       if (claimed)
       {
         state_ = State::Claimed;
@@ -144,11 +142,7 @@ class PluginUiInvocationCapability::Impl final
     return claimed;
   }
 
-  [[nodiscard]] std::chrono::steady_clock::time_point deadline() const noexcept { return deadline_; }
-
-  [[nodiscard]] ava::core::Result<ava::plugin::PluginUiAction> present(ava::plugin::PluginUiRequest const& request,
-                                                                       std::chrono::steady_clock::time_point handler_deadline,
-                                                                       ava::plugin::CancelCallback cancel_requested)
+  [[nodiscard]] ava::core::Result<ava::plugin::PluginUiAction> present(ava::plugin::PluginUiRequest const& request, ava::plugin::CancelCallback cancel_requested)
   {
     if (auto valid = ava::plugin::validate_plugin_ui_request(request); !valid)
     {
@@ -158,13 +152,12 @@ class PluginUiInvocationCapability::Impl final
     bool accepted = false;
     {
       std::lock_guard lock(mutex_);
-      accepted = state_ == State::Claimed && !presenting_ && handler_deadline == deadline_ && std::chrono::steady_clock::now() < deadline_ &&
-                 !runtime_token_.expired();
+      accepted = state_ == State::Claimed && !presenting_ && !runtime_token_.expired();
       if (accepted)
         presenting_ = true;
     }
     auto authority_canceled = [this, cancel_requested] {
-      if (callback_canceled(cancel_requested) || std::chrono::steady_clock::now() >= deadline_)
+      if (callback_canceled(cancel_requested))
         return true;
       std::lock_guard lock(mutex_);
       return state_ != State::Claimed || runtime_token_.expired();
@@ -179,7 +172,7 @@ class PluginUiInvocationCapability::Impl final
       try
       {
         PluginUiPresentationRequest presentation{.binding = binding_, .request = request};
-        return presenter_(presentation, deadline_, authority_canceled);
+        return presenter_(presentation, authority_canceled);
       }
       catch (...)
       {
@@ -241,7 +234,6 @@ class PluginUiInvocationCapability::Impl final
   mutable std::mutex mutex_;
   std::string canonical_command_;
   PluginUiInvocationBinding binding_;
-  std::chrono::steady_clock::time_point deadline_;
   std::weak_ptr<void const> runtime_token_;
   PluginUiPresenter presenter_;
   PluginUiPresenterClose close_presenter_;
@@ -291,22 +283,15 @@ PluginUiInvocationClaim& PluginUiInvocationClaim::operator=(PluginUiInvocationCl
   return *this;
 }
 
-std::chrono::steady_clock::time_point PluginUiInvocationClaim::deadline() const noexcept
-{
-  return capability_ && capability_->impl_ ? capability_->impl_->deadline() : std::chrono::steady_clock::time_point{};
-}
-
 ava::plugin::PluginUiHandler PluginUiInvocationClaim::handler() const
 {
   if (!capability_ || !capability_->impl_)
     return {};
   auto capability = capability_;
-  return ava::plugin::PluginUiHandler{
-      .deadline = capability->impl_->deadline(),
-      .callback = [capability = std::move(capability)](ava::plugin::PluginUiRequest const& request, std::chrono::steady_clock::time_point deadline,
-                                                       ava::plugin::CancelCallback cancel_requested) {
-        return capability->impl_->present(request, deadline, std::move(cancel_requested));
-      }};
+  return ava::plugin::PluginUiHandler{.callback = [capability = std::move(capability)](ava::plugin::PluginUiRequest const& request,
+                                                                                        ava::plugin::CancelCallback cancel_requested) {
+    return capability->impl_->present(request, std::move(cancel_requested));
+  }};
 }
 
 void PluginUiInvocationClaim::close() noexcept
@@ -319,21 +304,19 @@ void PluginUiInvocationClaim::close() noexcept
 }
 
 ava::core::Result<std::shared_ptr<PluginUiInvocationCapability>> make_tui_plugin_ui_invocation_capability(
-    std::string canonical_command, std::string invocation_id, std::chrono::steady_clock::time_point deadline, std::weak_ptr<void const> runtime_token,
-    PluginUiPresenter presenter, PluginUiPresenterClose close_presenter)
+    std::string canonical_command, std::string invocation_id, std::weak_ptr<void const> runtime_token, PluginUiPresenter presenter,
+    PluginUiPresenterClose close_presenter)
 {
   auto parsed = parse_canonical_plugin_command(canonical_command);
-  auto const now = std::chrono::steady_clock::now();
   auto const runtime = runtime_token.lock();
-  if (!parsed || !ava::plugin::is_valid_plugin_ui_id(invocation_id) || deadline <= now || deadline - now > ava::plugin::kPluginUiCommandDeadlineMax ||
-      !runtime || !presenter || !close_presenter)
+  if (!parsed || !ava::plugin::is_valid_plugin_ui_id(invocation_id) || !runtime || !presenter || !close_presenter)
   {
     return std::unexpected(capability_creation_error());
   }
 
   PluginUiInvocationBinding binding{
       .plugin_id = std::move(parsed->plugin_id), .command_name = std::move(parsed->command_name), .invocation_id = std::move(invocation_id)};
-  auto impl = std::make_unique<PluginUiInvocationCapability::Impl>(std::move(canonical_command), std::move(binding), deadline, std::move(runtime_token),
+  auto impl = std::make_unique<PluginUiInvocationCapability::Impl>(std::move(canonical_command), std::move(binding), std::move(runtime_token),
                                                                    std::move(presenter), std::move(close_presenter));
   return std::make_shared<PluginUiInvocationCapability>(PluginUiInvocationCapability::ConstructionKey{}, std::move(impl));
 }

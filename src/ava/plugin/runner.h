@@ -49,6 +49,10 @@ struct PluginRunnerOptions
   // Required at start(). The runner derives exactly one operation owner before
   // reserving a Plugin record and retains only that derived authority.
   std::optional<ava::process::ProcessScopeV1> process_scope = std::nullopt;
+  // When true, the Supervisor stops the process once its startup, one request and cleanup could all have finished.
+  // Set to false for a command with UI authority, whose duration depends on the user and is bounded only by
+  // kPluginUiCommandInactivityTimeout and cancellation.
+  bool bounded_lifetime = true;
 
   // Includes process-launch authority and must not enter generated output.
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
@@ -145,13 +149,20 @@ struct PluginProxyResponse
 
 using PluginProxyHandler = std::function<ava::core::Result<PluginProxyResponse>(PluginProxyRequest const&, CancelCallback)>;
 
-inline constexpr std::chrono::seconds kPluginUiCommandDeadlineMax{120};
+// Inactivity limit of a plugin command that has UI authority.
+//
+// Such a command has no limit on its total duration: it fails only when the plugin sends nothing for this long while
+// AVA is not waiting for the user. Every record from the plugin starts a new period, so a slow plugin stays alive by
+// sending (repeatable) `ui.status` updates. The time a UI request waits for the user (a modal) does not count.
+inline constexpr std::chrono::seconds kPluginUiCommandInactivityTimeout{10};
 
+// The handler that presents the UI requests of one plugin command, see PluginProcess::call_command.
 struct PluginUiHandler
 {
-  using Callback = std::function<ava::core::Result<PluginUiAction>(PluginUiRequest const&, std::chrono::steady_clock::time_point, CancelCallback)>;
+  // Present one UI request and return the user's action. The cancel callback reports when the command was canceled
+  // or the plugin process ended; the callback may wait for the user for as long as that does not happen.
+  using Callback = std::function<ava::core::Result<PluginUiAction>(PluginUiRequest const&, CancelCallback)>;
 
-  std::chrono::steady_clock::time_point deadline{};
   Callback callback = nullptr;
 
   [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(callback); }

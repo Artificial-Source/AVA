@@ -480,10 +480,9 @@ tui::TuiActiveRunQueues TuiFrontEnd::create_active_run_queues(event::EventEnvelo
 // Present through the endpoint retained for this invocation and convert its typed reply.
 //static
 core::Result<plugin::PluginUiAction> TuiFrontEnd::present_plugin_ui(std::shared_ptr<PluginUiEndpointState> const& state,
-                                                                    PluginUiPresentationRequest const& request, std::chrono::steady_clock::time_point deadline,
-                                                                    plugin::CancelCallback cancel_requested)
+                                                                    PluginUiPresentationRequest const& request, plugin::CancelCallback cancel_requested)
 {
-  return plugin_ui_action(state->endpoint.present(tui_plugin_ui_request(request), deadline, std::move(cancel_requested)));
+  return plugin_ui_action(state->endpoint.present(tui_plugin_ui_request(request), std::move(cancel_requested)));
 }
 
 // Close only the endpoint retained for this invocation and exact plugin binding.
@@ -526,7 +525,7 @@ tui::TuiSubmitResult TuiFrontEnd::on_submit(std::string const& submitted, tui::T
   if (context.plugin_ui && *context.plugin_ui)
   {
     auto endpoint = std::make_shared<PluginUiEndpointState>(PluginUiEndpointState{.endpoint = *context.plugin_ui});
-    auto minted = make_tui_plugin_ui_invocation_capability(submitted, context.request_id, context.plugin_ui->deadline, context.plugin_ui->runtime_token,
+    auto minted = make_tui_plugin_ui_invocation_capability(submitted, context.request_id, context.plugin_ui->runtime_token,
                                                            std::bind_front(&TuiFrontEnd::present_plugin_ui, endpoint),
                                                            std::bind_front(&TuiFrontEnd::close_plugin_ui, endpoint));
     if (minted)

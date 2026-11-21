@@ -1,6 +1,5 @@
 // Queues plugin requests from workers and prepares their views on the TUI thread.
 #include "sys.h"
-#include "TuiTimeoutHandler.h"
 #include "TuiWakeup.h"
 #include "ava/app/terminal_text.h"
 #include "ava/tui/composer.h"
@@ -30,7 +29,7 @@ struct PendingPluginUiModal
 {
   // Both participants lock before storing the first reply or checking readiness.
   std::mutex mutex;
-  // Worker waits here between cancellation/deadline checks; completers notify unlocked.
+  // Worker waits here between cancellation checks; completers notify unlocked.
   std::condition_variable ready;
   // First reply wins under mutex; the waiting worker copies it before returning.
   std::optional<TuiPluginUiReply> reply;
@@ -261,25 +260,18 @@ class RuntimePluginUiCoordinatorState final
   // TUI thread before endpoints exist: retain a weak loop wake handle. Workers
   // can later notify without extending loop or coordinator lifetime.
   explicit RuntimePluginUiCoordinatorState(TuiWakeup wakeup) : wakeup_(std::move(wakeup)) { }
-  // TUI thread: cancel old waiters, then open one new generation until its deadline.
-  [[nodiscard]] std::optional<std::uint64_t> begin(TuiPluginUiBinding binding, std::chrono::steady_clock::time_point deadline);
+  // TUI thread: cancel old waiters, then open one new generation.
+  [[nodiscard]] std::optional<std::uint64_t> begin(TuiPluginUiBinding binding);
   // Worker thread with shared ownership: wait for a screen-data update acknowledgement,
-  // modal choice, cancellation or deadline. Enqueue before notifying the loop.
-  [[nodiscard]] TuiPluginUiReply present(std::uint64_t request_generation, TuiPluginUiRequest const& request,
-                                         std::chrono::steady_clock::time_point request_deadline, TuiPluginUiCancelCallback cancel_requested);
+  // modal choice or cancellation, without a time limit. Enqueue before notifying the loop.
+  [[nodiscard]] TuiPluginUiReply present(std::uint64_t request_generation, TuiPluginUiRequest const& request, TuiPluginUiCancelCallback cancel_requested);
   // Worker endpoint: a stale generation/binding cannot close a later submission.
   void close(std::uint64_t request_generation, TuiPluginUiBinding const& binding);
-  // TUI timer: stop accepting requests and release waiters before requesting view removal.
-  void expire(std::chrono::steady_clock::time_point now);
   // TUI thread: drain one finite batch. Check the submission, update screen data and
   // send Ack under one lock so cancellation cannot race those steps. Ack is not a paint.
   [[nodiscard]] TuiPluginUiPollResult poll(RuntimePresentationState& presentation_, bool host_modal_conflict);
   // TUI thread: retire modal ownership before completing the worker outside the lock.
   void resolve_visible(TuiPluginUiReply reply);
-  // Either thread: observe cancellation/deadline without touching screen data.
-  [[nodiscard]] bool deadline_reached(std::chrono::steady_clock::time_point now) const;
-  // TUI thread: decide whether its deadline timer can be disarmed.
-  [[nodiscard]] bool active() const;
   // Either thread: cancel without allocation, then notify after releasing the lock.
   void cancel();
   // TUI thread before worker join: release waiters and retire the current binding.
@@ -302,22 +294,16 @@ class RuntimePluginUiCoordinatorState final
   mutable std::mutex mutex_;
   // Set once by shutdown; later begin/present calls cannot reopen requests.
   bool shutdown_ = false;
-  // Set by begin and cleared by cancellation; TUI uses it to retire the deadline timer.
+  // Set by begin and cleared by cancellation.
   bool active_ = false;
   // Whether the current submission accepts requests; cancellation clears it.
   bool accepting_ = false;
-  // Latched expiry for worker cancellation predicates; begin/finish clear it.
-  bool deadline_expired_ = false;
-  // One TUI poll reports each expiry; expire sets and poll exchanges it.
-  bool expiry_report_pending_ = false;
   // Allocation-free request to clear screen data; cancel sets and TUI poll consumes it.
   bool clear_pending_ = false;
   // Incremented by begin so copied endpoints cannot act on a later submission.
   std::uint64_t generation_ = 0;
   // Current invocation identity, set by begin before accepting requests.
   std::string invocation_id_;
-  // Current monotonic deadline; begin sets it and both threads may observe it under lock.
-  std::chrono::steady_clock::time_point deadline_{};
   // Current plugin/command/invocation binding; finish/shutdown retire it.
   std::optional<TuiPluginUiBinding> owner_;
   // Worker requests drained by TUI poll; cancellation releases their waiters first.
@@ -337,7 +323,7 @@ class RuntimePluginUiCoordinatorState final
 };
 
 
-std::optional<std::uint64_t> RuntimePluginUiCoordinatorState::begin(TuiPluginUiBinding binding, std::chrono::steady_clock::time_point deadline)
+std::optional<std::uint64_t> RuntimePluginUiCoordinatorState::begin(TuiPluginUiBinding binding)
 {
   std::lock_guard lock(mutex_);
   if (shutdown_)
@@ -356,9 +342,6 @@ std::optional<std::uint64_t> RuntimePluginUiCoordinatorState::begin(TuiPluginUiB
   clear_pending_ = false;
   active_ = true;
   accepting_ = true;
-  deadline_expired_ = false;
-  expiry_report_pending_ = false;
-  deadline_ = deadline;
   return ++generation_;
 }
 
@@ -381,7 +364,7 @@ void RuntimePluginUiCoordinatorState::cancel_locked()
 }
 
 TuiPluginUiReply RuntimePluginUiCoordinatorState::present(std::uint64_t request_generation, TuiPluginUiRequest const& request,
-                                                          std::chrono::steady_clock::time_point request_deadline, TuiPluginUiCancelCallback cancel_requested)
+                                                          TuiPluginUiCancelCallback cancel_requested)
 {
   if (!safe_request(request) || callback_canceled(cancel_requested))
     return {.action = TuiPluginUiReplyKind::Cancel, .option_id = {}};
@@ -393,8 +376,7 @@ TuiPluginUiReply RuntimePluginUiCoordinatorState::present(std::uint64_t request_
   TuiWakeup wakeup;
   {
     std::lock_guard lock(mutex_);
-    if (shutdown_ || !active_ || !accepting_ || generation_ != request_generation || deadline_ != request_deadline ||
-        std::chrono::steady_clock::now() >= request_deadline || request.binding.invocation_id != invocation_id_)
+    if (shutdown_ || !active_ || !accepting_ || generation_ != request_generation || request.binding.invocation_id != invocation_id_)
     {
       return {.action = TuiPluginUiReplyKind::Cancel, .option_id = {}};
     }
@@ -419,19 +401,18 @@ TuiPluginUiReply RuntimePluginUiCoordinatorState::present(std::uint64_t request_
 
   // Wait with only the modal mutex, then release it before cancellation callbacks
   // or state checks. This avoids inverting the state-then-modal completion order.
+  // The cancel callback cannot notify `ready`, so it is checked every 20 ms.
   while (true)
   {
     {
       std::unique_lock lock(modal->mutex);
       if (modal->reply)
         return *modal->reply;
-      auto const now = std::chrono::steady_clock::now();
-      if (now < request_deadline)
-        modal->ready.wait_until(lock, std::min(request_deadline, now + std::chrono::milliseconds(20)));
+      modal->ready.wait_for(lock, std::chrono::milliseconds(20));
       if (modal->reply)
         return *modal->reply;
     }
-    if (callback_canceled(cancel_requested) || std::chrono::steady_clock::now() >= request_deadline)
+    if (callback_canceled(cancel_requested))
     {
       complete_modal(modal, {.action = TuiPluginUiReplyKind::Cancel, .option_id = {}});
       std::lock_guard lock(mutex_);
@@ -465,21 +446,6 @@ void RuntimePluginUiCoordinatorState::close(std::uint64_t request_generation, Tu
   wakeup.notify();
 }
 
-void RuntimePluginUiCoordinatorState::expire(std::chrono::steady_clock::time_point now)
-{
-  TuiWakeup wakeup;
-  {
-    std::lock_guard lock(mutex_);
-    if (!active_ || now < deadline_)
-      return;
-    deadline_expired_ = true;
-    expiry_report_pending_ = true;
-    cancel_locked();
-    wakeup = wakeup_;
-  }
-  wakeup.notify();
-}
-
 TuiPluginUiPollResult RuntimePluginUiCoordinatorState::poll(RuntimePresentationState& presentation_, bool host_modal_conflict)
 {
   auto const& snapshot = presentation_.screen();
@@ -490,7 +456,6 @@ TuiPluginUiPollResult RuntimePluginUiCoordinatorState::poll(RuntimePresentationS
     std::lock_guard lock(mutex_);
     if (std::exchange(clear_pending_, false))
       result.changed = presentation_.clear_plugin_surface() || result.changed;
-    result.deadline_expired = std::exchange(expiry_report_pending_, false);
     records.swap(queue_);
     after_queue_swap = std::exchange(after_queue_swap_for_test_, {});
   }
@@ -620,18 +585,6 @@ void RuntimePluginUiCoordinatorState::resolve_visible(TuiPluginUiReply reply)
   complete_modal(modal, std::move(reply));
 }
 
-bool RuntimePluginUiCoordinatorState::deadline_reached(std::chrono::steady_clock::time_point now) const
-{
-  std::lock_guard lock(mutex_);
-  return deadline_expired_ || (active_ && now >= deadline_);
-}
-
-bool RuntimePluginUiCoordinatorState::active() const
-{
-  std::lock_guard lock(mutex_);
-  return active_;
-}
-
 void RuntimePluginUiCoordinatorState::cancel()
 {
   TuiWakeup wakeup;
@@ -652,8 +605,6 @@ void RuntimePluginUiCoordinatorState::finish()
     owner_.reset();
     outstanding_modal_.reset();
     visible_modal_.reset();
-    deadline_expired_ = false;
-    expiry_report_pending_ = false;
   }
 }
 
@@ -688,14 +639,10 @@ bool is_direct_foreground_plugin_run_submission(std::string_view submitted)
   return direct_foreground_plugin_binding(submitted).has_value();
 }
 
-RuntimePluginUiCoordinator::RuntimePluginUiCoordinator(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, RuntimePresentationState& presentation)
+RuntimePluginUiCoordinator::RuntimePluginUiCoordinator(TuiWakeup wakeup, RuntimePresentationState& presentation)
     : presentation_(presentation),
       state_(std::make_shared<RuntimePluginUiCoordinatorState>(std::move(wakeup))),
       runtime_token_(std::make_shared<int const>(1))
-#if 0
-      ,
-      deadline_timer_(tui_timeout_handler.create_timer(*state_, &RuntimePluginUiCoordinatorState::expire))
-#endif
 {
 }
 
@@ -704,31 +651,24 @@ RuntimePluginUiCoordinator::~RuntimePluginUiCoordinator()
   shutdown();
 }
 
-std::optional<TuiPluginUiEndpoint> RuntimePluginUiCoordinator::begin_submission(std::string_view submitted, std::string invocation_id,
-                                                                                std::chrono::steady_clock::time_point now)
+std::optional<TuiPluginUiEndpoint> RuntimePluginUiCoordinator::begin_submission(std::string_view submitted, std::string invocation_id)
 {
-  // Validate submission identity before changing transport generation or arming time.
+  // Validate submission identity before changing transport generation.
   // Only the accepted submission receives copied worker endpoints.
   auto const binding = direct_foreground_plugin_binding(submitted);
   if (!binding || invocation_id.empty())
     return std::nullopt;
-  auto const deadline = now + kTuiPluginUiInvocationDeadline;
-  auto const generation = state_->begin({.plugin_id = binding->first, .command = binding->second, .invocation_id = std::move(invocation_id)}, deadline);
+  auto const generation = state_->begin({.plugin_id = binding->first, .command = binding->second, .invocation_id = std::move(invocation_id)});
   if (!generation)
     return std::nullopt;
-#if 0
-  deadline_timer_.arm_at(deadline);
-#endif
   std::weak_ptr<RuntimePluginUiCoordinatorState> weak_state = state_;
   // Copied endpoints can outlive the coordinator. A call pins transport only;
-  // no endpoint captures screen data, timer, or coordinator references.
+  // no endpoint captures screen data or coordinator references.
   return TuiPluginUiEndpoint{.runtime_token = runtime_token_,
-                             .deadline = deadline,
                              .present =
-                                 [weak_state, generation = *generation](TuiPluginUiRequest const& request, std::chrono::steady_clock::time_point deadline,
-                                                                        TuiPluginUiCancelCallback cancel_requested) {
+                                 [weak_state, generation = *generation](TuiPluginUiRequest const& request, TuiPluginUiCancelCallback cancel_requested) {
                                    if (auto state = weak_state.lock())
-                                     return state->present(generation, request, deadline, std::move(cancel_requested));
+                                     return state->present(generation, request, std::move(cancel_requested));
                                    return TuiPluginUiReply{.action = TuiPluginUiReplyKind::Cancel, .option_id = {}};
                                  },
                              .close =
@@ -759,9 +699,6 @@ bool RuntimePluginUiCoordinator::cancel_unfittable_surfaces()
   // Close transport and release waiters before clearing their visible surfaces.
   // A buffered key can no longer authorize a choice in the discarded geometry.
   cancel_active();
-#if 0
-  deadline_timer_.disarm();
-#endif
   presentation_.publish_plugin_dock(std::nullopt);
   presentation_.publish_plugin_modal(std::nullopt);
   return true;
@@ -772,10 +709,6 @@ TuiPluginUiPollResult RuntimePluginUiCoordinator::poll(bool host_modal_conflict)
   auto const geometry_changed = cancel_unfittable_surfaces();
   auto result = state_->poll(presentation_, host_modal_conflict);
   result.changed = result.changed || geometry_changed;
-#if 0
-  if (!state_->active())
-    deadline_timer_.disarm();
-#endif
   return result;
 }
 
@@ -862,11 +795,6 @@ TuiPluginUiInputResult RuntimePluginUiCoordinator::handle_input(InputEvent const
   return TuiPluginUiInputResult::Redraw;
 }
 
-bool RuntimePluginUiCoordinator::deadline_reached(std::chrono::steady_clock::time_point now) const
-{
-  return state_->deadline_reached(now);
-}
-
 void RuntimePluginUiCoordinator::cancel_active()
 {
   state_->cancel();
@@ -874,18 +802,12 @@ void RuntimePluginUiCoordinator::cancel_active()
 
 void RuntimePluginUiCoordinator::finish_submission()
 {
-#if 0
-  deadline_timer_.disarm();
-#endif
   state_->finish();
   static_cast<void>(presentation_.clear_plugin_surface());
 }
 
 void RuntimePluginUiCoordinator::shutdown()
 {
-#if 0
-  deadline_timer_.disarm();
-#endif
   state_->shutdown();
   runtime_token_.reset();
   static_cast<void>(presentation_.clear_plugin_surface());

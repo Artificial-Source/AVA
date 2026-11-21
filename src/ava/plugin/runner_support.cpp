@@ -17,6 +17,12 @@ ava::core::Error protocol_error(std::string message, PluginManifest const& manif
   return plugin_error(ava::core::ErrorCategory::Tool, std::move(message), manifest);
 }
 
+ava::core::Error timeout_error(std::string message, PluginManifest const& manifest)
+{
+  static_cast<void>(manifest);
+  return ava::core::Error(ava::core::ErrorCategory::Tool, std::move(message), ava::core::ErrorCode::TimedOut);
+}
+
 bool is_canceled(CancelCallback const& cancel_requested) noexcept
 {
   if (!cancel_requested)

@@ -3,7 +3,6 @@
 #include "ava/plugin/runner.h"
 #include "ava/core/result.h"
 
-#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -28,8 +27,8 @@ struct PluginUiPresentationRequest
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
 
-using PluginUiPresenter = std::function<ava::core::Result<ava::plugin::PluginUiAction>(PluginUiPresentationRequest const&,
-                                                                                       std::chrono::steady_clock::time_point, ava::plugin::CancelCallback)>;
+// Present one request of a plugin UI invocation and return the user's action; the cancel callback ends the wait.
+using PluginUiPresenter = std::function<ava::core::Result<ava::plugin::PluginUiAction>(PluginUiPresentationRequest const&, ava::plugin::CancelCallback)>;
 using PluginUiPresenterClose = std::function<void(PluginUiInvocationBinding const&)>;
 
 class PluginUiInvocationClaim;
@@ -41,7 +40,7 @@ class PluginUiInvocationCapability final
   class ConstructionKey
   {
     friend ava::core::Result<std::shared_ptr<PluginUiInvocationCapability>> make_tui_plugin_ui_invocation_capability(
-        std::string canonical_command, std::string invocation_id, std::chrono::steady_clock::time_point deadline, std::weak_ptr<void const> runtime_token,
+        std::string canonical_command, std::string invocation_id, std::weak_ptr<void const> runtime_token,
         PluginUiPresenter presenter, PluginUiPresenterClose close_presenter);
     ConstructionKey() = default;
 
@@ -64,7 +63,7 @@ class PluginUiInvocationCapability final
   std::unique_ptr<Impl> impl_;
 
   friend ava::core::Result<std::shared_ptr<PluginUiInvocationCapability>> make_tui_plugin_ui_invocation_capability(
-      std::string canonical_command, std::string invocation_id, std::chrono::steady_clock::time_point deadline, std::weak_ptr<void const> runtime_token,
+      std::string canonical_command, std::string invocation_id, std::weak_ptr<void const> runtime_token,
       PluginUiPresenter presenter, PluginUiPresenterClose close_presenter);
   friend ava::core::Result<PluginUiInvocationClaim> claim_plugin_ui_invocation_capability(std::shared_ptr<PluginUiInvocationCapability> const& capability,
                                                                                           std::string_view canonical_command, std::string_view plugin_id,
@@ -102,7 +101,6 @@ class PluginUiInvocationClaim final
   PluginUiInvocationClaim(PluginUiInvocationClaim&& other) noexcept;
   PluginUiInvocationClaim& operator=(PluginUiInvocationClaim&& other) noexcept;
 
-  [[nodiscard]] std::chrono::steady_clock::time_point deadline() const noexcept;
   [[nodiscard]] ava::plugin::PluginUiHandler handler() const;
   void close() noexcept;
 
@@ -121,7 +119,7 @@ class PluginUiInvocationClaim final
 // Opaque TUI mint seam. The production source inventory permits exactly one
 // foreground call site and keeps all non-TUI command paths default-null.
 [[nodiscard]] ava::core::Result<std::shared_ptr<PluginUiInvocationCapability>> make_tui_plugin_ui_invocation_capability(
-    std::string canonical_command, std::string invocation_id, std::chrono::steady_clock::time_point deadline, std::weak_ptr<void const> runtime_token,
+    std::string canonical_command, std::string invocation_id, std::weak_ptr<void const> runtime_token,
     PluginUiPresenter presenter, PluginUiPresenterClose close_presenter);
 
 [[nodiscard]] ava::core::Result<PluginUiInvocationClaim> claim_plugin_ui_invocation_capability(std::shared_ptr<PluginUiInvocationCapability> const& capability,

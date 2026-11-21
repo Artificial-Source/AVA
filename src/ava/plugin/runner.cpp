@@ -185,19 +185,18 @@ ava::core::Result<PluginCommandCallResult> PluginProcess::call_command(std::stri
     return std::unexpected(fail_process(ava::process::TerminationReasonV1::Canceled, std::move(error)));
   }
 
-  auto const started_at = std::chrono::steady_clock::now();
-  auto deadline = started_at + options_.request_timeout;
-  auto timeout = options_.request_timeout;
-  if (ui_handler)
-  {
-    if (ui_handler.deadline <= started_at || ui_handler.deadline - started_at > kPluginUiCommandDeadlineMax)
-    {
-      auto error = protocol_error("plugin UI command deadline is invalid or expired", manifest_);
-      return std::unexpected(fail_process(ava::process::TerminationReasonV1::ProtocolFailure, std::move(error)));
-    }
-    deadline = ui_handler.deadline;
-    timeout = std::max(std::chrono::milliseconds(1), std::chrono::duration_cast<std::chrono::milliseconds>(ui_handler.deadline - started_at));
-  }
+  // Without UI authority the whole call must finish within the request timeout.
+  // With UI authority the timeout is an inactivity limit: the deadline is pushed back after every record from the
+  // plugin and after every UI request that AVA answered, so the time spent waiting for the user does not count.
+  std::chrono::milliseconds const timeout = ui_handler ? std::chrono::milliseconds(kPluginUiCommandInactivityTimeout) : options_.request_timeout;
+  auto deadline = std::chrono::steady_clock::now() + timeout;
+  auto note_activity = [&] {
+    if (ui_handler)
+      deadline = std::chrono::steady_clock::now() + timeout;
+  };
+  std::string const no_response_message = ui_handler ? "plugin stopped responding: it sent nothing for " +
+                                                            std::to_string(kPluginUiCommandInactivityTimeout.count()) + " seconds"
+                                                      : "timed out waiting for plugin command result";
 
   std::string const request_id = call_id.empty() ? "ava_" + std::to_string(next_request_id_++) : "ava_command_" + std::string(call_id);
   std::string request = "{\"id\":" + json_string(request_id) + ",\"type\":\"command.call\",\"command\":" + json_string(command_name) +
@@ -209,10 +208,11 @@ ava::core::Result<PluginCommandCallResult> PluginProcess::call_command(std::stri
   PluginUiProtocolState ui_state;
   while (true)
   {
-    auto record = read_record(deadline, timeout, "timed out waiting for plugin command result", "plugin process closed stdout before plugin command result",
+    auto record = read_record(deadline, timeout, no_response_message, "plugin process closed stdout before plugin command result",
                               cancel_requested);
     if (!record)
       return std::unexpected(std::move(record.error()));
+    note_activity();
     auto result = parse_command_result_response(*record, request_id);
     if (result)
       return *result;
@@ -226,24 +226,20 @@ ava::core::Result<PluginCommandCallResult> PluginProcess::call_command(std::stri
         auto error = protocol_error("plugin UI request is invalid or unauthorized", manifest_);
         return std::unexpected(fail_process(ava::process::TerminationReasonV1::ProtocolFailure, std::move(error)));
       }
-      auto ui_cancel_requested = [this, cancel_requested, deadline] {
-        return is_canceled(cancel_requested) || std::chrono::steady_clock::now() >= deadline || observe_settlement().has_value();
-      };
+      // The plugin waits for the reply, so there is no time limit here: only cancellation or the end of the plugin
+      // process stops the wait (for example, for the user to answer a modal).
+      auto ui_cancel_requested = [this, cancel_requested] { return is_canceled(cancel_requested) || observe_settlement().has_value(); };
       ava::core::Result<PluginUiAction> action = [&]() -> ava::core::Result<PluginUiAction> {
         try
         {
-          return ui_handler.callback(*ui_request, deadline, ui_cancel_requested);
+          return ui_handler.callback(*ui_request, ui_cancel_requested);
         }
         catch (...)
         {
           return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "plugin UI handler failed"));
         }
       }();
-      if (std::chrono::steady_clock::now() >= deadline)
-      {
-        auto error = protocol_error("timed out handling plugin UI request", manifest_);
-        return std::unexpected(fail_process(ava::process::TerminationReasonV1::DeadlineExpired, std::move(error)));
-      }
+      note_activity();
       if (is_canceled(cancel_requested))
         return std::unexpected(fail_process(ava::process::TerminationReasonV1::Canceled, canceled_error("plugin command call canceled", manifest_)));
       if (!action)
@@ -276,7 +272,10 @@ ava::core::Result<PluginCommandCallResult> PluginProcess::call_command(std::stri
     if (!proxy_handled)
       return std::unexpected(std::move(proxy_handled.error()));
     if (*proxy_handled)
+    {
+      note_activity();
       continue;
+    }
     auto error = protocol_error("plugin command result is malformed", manifest_);
     error.with_context("response_bytes", std::to_string(record->size()));
     return std::unexpected(fail_process(ava::process::TerminationReasonV1::ProtocolFailure, std::move(error)));

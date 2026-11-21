@@ -28,11 +28,15 @@ ava::core::Error cleanup_error(std::string message)
   return ava::core::Error(ava::core::ErrorCategory::Io, std::move(message));
 }
 
-Clock::time_point plugin_lifetime_deadline(PluginRunnerOptions const& options) noexcept
+// The time at which the Supervisor stops a plugin process started now, or nullopt when options.bounded_lifetime is false.
+//
+// A bounded process gets enough time for its startup, one request and the cleanup after it.
+std::optional<Clock::time_point> plugin_lifetime_deadline(PluginRunnerOptions const& options) noexcept
 {
+  if (!options.bounded_lifetime)
+    return std::nullopt;
   auto deadline = ava::process::saturating_deadline_add(Clock::now(), options.startup_timeout);
   deadline = ava::process::saturating_deadline_add(deadline, options.request_timeout);
-  deadline = ava::process::saturating_deadline_add(deadline, kPluginUiCommandDeadlineMax);
   return ava::process::saturating_deadline_add(deadline, kPluginCleanupBudget);
 }
 

@@ -240,13 +240,12 @@ def scenario_plugin_ui(ctx: SmokeContext) -> None:
 
     # Normal, credential-free invocation: status, exactly two widgets, a
     # non-default selection, host confirmation, Esc-only cancellation, and a
-    # fixed command.result. The 120s absolute deadline is a bounded coordinator
-    # test; this 50-second tmux smoke intentionally does not wait it out.
+    # fixed command.result.
     _invoke(ctx, session, "/plugin run com.example.plugin-ui demo {}")
     dock = _approve_permissions_until(
         ctx,
         session,
-        r"Plugin ID · com\.example\.plugin-ui.*Command · demo.*TMUX plugin UI working.*First bounded widget.*phase one.*phase two.*Second bounded widget.*phase three.*phase four.*Ctrl\+C stop · 120s max",
+        r"Plugin ID · com\.example\.plugin-ui.*Command · demo.*TMUX plugin UI working.*First bounded widget.*phase one.*phase two.*Second bounded widget.*phase three.*phase four.*Ctrl\+C stop",
         "complete plugin UI dock",
     )
     if any(token in dock for token in ("TMUX_HIDDEN_REQUEST", "TMUX_HIDDEN_OPTION")):
@@ -257,7 +256,7 @@ def scenario_plugin_ui(ctx: SmokeContext) -> None:
     select_screen = wait_for(
         ctx.tmux,
         session,
-        r"(?s)Plugin ID · com\.example\.plugin-ui.*Command · demo.*Select · Choose a channel.*Alpha channel.*Beta channel.*Enter select · Esc cancel · Ctrl\+C stop · 120s max",
+        r"(?s)Plugin ID · com\.example\.plugin-ui.*Command · demo.*Select · Choose a channel.*Alpha channel.*Beta channel.*Enter select · Esc cancel · Ctrl\+C stop",
         "host-owned plugin selection modal",
     )
     if any(token in select_screen for token in ("TMUX_HIDDEN_REQUEST", "TMUX_HIDDEN_OPTION")):
@@ -267,7 +266,7 @@ def scenario_plugin_ui(ctx: SmokeContext) -> None:
     confirm_screen = wait_for(
         ctx.tmux,
         session,
-        r"(?s)Confirm · Apply selection\?.*Confirm plugin action.*› Cancel.*Enter confirm · Esc cancel · Ctrl\+C stop · 120s max",
+        r"(?s)Confirm · Apply selection\?.*Confirm plugin action.*› Cancel.*Enter confirm · Esc cancel · Ctrl\+C stop",
         "host-owned safe-default confirmation modal",
     )
     send_keys(ctx.tmux, session, "Up", "Enter")

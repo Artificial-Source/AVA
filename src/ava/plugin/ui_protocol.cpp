@@ -766,7 +766,7 @@ std::string_view plugin_ui_request_capability(PluginUiRequest const& request) no
 
 ava::core::Result<PluginUiRequest> parse_plugin_ui_request(std::string_view record, PluginUiProtocolState& state)
 {
-  if (state.record_count_ >= kPluginUiRecordMaxCount || record.size() > kPluginProtocolRecordMaxBytes || !json_depth_within_limit(record))
+  if (record.size() > kPluginProtocolRecordMaxBytes || !json_depth_within_limit(record))
     return std::unexpected(ui_protocol_error("plugin UI request is malformed"));
   auto fields = parse_object_fields(record);
   if (!fields)
@@ -776,12 +776,16 @@ ava::core::Result<PluginUiRequest> parse_plugin_ui_request(std::string_view reco
   if (!type_field || !id_field)
     return std::unexpected(ui_protocol_error("plugin UI request is malformed"));
   auto request_id = decoded_id(id_field->value);
-  if (!request_id || state.request_ids_.contains(*request_id))
-    return std::unexpected(ui_protocol_error("plugin UI request is malformed"));
   auto type = decode_safe_string(type_field->value, 32, true);
-  if (!type || !is_plugin_ui_record_type(*type))
+  if (!request_id || !type || !is_plugin_ui_record_type(*type))
     return std::unexpected(ui_protocol_error("plugin UI request is malformed"));
-  if (*type == "ui.status" && state.status_count_ >= 1)
+  // A status replaces the previous one and doubles as the keep-alive of a slow plugin (see
+  // kPluginUiCommandInactivityTimeout), so status records are unlimited and need no unique id.
+  // Every other record has a unique id and counts toward kPluginUiRecordMaxCount.
+  bool const is_status = *type == "ui.status";
+  if (!is_status && state.request_ids_.contains(*request_id))
+    return std::unexpected(ui_protocol_error("plugin UI request is malformed"));
+  if (!is_status && state.record_count_ >= kPluginUiRecordMaxCount)
     return std::unexpected(ui_protocol_error("plugin UI request limit exceeded"));
   if (*type == "ui.widget" && state.widget_count_ >= kPluginUiWidgetMaxCount)
     return std::unexpected(ui_protocol_error("plugin UI request limit exceeded"));
@@ -820,11 +824,13 @@ ava::core::Result<PluginUiRequest> parse_plugin_ui_request(std::string_view reco
   if (auto valid = validate_plugin_ui_request(*parsed); !valid)
     return std::unexpected(std::move(valid.error()));
 
-  if (plugin_ui_request_id(*parsed) != *request_id || !state.request_ids_.insert(std::move(*request_id)).second)
+  if (plugin_ui_request_id(*parsed) != *request_id)
+    return std::unexpected(ui_protocol_error("plugin UI request is malformed"));
+  if (is_status)
+    return parsed;
+  if (!state.request_ids_.insert(std::move(*request_id)).second)
     return std::unexpected(ui_protocol_error("plugin UI request is malformed"));
   ++state.record_count_;
-  if (*type == "ui.status")
-    ++state.status_count_;
   if (*type == "ui.widget")
     ++state.widget_count_;
   if (*type == "ui.select" || *type == "ui.confirm")

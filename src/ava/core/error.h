@@ -30,6 +30,8 @@ enum class ErrorCode
   ProviderEventLimit,
   BodyOutputLimit,
   FileSizeLimit,
+  // An operation was given up because its time limit passed (not because it was canceled).
+  TimedOut,
 };
 
 struct ErrorContext

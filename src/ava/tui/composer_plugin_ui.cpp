@@ -23,18 +23,18 @@ std::string plugin_command_host_text(TuiPluginUiBinding const& binding)
   return "Command · " + sanitize_terminal_text(binding.command);
 }
 
-// Return the fixed keyboard/deadline help included in this kind of plugin surface.
+// Return the fixed keyboard help included in this kind of plugin surface.
 std::string plugin_controls_host_text(TuiPluginUiKind kind)
 {
   switch (kind)
   {
     case TuiPluginUiKind::Status:
     case TuiPluginUiKind::Widget:
-      return "Ctrl+C stop · 120s max";
+      return "Ctrl+C stop";
     case TuiPluginUiKind::Select:
-      return "Enter select · Esc cancel · Ctrl+C stop · 120s max";
+      return "Enter select · Esc cancel · Ctrl+C stop";
     case TuiPluginUiKind::Confirm:
-      return "Enter confirm · Esc cancel · Ctrl+C stop · 120s max";
+      return "Enter confirm · Esc cancel · Ctrl+C stop";
   }
   return {};
 }
@@ -180,7 +180,7 @@ std::vector<std::string> render_plugin_ui_dock(TuiPluginUiDockView const& view, 
     if (lines.size() + 1 >= max_lines)
       break;
   }
-  lines.push_back(plugin_surface_line(std::string(kSgrMuted) + "Ctrl+C stop · 120s max" + std::string(kSgrReset), width, kSgrScreenBg));
+  lines.push_back(plugin_surface_line(std::string(kSgrMuted) + "Ctrl+C stop" + std::string(kSgrReset), width, kSgrScreenBg));
   return lines;
 }
 
@@ -224,7 +224,7 @@ std::vector<std::string> render_plugin_ui_modal(TuiPluginUiModalView const& view
   while (lines.size() + 1 + bottom_inset < max_lines)
     push({});
   auto const enter = view.kind == TuiPluginUiKind::Confirm ? std::string("Enter confirm") : std::string("Enter select");
-  push(std::string(kSgrMuted) + enter + " · Esc cancel · Ctrl+C stop · 120s max" + std::string(kSgrReset));
+  push(std::string(kSgrMuted) + enter + " · Esc cancel · Ctrl+C stop" + std::string(kSgrReset));
   if (bottom_inset != 0)
     push({});
   return lines;

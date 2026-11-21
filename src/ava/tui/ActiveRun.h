@@ -172,7 +172,7 @@ class ActiveRun final
   // TUI thread with an operation: reduce events in queue order, then update eligible
   // transcript text and viewport/search positions before requesting paint.
   [[nodiscard]] RuntimeEventDrainResult drain_events(std::size_t max_events);
-  // TUI-thread prompt predicate combines explicit stop and plugin deadline.
+  // TUI-thread prompt predicate: whether a stop of the run was requested.
   // No operation means there is no worker whose prompt needs cancellation.
   [[nodiscard]] bool stop_requested() const;
   // TUI thread before showing a prompt: stop the spinner and close search so the
@@ -189,8 +189,7 @@ class ActiveRun final
   [[nodiscard]] bool refresh_plugin_surface_fit();
   // TUI thread: validate plugin fit before asking the renderer for a frame.
   [[nodiscard]] bool render();
-  // TUI thread: defer plugin updates under a host prompt; otherwise apply
-  // transport updates and turn deadline expiry into run cancellation.
+  // TUI thread: defer plugin updates under a host prompt; otherwise apply transport updates.
   [[nodiscard]] bool poll_plugin_ui();
   // TUI thread: treat existing host surfaces and completion palettes as input
   // owners so opening a plugin modal cannot steal their keys.
@@ -231,7 +230,7 @@ class ActiveRun final
   RuntimeRenderer& renderer_;
   // Session prompt owner; remove TUI callbacks and release waiting resolvers before worker join.
   RuntimePromptCoordinator& prompt_coordinator_;
-  // Session owner of plugin transport; workers use its synchronized deadline query
+  // Session owner of plugin transport; workers reach it only through their endpoints,
   // while this TUI owner controls modal presentation and teardown.
   RuntimePluginUiCoordinator& plugin_ui_;
   // Session-owned TUI search; close it before showing a worker's prompt.

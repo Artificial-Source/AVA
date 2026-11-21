@@ -157,7 +157,7 @@ ava::core::VoidResult PluginProcess::write_record(std::string_view record, Clock
     {
       if (*interrupted == ava::process::TerminationReasonV1::Canceled)
         return std::unexpected(fail_process(*interrupted, canceled_error("plugin request canceled", manifest_)));
-      auto error = protocol_error(std::string(timeout_message), manifest_);
+      auto error = timeout_error(std::string(timeout_message), manifest_);
       error.with_context("timeout_ms", std::to_string(timeout.count()));
       return std::unexpected(fail_process(*interrupted, std::move(error)));
     }
@@ -209,7 +209,7 @@ ava::core::Result<std::string> PluginProcess::read_record(Clock::time_point dead
     }
     if (Clock::now() >= deadline)
     {
-      auto error = protocol_error(std::string(timeout_message), manifest_);
+      auto error = timeout_error(std::string(timeout_message), manifest_);
       error.with_context("timeout_ms", std::to_string(timeout.count()));
       add_bounded_stream_metadata(error, stdout_buffer_, stderr_tail_, stderr_truncated_);
       return std::unexpected(fail_process(ava::process::TerminationReasonV1::DeadlineExpired, std::move(error)));
@@ -278,7 +278,7 @@ ava::core::VoidResult PluginProcess::wait_for_writable(Clock::time_point deadlin
     {
       if (*interrupted == ava::process::TerminationReasonV1::Canceled)
         return std::unexpected(fail_process(*interrupted, canceled_error("plugin request canceled", manifest_)));
-      auto error = protocol_error(std::string(timeout_message), manifest_);
+      auto error = timeout_error(std::string(timeout_message), manifest_);
       error.with_context("timeout_ms", std::to_string(timeout.count()));
       return std::unexpected(fail_process(*interrupted, std::move(error)));
     }

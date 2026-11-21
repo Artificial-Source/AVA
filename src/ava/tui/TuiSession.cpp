@@ -62,7 +62,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       presentation_state_(&frontend, initial_status_line),
       command_output_(presentation_state_),
       attachments_(presentation_state_),
-      plugin_ui_(timeout_handler_, wakeup_, presentation_state_),
+      plugin_ui_(wakeup_, presentation_state_),
       renderer_(timeout_handler_, &frontend, presentation_state_, draft_state_, &terminal_context),
       navigation_(frontend, presentation_state_, draft_state_, renderer_),
       selectors_(presentation_state_),

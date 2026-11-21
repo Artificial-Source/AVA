@@ -1019,6 +1019,13 @@ ava::core::Result<CommandResult> run_plugin_command(runtime::session_ts& unlocke
   auto const command_canceled = [&] { return plugin_callback_canceled(request.cancel_requested); };
   auto const canceled_error = [] { return ava::core::Error(ava::core::ErrorCategory::Unknown, "plugin command canceled"); };
   auto const unavailable_error = [] { return ava::core::Error(ava::core::ErrorCategory::PermissionDenied, "plugin UI capability is unavailable"); };
+  // The error to show for a failed command with UI authority. Failures stay generic so that no plugin output is echoed,
+  // except a timeout: its message is AVA's own fixed text and tells the user what really happened.
+  auto const ui_command_error = [&](ava::core::Error const& error) {
+    if (error.code() == ava::core::ErrorCode::TimedOut)
+      return ava::core::Error(error.category(), error.message(), error.code());
+    return unavailable_error();
+  };
   if (command_canceled())
     return fail(canceled_error());
   if (auto permission = ava::tools::ensure_permission(context, ava::permissions::Operation::PluginExecute, status->plugin.manifest.path,
@@ -1052,12 +1059,8 @@ ava::core::Result<CommandResult> run_plugin_command(runtime::session_ts& unlocke
       return fail(claimed.error());
     ui_claim.emplace(std::move(*claimed));
 
-    auto const capability_deadline = ui_claim->deadline();
-    auto permission_cancel = [cancel_requested = request.cancel_requested, capability_deadline] {
-      return plugin_callback_canceled(cancel_requested) || std::chrono::steady_clock::now() >= capability_deadline;
-    };
-    context.cancel_requested = permission_cancel;
-    if (permission_cancel())
+    context.cancel_requested = request.cancel_requested;
+    if (plugin_callback_canceled(request.cancel_requested))
       return fail(unavailable_error());
     if (auto permission = ava::tools::ensure_permission(context, ava::permissions::Operation::PluginUiPresent, status->plugin.manifest.path, command_label,
                                                         "plugin_ui", "plugin UI invocation authority requires approval");
@@ -1065,7 +1068,7 @@ ava::core::Result<CommandResult> run_plugin_command(runtime::session_ts& unlocke
     {
       return fail(unavailable_error());
     }
-    if (permission_cancel())
+    if (plugin_callback_canceled(request.cancel_requested))
       return fail(unavailable_error());
 
     ui_enablement =
@@ -1073,35 +1076,35 @@ ava::core::Result<CommandResult> run_plugin_command(runtime::session_ts& unlocke
     if (ui_enablement->revoked(true))
       return fail(unavailable_error());
 
-    active_cancel = [cancel_requested = request.cancel_requested, capability_deadline, ui_enablement] {
-      return plugin_callback_canceled(cancel_requested) || std::chrono::steady_clock::now() >= capability_deadline || ui_enablement->revoked();
+    active_cancel = [cancel_requested = request.cancel_requested, ui_enablement] {
+      return plugin_callback_canceled(cancel_requested) || ui_enablement->revoked();
     };
     context.cancel_requested = active_cancel;
-    auto const remaining = std::chrono::duration_cast<std::chrono::milliseconds>(capability_deadline - std::chrono::steady_clock::now());
-    if (remaining < std::chrono::milliseconds(50) || plugin_callback_canceled(active_cancel))
+    if (plugin_callback_canceled(active_cancel))
       return fail(unavailable_error());
-    options.startup_timeout = std::min(options.startup_timeout, remaining);
+    // How long a UI command runs depends on the user; it is bounded by the runner's inactivity limit and by cancellation.
+    options.bounded_lifetime = false;
   }
 
   if (ui_enablement && ui_enablement->revoked(true))
     return fail(unavailable_error());
   auto process = ava::plugin::PluginProcess::start(status->plugin.manifest, options, active_cancel);
   if (!process)
-    return ui_claim ? fail(unavailable_error()) : fail(process.error());
+    return ui_claim ? fail(ui_command_error(process.error())) : fail(process.error());
   auto proxy_handler = ava::plugin::make_core_service_proxy_handler(context, status->plugin.manifest, "command", command->name, command_label, call_id);
   auto ui_handler = ui_claim ? ui_claim->handler() : ava::plugin::PluginUiHandler{};
   if (ui_handler)
   {
     auto presenter = std::move(ui_handler.callback);
     ui_handler.callback = [presenter = std::move(presenter), active_cancel](
-                              ava::plugin::PluginUiRequest const& ui_request, std::chrono::steady_clock::time_point deadline,
+                              ava::plugin::PluginUiRequest const& ui_request,
                               ava::plugin::CancelCallback cancel_requested) mutable -> ava::core::Result<ava::plugin::PluginUiAction> {
-      auto presentation_cancel = [cancel_requested = std::move(cancel_requested), active_cancel, deadline] {
-        return plugin_callback_canceled(cancel_requested) || plugin_callback_canceled(active_cancel) || std::chrono::steady_clock::now() >= deadline;
+      auto presentation_cancel = [cancel_requested = std::move(cancel_requested), active_cancel] {
+        return plugin_callback_canceled(cancel_requested) || plugin_callback_canceled(active_cancel);
       };
       if (presentation_cancel())
         return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Unknown, "plugin UI presentation canceled"));
-      return presenter(ui_request, deadline, std::move(presentation_cancel));
+      return presenter(ui_request, std::move(presentation_cancel));
     };
   }
   auto command_result =
@@ -1109,7 +1112,9 @@ ava::core::Result<CommandResult> run_plugin_command(runtime::session_ts& unlocke
   auto shutdown = (*process)->shutdown();
   if (!command_result)
   {
-    if (ui_claim || command_result.error().message().starts_with("plugin UI"))
+    if (ui_claim)
+      return fail(ui_command_error(command_result.error()));
+    if (command_result.error().message().starts_with("plugin UI"))
       return fail(unavailable_error());
     return fail(command_result.error());
   }

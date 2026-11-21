@@ -202,9 +202,8 @@ bool ActiveRun::start(std::string submitted)
     // Request the initial processing frame before accepting prompts and launching work.
     // The catch path retires any partially constructed operation through shutdown.
     prompt_coordinator_.open_admission();
-    // The plugin owner and its synchronized deadline state outlive this joined
-    // worker. This predicate never reads screen data or accesses the terminal.
-    auto cancel_requested = [inbox = operation_->inbox, plugin = &plugin_ui_]() { return inbox->stop_requested() || plugin->deadline_reached(); };
+    // This predicate never reads screen data or accesses the terminal.
+    auto cancel_requested = [inbox = operation_->inbox]() { return inbox->stop_requested(); };
     TuiSubmitContext context{
         .request_id = std::move(request_id),
         .permission_resolver = prompt_coordinator_.permission_resolver(),
@@ -283,7 +282,7 @@ TuiActiveNonblockingCommandDispatchResult ActiveRun::dispatch_command(ComposerSn
 
 bool ActiveRun::stop_requested() const
 {
-  return active() && operation_->inbox && (operation_->inbox->stop_requested() || plugin_ui_.deadline_reached());
+  return active() && operation_->inbox && operation_->inbox->stop_requested();
 }
 
 bool ActiveRun::request_stop()
@@ -369,8 +368,6 @@ bool ActiveRun::poll_plugin_ui()
     return true;
   auto const geometry_changed = refresh_plugin_surface_fit();
   auto const polled = plugin_ui_.poll(plugin_host_modal_conflict());
-  if (polled.deadline_expired && !cancel(ActiveRunCancel::Stop))
-    return false;
   return (!geometry_changed && !polled.changed) || renderer_.request_render();
 }
 

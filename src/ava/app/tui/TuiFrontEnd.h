@@ -73,7 +73,7 @@ class TuiFrontEnd : public tui::TuiFrontEnd
   static core::VoidResult finish_active_run_queue(std::shared_ptr<ActiveRunQueueState> const& state, bool canceled);
   // Present one plugin request through state-captured endpoint authority and convert its reply.
   static core::Result<plugin::PluginUiAction> present_plugin_ui(std::shared_ptr<PluginUiEndpointState> const& state, PluginUiPresentationRequest const& request,
-                                                                std::chrono::steady_clock::time_point deadline, plugin::CancelCallback cancel_requested);
+                                                                plugin::CancelCallback cancel_requested);
   // Close the state-captured plugin endpoint for the exact invocation binding.
   static void close_plugin_ui(std::shared_ptr<PluginUiEndpointState> const& state, PluginUiInvocationBinding const& binding);
   // Read the committed session identity for synchronous queued-follow-up transition detection.
