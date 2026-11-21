@@ -15,8 +15,9 @@ namespace ava::tools {
 struct BashOptions
 {
   // Model-visible tool calls preserve a lossless direct-argv recipe when
-  // possible. Explicit user shell helpers must choose UserRawShell instead;
-  // source is never inferred from command text.
+  // possible and go through the command permission policy. Explicit user shell
+  // helpers must choose UserRawShell instead: the user typed the command, so it
+  // runs without a permission prompt. Source is never inferred from command text.
   enum class InvocationSource
   {
     ModelCompatibility,

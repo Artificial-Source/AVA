@@ -859,11 +859,16 @@ ava::core::Result<BashResult> run_bash(ToolContext const& context, std::string_v
   ava::permissions::CommandContainmentInfo const containment_info{.available = containment_available,
                                                                   .profile_id = containment_plan ? containment_plan->profile_id : std::string{},
                                                                   .network_allowed = containment_plan ? containment_plan->network_allowed : false};
-  if (auto permission =
-          ensure_command_permission(context, command, *preparation, containment_info, unverified_delegated_executor, tool_name, "command requires permission");
-      !permission)
+  // A command that the user typed (`!`, `/bash`) was already authorized by typing it: run it without a permission prompt.
+  // Only commands from the model go through the permission policy.
+  if (options.invocation_source != BashOptions::InvocationSource::UserRawShell)
   {
-    return std::unexpected(std::move(permission.error()));
+    if (auto permission = ensure_command_permission(context, command, *preparation, containment_info, unverified_delegated_executor, tool_name,
+                                                    "command requires permission");
+        !permission)
+    {
+      return std::unexpected(std::move(permission.error()));
+    }
   }
 
   BashResult result;

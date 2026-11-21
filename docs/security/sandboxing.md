@@ -137,8 +137,9 @@ The `/bash` command, `!`/`!!` helpers, and model-visible `bash` tool all use the
 sealed command-plan path. A compatibility command that is a simple argv form is
 executed directly. Shell syntax is represented as raw shell intent instead of
 being mistaken for argv, and remains Critical with one-shot approval only.
-Explicit user shell commands are also always Critical even when their text
-looks like a standard inspection.
+Explicit user shell commands (`!`, `!!`, `/bash`) are sealed the same way but
+run without a permission prompt: the user typed them, which is the approval.
+Only model-issued commands go through the permission policy below.
 
 AVA derives a secret-free child environment, preserves the logical cwd spelling
 in `PWD`, resolves executables and bounded shebang chains before permission,
