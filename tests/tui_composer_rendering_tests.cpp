@@ -2478,26 +2478,14 @@ void run_tui_composer_rendering_tests_part_1()
     auto const same_reverse_within_window = governor.accept_input(ava::tui::terminal::Key::MouseWheelDown, started_at + std::chrono::milliseconds(56));
     auto const same_reverse_at_interval = governor.accept_input(ava::tui::terminal::Key::MouseWheelDown, started_at + std::chrono::milliseconds(80));
     auto const keyboard = governor.accept_input(ava::tui::terminal::Key::ArrowDown, started_at + std::chrono::milliseconds(81));
-    auto const accepted_after_non_wheel = governor.accept_input(ava::tui::terminal::Key::MouseWheelUp, started_at + std::chrono::milliseconds(81));
+    auto const dropped_after_non_wheel = !governor.accept_input(ava::tui::terminal::Key::MouseWheelDown, started_at + std::chrono::milliseconds(82));
     governor.reset();
     auto const accepted_after_explicit_reset = governor.accept_input(ava::tui::terminal::Key::MouseWheelDown, started_at + std::chrono::milliseconds(81));
     expect(
         ava::tui::kTranscriptWheelScrollRows == 3 && first_up && !same_direction_at_16 && !same_direction_at_39 && same_direction_at_40 && reverse_immediate &&
-            !same_reverse_within_window && same_reverse_at_interval && keyboard && accepted_after_non_wheel && accepted_after_explicit_reset,
+            !same_reverse_within_window && same_reverse_at_interval && keyboard && dropped_after_non_wheel && accepted_after_explicit_reset,
         "runtime wheel wiring accepts one same-direction event per 40ms, accepts immediate reversals as the new direction window, scrolls transcript by three "
-        "rows per accepted event, and resets at explicit non-wheel or reset boundaries");
-  }
-  {
-    using Clock = std::chrono::steady_clock;
-    auto const paint_completed_at = Clock::time_point{} + std::chrono::milliseconds(60);
-    auto const deadline = paint_completed_at + ava::tui::WheelBurstGovernor::kAcceptedEventInterval;
-    auto const queued_wheel =
-        ava::tui::detail::prompt_wheel_input_suppressed(ava::tui::terminal::Key::MouseWheelDown, deadline, paint_completed_at + std::chrono::milliseconds(1));
-    auto const confirmation =
-        ava::tui::detail::prompt_wheel_input_suppressed(ava::tui::terminal::Key::Enter, deadline, paint_completed_at + std::chrono::milliseconds(1));
-    auto const wheel_at_deadline = ava::tui::detail::prompt_wheel_input_suppressed(ava::tui::terminal::Key::MouseWheelUp, deadline, deadline);
-    expect(queued_wheel && !confirmation && !wheel_at_deadline,
-           "prompt wheel suppression discards queued wheels after a slow paint while confirmation bypasses the deadline");
+        "rows per accepted event, keeps the deadline across non-wheel input, and resets only at explicit reset boundaries");
   }
   {
     using Clock = ava::tui::FrameScheduler::Clock;

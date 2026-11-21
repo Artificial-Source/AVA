@@ -274,7 +274,6 @@ TuiInputOutcome TuiSession::handle_resize_input(runtime_input::RuntimeInput cons
 {
   if (input.resize)
   {
-    renderer_.reset_wheel_input();
     transcript_search_.refresh_after_resize();
     if (!renderer_.render())
     {

@@ -416,8 +416,6 @@ RuntimeEventDrainResult ActiveRun::consume(std::size_t max_events)
 bool ActiveRun::handle_search_input_event(runtime_input::RuntimeInput const& active_input)
 {
   using Key = terminal::Key;
-  if (active_input.event.key != Key::MouseWheelUp && active_input.event.key != Key::MouseWheelDown)
-    renderer_.reset_wheel_input();
   if (active_input.resize)
   {
     transcript_search_.refresh_after_resize();

@@ -29,16 +29,16 @@ std::pair<std::size_t, std::size_t> terminal_size()
 
 bool WheelBurstGovernor::accept(WheelDirection direction, Clock::time_point now)
 {
-  if (last_accepted_at_ && last_accepted_direction_ && *last_accepted_direction_ == direction && now < *last_accepted_at_ + kAcceptedEventInterval)
+  if (ignore_same_direction_until_ && last_accepted_direction_ == direction && now < *ignore_same_direction_until_)
     return false;
-  last_accepted_at_ = now;
+  ignore_same_direction_until_ = now + kAcceptedEventInterval;
   last_accepted_direction_ = direction;
   return true;
 }
 
 void WheelBurstGovernor::reset()
 {
-  last_accepted_at_.reset();
+  ignore_same_direction_until_.reset();
   last_accepted_direction_.reset();
 }
 
@@ -49,7 +49,6 @@ bool WheelBurstGovernor::accept_input(terminal::Key key, Clock::time_point now)
     return accept(WheelDirection::Up, now);
   if (key == Key::MouseWheelDown)
     return accept(WheelDirection::Down, now);
-  reset();
   return true;
 }
 
@@ -251,11 +250,6 @@ void RuntimeRenderer::note_transcript_eviction(std::ptrdiff_t shift)
 {
   transcript_.note_live_selection_item_shift(shift);
   synchronize_timers();
-}
-
-void RuntimeRenderer::reset_wheel_input()
-{
-  wheel_governor_.reset();
 }
 
 bool RuntimeRenderer::accept_wheel_input(terminal::Key key, WheelBurstGovernor::Clock::time_point now)

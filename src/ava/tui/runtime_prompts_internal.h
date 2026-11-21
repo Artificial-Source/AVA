@@ -27,12 +27,6 @@ namespace ava::tui {
 
 class RuntimePresentationState;
 
-namespace detail {
-// TUI-thread pure check: ignore only wheel events within the post-navigation quiet period.
-[[nodiscard]] bool prompt_wheel_input_suppressed(terminal::Key key, std::optional<std::chrono::steady_clock::time_point> const& deadline,
-                                                 std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
-} // namespace detail
-
 struct ComposerSnapshot;
 class TuiFrontEnd;
 class SelectorHost;
@@ -226,11 +220,6 @@ class RuntimePromptCoordinator final
   // TUI timer callback: request a later service check; never invoke borrowed prompt callbacks
   // from timer dispatch itself.
   void mark_auto_resolution_due(TuiTimerHandle::Clock::time_point now);
-  // TUI timer callback: restore wheel eligibility and reset burst state after the quiet period.
-  void expire_wheel_suppression(TuiTimerHandle::Clock::time_point now);
-  // TUI thread after accepted prompt wheel navigation: arm a quiet period to keep a
-  // burst from changing multiple choices across redraws.
-  void suppress_wheel_input();
   // TUI thread on prompt acquisition: close overview/stash presentation so it cannot
   // hide under the prompt and later reclaim input unexpectedly.
   void close_competing_selector();
@@ -283,18 +272,15 @@ class RuntimePromptCoordinator final
   bool deny_remember_available_ = false;
   // TUI timer/input marks discovery due; auto_resolve_question consumes the flag.
   bool auto_resolution_due_ = false;
-  // TUI-only burst filter; prompt retirement or suppression expiry resets its history.
+  // TUI-only burst filter, so that one wheel flick moves the prompt selection only one step; prompt retirement
+  // resets it.
   WheelBurstGovernor wheel_governor_;
-  // TUI-only quiet-period deadline set after navigation and cleared on non-wheel input/retirement.
-  std::optional<TuiTimerHandle::Clock::time_point> wheel_suppression_deadline_;
   // Weak wake handle; notify after enqueueing, cancellation, or completion so the
   // next application turn can acquire prompts or resume features they had held.
   TuiWakeup wakeup_;
   // TUI timer marks automatic discovery due every 100 ms while a question
   // offers it. The borrowed registry and stable target outlive both timers.
   TuiTimerHandle auto_resolution_timer_;
-  // TUI timer ends the wheel quiet period; disarm it before releasing a claim.
-  TuiTimerHandle wheel_expiry_timer_;
 };
 
 }  // namespace ava::tui

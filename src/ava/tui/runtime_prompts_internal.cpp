@@ -32,15 +32,6 @@ using runtime_views::permission_prompt_view;
 using runtime_views::question_answer_from_view;
 using runtime_views::question_prompt_view;
 
-// Pure TUI timing policy: suppress only wheel events during the prompt quiet period;
-// other keys remain eligible and can end that period.
-bool detail::prompt_wheel_input_suppressed(terminal::Key key, std::optional<std::chrono::steady_clock::time_point> const& deadline,
-                                           std::chrono::steady_clock::time_point now)
-{
-  using Key = terminal::Key;
-  return (key == Key::MouseWheelUp || key == Key::MouseWheelDown) && deadline && now < *deadline;
-}
-
 RuntimePromptCoordinator::RuntimePromptCoordinator(TuiFrontEnd const& frontend, RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants,
                                                    RuntimeRenderer& renderer, TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, SelectorHost* selectors)
     : frontend_(frontend),
@@ -50,8 +41,7 @@ RuntimePromptCoordinator::RuntimePromptCoordinator(TuiFrontEnd const& frontend, 
       selectors_(selectors),
       wakeup_(std::move(wakeup)) //,
 #if 0
-      auto_resolution_timer_(tui_timeout_handler.create_timer(*this, &RuntimePromptCoordinator::mark_auto_resolution_due)),
-      wheel_expiry_timer_(tui_timeout_handler.create_timer(*this, &RuntimePromptCoordinator::expire_wheel_suppression))
+      auto_resolution_timer_(tui_timeout_handler.create_timer(*this, &RuntimePromptCoordinator::mark_auto_resolution_due))
 #endif
 {
 }
@@ -407,7 +397,6 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_question_input(RuntimeInpu
 {
   using Key = terminal::Key;
   auto const& snapshot = presentation_.screen();
-  bool const wheel_input = input.event.key == Key::MouseWheelUp || input.event.key == Key::MouseWheelDown;
   // A pasted number or option label is text, never an answer shortcut. Keep
   // paste useful in explicit custom/search fields without interpreting its prefix.
   if (input.bracketed_paste && (!snapshot.question_prompt || (!snapshot.question_prompt->allow_custom && !snapshot.question_prompt->searchable)))
@@ -492,8 +481,6 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_question_input(RuntimeInpu
     {
       return complete_question(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to render question prompt")));
     }
-    if (wheel_input)
-      suppress_wheel_input();
     return PromptServiceOutcome::Active;
   }
 
@@ -544,8 +531,6 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_permission_input(RuntimeIn
     }
     if (!renderer_.render())
       return complete_permission(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to render permission prompt")));
-    if (input.event.key == Key::MouseWheelUp || input.event.key == Key::MouseWheelDown)
-      suppress_wheel_input();
     return PromptServiceOutcome::Active;
   }
   {
@@ -582,29 +567,13 @@ void RuntimePromptCoordinator::mark_auto_resolution_due(TuiTimerHandle::Clock::t
   auto_resolution_due_ = true;
 }
 
-void RuntimePromptCoordinator::expire_wheel_suppression(TuiTimerHandle::Clock::time_point)
-{
-  wheel_suppression_deadline_.reset();
-  wheel_governor_.reset();
-}
-
-void RuntimePromptCoordinator::suppress_wheel_input()
-{
-#if 0
-  wheel_suppression_deadline_ = TuiTimerHandle::Clock::now() + WheelBurstGovernor::kAcceptedEventInterval;
-  wheel_expiry_timer_.arm_at(*wheel_suppression_deadline_);
-#endif
-}
-
 RuntimePromptCoordinator::ClaimedPromptRequest RuntimePromptCoordinator::retire_active_callbacks()
 {
   input_quarantined_ = false;
 #if 0
   auto_resolution_timer_.disarm();
-  wheel_expiry_timer_.disarm();
 #endif
   auto_resolution_due_ = false;
-  wheel_suppression_deadline_.reset();
   wheel_governor_.reset();
   stop_requested_ = {};
   return std::exchange(active_request_, ClaimedPromptRequest{});
@@ -761,10 +730,6 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_input(RuntimeInput const& 
       return PromptServiceOutcome::Active;
     if (input.resize)
     {
-#if 0
-      wheel_expiry_timer_.disarm();
-#endif
-      expire_wheel_suppression(TuiTimerHandle::Clock::now());
       if (!renderer_.render())
       {
         if (std::holds_alternative<std::shared_ptr<PendingPermissionRequest>>(active_request_))
@@ -773,19 +738,9 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_input(RuntimeInput const& 
       }
       return PromptServiceOutcome::Active;
     }
-    // Resize has its own repaint/reset path. Filter wheel bursts before the prompt
-    // handler so one accepted movement cannot be amplified by queued wheel events.
-    auto const key = input.event.key;
-    if (detail::prompt_wheel_input_suppressed(key, wheel_suppression_deadline_))
-      return PromptServiceOutcome::Active;
-    if (key != terminal::Key::MouseWheelUp && key != terminal::Key::MouseWheelDown)
-    {
-      wheel_suppression_deadline_.reset();
-#if 0
-      wheel_expiry_timer_.disarm();
-#endif
-    }
-    if (!wheel_governor_.accept_input(key))
+    // Resize has its own repaint path. Filter wheel bursts before the prompt
+    // handler so one wheel flick cannot move the selection more than one step.
+    if (!wheel_governor_.accept_input(input.event.key))
       return PromptServiceOutcome::Active;
     if (std::holds_alternative<std::shared_ptr<PendingPermissionRequest>>(active_request_))
       return handle_permission_input(input);

@@ -42,8 +42,14 @@ enum class WheelDirection
 // prompts, the sidebar drawer, and selection edge-autoscroll keep one-row steps.
 inline constexpr std::size_t kTranscriptWheelScrollRows = 3;
 
-// Renderer-owned TUI-thread value that limits repeated same-direction wheel input. It has no borrowed state or
-// timers; accepting a reversal starts a new burst immediately.
+// WheelBurstGovernor
+//
+// Limits repeated same-direction mouse-wheel input, so that one flick of a wheel or touchpad (a burst of reports)
+// does not move a selection or scroll position many steps at once.
+//
+// It is purely event driven: every accepted wheel event remembers its direction and a deadline of
+// kAcceptedEventInterval from the time it was received. The next wheel event is compared against that deadline;
+// no timer is involved. Used by the TUI thread only.
 class WheelBurstGovernor final
 {
  public:
@@ -52,23 +58,28 @@ class WheelBurstGovernor final
   // Minimum TUI-thread spacing between accepted same-direction reports; dropped reports do not extend it.
   static constexpr auto kAcceptedEventInterval = std::chrono::milliseconds(40);
 
-  // TUI thread: drop same-direction events inside the interval without extending it; accept a reversal
-  // immediately and retain its direction/time as the new baseline.
+  // Decide whether a wheel report in direction, received at now, should be processed.
+  //
+  // Returns false when direction equals that of the last accepted report and now is before its deadline;
+  // a dropped report does not extend that deadline.
+  // Otherwise returns true and makes this report the new baseline: its direction, with deadline now + kAcceptedEventInterval.
+  // A reversal is therefore always accepted at once.
   [[nodiscard]] bool accept(WheelDirection direction, Clock::time_point now = Clock::now());
-  // TUI thread: throttle wheel key input at time now as accept() does; any other key resets the burst history.
+  // TUI thread: throttle wheel key input at time now as accept() does.
   //
   // Returns true when key should be processed: always for non-wheel keys.
+  // Other keys do not affect the deadline of the last accepted wheel report.
   [[nodiscard]] bool accept_input(terminal::Key key, Clock::time_point now = Clock::now());
-  // TUI thread: discard burst history after non-wheel input or session transition so the next wheel is
-  // accepted.
+  // TUI thread: discard the deadline when the wheel gets a different target (another prompt or session),
+  // so the next wheel report is accepted.
   void reset();
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 
  private:
-  // TUI-thread timestamp of the last accepted report; reset removes throttling history.
-  std::optional<Clock::time_point> last_accepted_at_ = std::nullopt;
-  // TUI-thread direction paired with last_accepted_at_; an opposite report is accepted immediately.
+  // Until this time, reports in last_accepted_direction_ are dropped; reset removes it.
+  std::optional<Clock::time_point> ignore_same_direction_until_ = std::nullopt;
+  // Direction of the last accepted report, paired with ignore_same_direction_until_; an opposite report is accepted immediately.
   std::optional<WheelDirection> last_accepted_direction_ = std::nullopt;
 };
 
@@ -218,9 +229,7 @@ class RuntimeRenderer final
   // TUI thread: borrow read-only viewport facts until this renderer dies; mutate through named renderer
   // transitions.
   [[nodiscard]] TranscriptView const& transcript() const noexcept;
-  // TUI thread: forget throttle history when session or input policy changes.
-  void reset_wheel_input();
-  // TUI thread: share wheel throttling across idle/active handlers; non-wheel input terminates the burst.
+  // TUI thread: share wheel throttling across idle/active handlers.
   [[nodiscard]] bool accept_wheel_input(terminal::Key key, WheelBurstGovernor::Clock::time_point now = WheelBurstGovernor::Clock::now());
   // TUI thread: refresh geometry caches from published screen dimensions and return the maximum scroll;
   // invalidates prior layout borrows.

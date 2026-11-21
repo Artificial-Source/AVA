@@ -86,8 +86,6 @@ TuiInputOutcome ActiveRunInput::handle_surface_input(runtime_input::RuntimeInput
   // Modal lifecycle arbitration already ran. Filter each wheel only once before
   // routing output/workspace/stash input, preserving their capture precedence.
   bool const wheel = input.event.key == Key::MouseWheelUp || input.event.key == Key::MouseWheelDown;
-  if (!wheel)
-    renderer_.reset_wheel_input();
   if (input.resize)
     return render_outcome(renderer_.render());
   if (wheel && !renderer_.accept_wheel_input(input.event.key))
