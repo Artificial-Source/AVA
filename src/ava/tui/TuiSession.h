@@ -43,8 +43,8 @@ class TuiSessionActions;
 //
 // TuiFrontEnd::run owns the event loop and drives this session through its public members,
 // partly via the handlers TuiTerminalInputHandler and TuiNotificationHandler:
-// it calls start() once, then for every wakeup terminal_input_ready() and/or notified(),
-// followed by flush(), until the application terminates the loop; and finally shutdown().
+// it calls start() once, then for every wakeup terminal_input_ready(), branch_summary_changed()
+// and/or notified(), followed by flush(), until the application terminates the loop; and finally shutdown().
 // Timers do not go through this object: TuiTimeoutHandler owns them and runs them just before flush().
 // For now flush() still services every mailbox and polls the terminal input itself;
 // those parts will move into the handlers.
@@ -79,6 +79,11 @@ class TuiSession final
   //
   // Does nothing for now: flush() checks every producer mailbox.
   void notified();
+  // TUI thread: the branch-summary worker published a new operation state.
+  //
+  // Reads that state once and updates the summary modal; the following flush() paints it.
+  // Stops the session when the summary reports a paint failure or permits a requested exit.
+  void branch_summary_changed();
   // TUI thread, once after all events of one wakeup were dispatched: process the pending work and paint once.
   //
   // This handles signals and terminal closure, consumes application updates, services presentations,
@@ -230,7 +235,7 @@ class TuiSession final
   SettingsDialog settings_;
   // TUI-thread session-browser policy; the application still validates and opens selected sessions.
   SessionSelector session_selector_;
-  // TUI-thread presentation/discovery for application-owned summary work, including cancel/exit settlement.
+  // TUI-thread presentation of application-owned summary work, including cancel/exit settlement.
   BranchSummaryOperation branch_summary_;
   // TUI-thread stash editing and selector policy, sharing the one editor and attachment owner.
   RuntimePromptStashController prompt_stash_;

@@ -4,12 +4,10 @@
 #include "BranchSummaryActions.h"
 #include "BranchSummaryOperation.h"
 #include "SelectorHost.h"
-#include "TuiTimeoutHandler.h"
 #include "runtime_render_internal.h"
 #include "runtime_views_internal.h"
 #include "terminal/Context.h"
 
-#include <chrono>
 #include <utility>
 
 namespace ava::tui {
@@ -20,26 +18,10 @@ BranchSummaryOperation::BranchSummaryOperation(BranchSummaryActions& frontend, R
 {
 }
 
-void BranchSummaryOperation::create_timers(TuiTimeoutHandler const& tui_timeout_handler)
+BranchSummaryOutcome BranchSummaryOperation::state_changed()
 {
-#if 0
-  discovery_timer_ = tui_timeout_handler.create_timer(*this, &BranchSummaryOperation::discover_progress);
-  if (active_)
-    discovery_timer_.arm_every(std::chrono::milliseconds{250});
-#endif
-}
-
-std::optional<BranchSummaryOutcome> BranchSummaryOperation::service_if_due()
-{
-  if (!std::exchange(discovery_due_, false))
-    return std::nullopt;
+  // poll() ignores notifications while no summary is active.
   return poll();
-}
-
-void BranchSummaryOperation::discover_progress(TuiTimerHandle::Clock::time_point)
-{
-  // Repeated ticks can share one snapshot read in the next application stage.
-  discovery_due_ = true;
 }
 
 bool BranchSummaryOperation::active() const noexcept
@@ -81,36 +63,29 @@ void BranchSummaryOperation::present_status(std::string status)
 
 BranchSummaryOutcome BranchSummaryOperation::settle(TuiBranchSummarySnapshot const& operation)
 {
-  // Keep a usable checkpoint even if a post-commit catalog refresh fails. Refresh is
-  // synchronous on the TUI thread and never changes the backend operation outcome.
+  // The application refreshed the catalog before reporting Refreshed; here only the rows are built
+  // from it. Keep the checkpoint when no refresh was needed, or when it failed (that never changes
+  // the backend operation outcome).
   auto restored = prior_session_view_;
-  bool refresh_failed = false;
-  if (operation.refresh_required)
+  bool refresh_failed = operation.catalog_refresh == TuiBranchSummaryCatalogRefresh::Failed;
+  if (operation.catalog_refresh == TuiBranchSummaryCatalogRefresh::Refreshed)
   {
     try
     {
-      auto refreshed = frontend_.on_branch_summary_refresh_catalog();
-      if (refreshed)
-        restored = std::move(*refreshed);
-      else
-        refresh_failed = true;
+      restored = frontend_.branch_summary_session_view();
     }
     catch (...)
     {
       refresh_failed = true;
     }
   }
-  // Restore the view and status before clearing the active flag and canceling the timer.
+  // Restore the view and status before clearing the active flag.
   // Allow exit only after this cleanup; the app remains responsible for joining its worker.
   auto const exit_requested = exit_requested_;
   restore_selector(std::move(restored));
   present_status(refresh_failed ? std::string(branch_summary_callback_failure_status(runtime_views::BranchSummaryCallbackFailure::Refresh))
                                 : runtime_views::branch_summary_terminal_status(operation));
   active_ = false;
-  discovery_due_ = false;
-#if 0
-  discovery_timer_.disarm();
-#endif
   phase_ = operation.phase;
   if (exit_requested)
   {
@@ -130,7 +105,12 @@ BranchSummaryOutcome BranchSummaryOperation::consume(TuiBranchSummarySnapshot co
     return BranchSummaryOutcome::Pending;
   phase_ = operation.phase;
   if (runtime_views::branch_summary_terminal(operation))
+  {
+    // The application notifies again once it refreshed the session catalog; keep the current modal until then.
+    if (operation.catalog_refresh == TuiBranchSummaryCatalogRefresh::Pending)
+      return BranchSummaryOutcome::Pending;
     return settle(operation);
+  }
   selectors_.open(ActiveSelectList::BranchSummary, runtime_views::branch_summary_operation_view(operation));
   return renderer_.request_render() ? BranchSummaryOutcome::Pending : BranchSummaryOutcome::RenderFailed;
 }
@@ -161,7 +141,6 @@ BranchSummaryOutcome BranchSummaryOperation::start(SelectListView session_view, 
 {
   // Do not expose a new modal generation until preparation succeeds. The previous
   // selector remains usable when the callback refuses or throws.
-  discovery_due_ = false;
   ava::core::Result<TuiBranchSummarySnapshot> prepared =
       std::unexpected(ava::core::Error(ava::core::ErrorCategory::Unknown, "parent summary prepare callback failed"));
   try
@@ -177,7 +156,7 @@ BranchSummaryOutcome BranchSummaryOperation::start(SelectListView session_view, 
     return renderer_.request_render() ? BranchSummaryOutcome::Settled : BranchSummaryOutcome::RenderFailed;
   }
   // Save the prior selector before reading a snapshot that may already report completion;
-  // consume may immediately restore that selector without needing later timer checks.
+  // consume may immediately restore that selector without waiting for a notification.
   active_ = true;
   exit_requested_ = false;
   generation_ = prepared->generation;
@@ -185,12 +164,7 @@ BranchSummaryOutcome BranchSummaryOperation::start(SelectListView session_view, 
   prior_session_view_ = std::move(session_view);
   prior_selected_index_ = selected_index;
   selected_source_value_ = std::move(selected_value);
-  auto const outcome = consume(*prepared);
-#if 0
-  if (active_)
-    discovery_timer_.arm_every(std::chrono::milliseconds{250});
-#endif
-  return outcome;
+  return consume(*prepared);
 }
 
 BranchSummaryOutcome BranchSummaryOperation::cancel(BranchSummaryCancelMode mode)

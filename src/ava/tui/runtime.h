@@ -318,6 +318,20 @@ enum class TuiBranchSummaryAppendCommitState
   CommittedToLeasedInode,
 };
 
+// Whether the session catalog was refreshed after a finished branch summary.
+enum class TuiBranchSummaryCatalogRefresh
+{
+  // The operation is not finished, or finished without changing the session tree.
+  NotRequired,
+  // The operation finished with a summary in the session tree, but the application has not refreshed the catalog yet.
+  // It notifies the TUI again once the refresh is done.
+  Pending,
+  // The catalog was refreshed after the operation finished.
+  Refreshed,
+  // Refreshing the catalog failed; the previous catalog remains in use.
+  Failed
+};
+
 // Path-free, payload-free operation state delivered from the application. The
 // application bounds both labels before crossing this callback boundary.
 struct TuiBranchSummarySnapshot
@@ -329,7 +343,7 @@ struct TuiBranchSummarySnapshot
   std::optional<TuiBranchSummaryEligibilityCode> eligibility_code = std::nullopt;
   std::optional<TuiBranchSummaryFailureCode> failure_code = std::nullopt;
   std::optional<TuiBranchSummaryAppendCommitState> append_commit_state = std::nullopt;
-  bool refresh_required = false;
+  TuiBranchSummaryCatalogRefresh catalog_refresh = TuiBranchSummaryCatalogRefresh::NotRequired;
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 };

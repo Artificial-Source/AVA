@@ -107,7 +107,6 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
   auto const control_epoch = TuiTimerHandle::Clock::now();
   TuiTimeoutHandler const& tui_timeout_handler = timeout_handler_;
   action_controller_.create_timers(tui_timeout_handler, control_epoch);
-  branch_summary_.create_timers(tui_timeout_handler);
   subagent_workspace_.create_timers(tui_timeout_handler);
   mermaid_presentation_.create_timers(tui_timeout_handler, wakeup_);
 #if 0
@@ -774,11 +773,6 @@ void TuiSession::service_presentations()
 {
   if (stopping_ || terminal_closing_)
     return;
-  if (auto outcome = branch_summary_.service_if_due(); outcome && stop_for_branch_summary(*outcome))
-  {
-    request_stop();
-    return;
-  }
   // Workspace discovery remains eligible during host prompts. Read frontend
   // state in this application phase, then schedule a frame only for a change.
   if (subagent_workspace_.service_if_due() && !renderer_.request_render())
@@ -871,6 +865,19 @@ void TuiSession::terminal_input_ready(utils::threading::EventLoop::ReadyEvents r
 void TuiSession::notified()
 {
   // Notifications carry no payload: flush() checks every producer mailbox.
+}
+
+// The event loop calls this before flush(), so the changed modal is in place before
+// flush() decodes input and paints.
+void TuiSession::branch_summary_changed()
+{
+  // A stopping session no longer changes its modals; while the terminal is closing,
+  // flush() only drains the final input until the session stops.
+  if (stopping_ || terminal_closing_)
+    return;
+  BranchSummaryOutcome const outcome = branch_summary_.state_changed();
+  if (stop_for_branch_summary(outcome))
+    request_stop();
 }
 
 // Keep the phases together: timer or feature helpers must not secretly perform a second turn after painting.

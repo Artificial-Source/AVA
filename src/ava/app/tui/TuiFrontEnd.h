@@ -5,10 +5,15 @@
 #include "ava/app/tui/display_reload.h" // LocalTuiDisplaySettings
 #include "ava/tui/TuiFrontEnd.h"
 #include "ava/tui/composer.h"           // tui::SelectListView
+#include "threadsafe/threadsafe.h"
+
+#include <cstdint>
+#include <mutex>
 
 namespace ava::app {
 
 class BranchSummaryCoordinator;
+struct BranchSummarySnapshot;
 
 namespace interactive_internal {
 struct InteractiveResult;
@@ -20,6 +25,21 @@ class TuiFrontEnd : public tui::TuiFrontEnd
   runtime::session_ts& unlocked_session_;
   LocalTuiDisplaySettings display_settings_;
   ApplicationCatalogCoordinator application_catalog_;
+  // The result of the catalog refresh that branch_summary_published does for a finished branch summary.
+  struct BranchSummaryState
+  {
+    // The generation of the last finished branch summary for which the session catalog was refreshed; 0 if none.
+    std::uint64_t refreshed_generation = 0;
+    // Whether that refresh succeeded.
+    bool refresh_succeeded = false;
+
+    AVA_DEBUG_PRINT_MEMBERS_ON
+  };
+  using branch_summary_state_ts = threadsafe::Unlocked<BranchSummaryState, threadsafe::policy::Primitive<std::mutex>>;
+
+  // Written by whichever thread publishes a branch-summary state (normally the coordinator's worker), read by the TUI thread.
+  // Mutable because it is thread-safe. Declared before branch_summary_coordinator_ so that it outlives its worker.
+  mutable branch_summary_state_ts branch_summary_state_;
   std::shared_ptr<BranchSummaryCoordinator> branch_summary_coordinator_;
   SessionSelectorSort session_selector_sort_ = SessionSelectorSort::Recent;
   bool session_selector_named_only_ = false;
@@ -46,6 +66,13 @@ class TuiFrontEnd : public tui::TuiFrontEnd
   core::Result<bool> refresh_session_tree_catalog();
   // Refresh lightweight backend presentation after a completed application action.
   void settle_backend_action();
+  // Called by the branch-summary coordinator, without its lock, every time it publishes snapshot.
+  //
+  // Runs on the publishing thread: the coordinator's worker, or the caller of prepare() or shutdown().
+  // When snapshot reports a finished operation that changed the session tree, this first refreshes the
+  // session catalog (which reads the workspace's sessions) and records the result for that generation.
+  // It then wakes the TUI thread through wakeup, so that the TUI only has to read the new state.
+  void branch_summary_published(BranchSummarySnapshot const& snapshot, tui::TuiWakeup const& wakeup);
   // Open session_id through replacement authority without mutating the currently committed session.
   core::Result<runtime::session_ts> open_requested_session(std::string_view session_id) const;
   // Commit target_session_id and return status_prefix plus the selected identity, or an open/replace error.
@@ -120,8 +147,8 @@ class TuiFrontEnd : public tui::TuiFrontEnd
   core::Result<bool> on_branch_summary_confirm(std::uint64_t generation) const override;
   // Cancel the exact branch-summary generation.
   core::Result<bool> on_branch_summary_cancel(std::uint64_t generation) const override;
-  // Refresh the session tree after branch-summary completion.
-  core::Result<tui::SelectListView> on_branch_summary_refresh_catalog() override;
+  // Build the session selector rows from the current catalog, without backend I/O.
+  tui::SelectListView branch_summary_session_view() const override;
 
   // Apply one settings token and reconcile backend presentation.
   core::Result<std::string> on_settings_selected(std::string_view value) override;

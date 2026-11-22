@@ -12,6 +12,7 @@
 #include "TuiTerminalInputHandler.h"
 #include "TuiNotificationHandler.h"
 #include "TuiTimeoutHandler.h"
+#include "TuiWakeup.h"
 #include "ava/frontend/FrontEnd.h"
 #include "ava/app/ExitCode.h"
 #include "utils/threading/EventLoop.h"
@@ -67,12 +68,26 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // producers can lock it for the duration of one notification; nothing else owns it.
   std::shared_ptr<utils::threading::EventLoop> event_loop_;
 
+  // The Event that the branch-summary worker notifies every time it published a new operation state.
+  // Registered here, instead of in run() like the other Events, so that the application can give the
+  // corresponding wakeup to its worker when it creates that worker, before run() starts waiting.
+  utils::threading::EventLoop::Event const branch_summary_event_;
+
  protected:
+  // Return a wakeup token for branch_summary_event_.
+  //
+  // Any thread may call notify() on the returned token; run() then lets the TuiSession read the latest
+  // branch-summary state once. Several notifications may merge into one wakeup.
+  TuiWakeup branch_summary_wakeup() const { return {event_loop_, branch_summary_event_}; }
+
   // Construct startup presentation state for one derived application frontend.
   // Construct before a session borrows this owner; terminal initialization
   // happens later in run(), so construction performs no curses work.
   TuiFrontEnd(TuiRuntimeOptions&& options)
-      : key_bindings_(default_key_bindings()), options_(std::move(options)), event_loop_(std::make_shared<utils::threading::EventLoop>())
+      : key_bindings_(default_key_bindings()),
+        options_(std::move(options)),
+        event_loop_(std::make_shared<utils::threading::EventLoop>()),
+        branch_summary_event_(event_loop_->watch_event())
   {
   }
 
@@ -125,8 +140,8 @@ class TuiFrontEnd : public frontend::FrontEnd,
   virtual core::Result<bool> on_branch_summary_confirm(std::uint64_t generation) const override = 0;
   // Cancel generation; false means it was not cancelable and errors preserve backend detail boundaries.
   virtual core::Result<bool> on_branch_summary_cancel(std::uint64_t generation) const override = 0;
-  // Refresh the session catalog after summary completion or return its refresh error.
-  virtual core::Result<SelectListView> on_branch_summary_refresh_catalog() override = 0;
+  // TUI thread: build the session selector rows from the current catalog, without backend I/O.
+  virtual SelectListView branch_summary_session_view() const override = 0;
 
   // Apply settings token value and return user-facing status or command error.
   virtual core::Result<std::string> on_settings_selected(std::string_view value) override = 0;

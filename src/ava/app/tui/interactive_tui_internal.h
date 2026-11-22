@@ -33,6 +33,9 @@ struct TuiRequestPresentation
 [[nodiscard]] std::vector<CommandHotkey> command_hotkeys_from_key_bindings(ava::tui::TuiKeyBindings const& key_bindings);
 [[nodiscard]] ava::tui::ProjectTrustSnapshot project_trust_snapshot(ProjectTrustState const& state);
 [[nodiscard]] std::vector<ava::tui::ToolTimelineItem> tui_tool_timeline(std::vector<ava::agent::ToolTimelineEntry> const& entries);
+// Project the coordinator snapshot into the path-free TUI snapshot.
+//
+// A required catalog refresh is reported as TuiBranchSummaryCatalogRefresh::Pending; the caller knows whether it was done.
 [[nodiscard]] ava::tui::TuiBranchSummarySnapshot tui_branch_summary_snapshot(BranchSummarySnapshot const& snapshot);
 [[nodiscard]] std::string scoped_model_selector_footer_hint();
 [[nodiscard]] ava::core::Result<ava::tui::SelectListView> toggle_scoped_model(runtime::session_ts& unlocked_session, ava::tui::SelectListView const& previous,

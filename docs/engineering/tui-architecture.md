@@ -94,7 +94,7 @@ owner prepares a frame.
 | `RuntimePluginUiCoordinator` | A private synchronized transport for plugin requests and the current submission's UI binding. |
 | `ActiveRun` | One optional `Operation`: inbox, reducer, worker future, backend queue capabilities and completion flags. |
 | `ActiveRunInput` | Ordered ordinary input policy while a run is active. It requests queue operations without borrowing mutable queue storage. |
-| `BranchSummaryOperation` | TUI presentation and discovery of an application-owned summary operation. |
+| `BranchSummaryOperation` | TUI presentation of an application-owned summary operation; woken by its own event whenever the worker publishes a new state. |
 | `RuntimeMermaidPresentationController` | Diagram readiness, retry timing and transcript projection; the application owns rendering workers. |
 | `PendingAttachments` | Staged attachment references and their visible badges until submission takes or clears them. |
 
@@ -174,7 +174,9 @@ this distinction. A debug marker alone does not sanitize content.
 ## One wakeup of the loop
 
 `TuiFrontEnd::run` registers the terminal input descriptor, one notification
-event and one event for timers started on other threads (see `TuiTimeoutHandler::attach`), then repeats:
+event and one event for timers started on other threads (see `TuiTimeoutHandler::attach`).
+The constructor of `TuiFrontEnd` already registered a dedicated branch-summary event, so that
+the application can give its wakeup to the summary worker when it creates that worker. Then `run` repeats:
 
 1. **Expired timers.** `TuiTimeoutHandler::expire` calls the callbacks of the timers that
    expired, earliest first. After the session called `TuiTimeoutHandler::stop` no timer is
@@ -209,7 +211,9 @@ event and one event for timers started on other threads (see `TuiTimeoutHandler:
 4. **Dispatch.** Pass input readiness, including hangup and error, to
    `TuiTerminalInputHandler::input_ready` and notifications to
    `TuiNotificationHandler::notified`. For now these two handlers only forward
-   to `TuiSession`. The event of a timer started on another thread needs no handling:
+   to `TuiSession`. The branch-summary event calls `TuiSession::branch_summary_changed`,
+   which reads the latest summary state once and updates its modal before the next flush.
+   The event of a timer started on another thread needs no handling:
    step 1 of the next turn takes the new deadline into account.
 
 There is no second timer/application pass after painting. A timer that expires
@@ -248,12 +252,17 @@ publish runtime events, request a permission or answer, or call a plugin UI
 endpoint. Other backend threads can retain those endpoints too. They transfer
 owning values through synchronized inboxes or pending requests. They never touch
 ncurses or mutate the screen. Application-owned Mermaid workers publish render
-completions; branch-summary work also remains application-owned.
+completions; branch-summary work also remains application-owned. The branch-summary
+worker refreshes the session catalog itself after appending a summary and only then
+notifies its dedicated event, so the TUI thread never performs that refresh.
 
 A producer publishes its payload **before** calling `TuiWakeup::notify`.
-Notifications carry no payload and may coalesce. For now all producers share one
-notification event, so the TUI re-examines every mailbox after each wakeup rather
-than treat a notification count as an event count.
+Notifications carry no payload and may coalesce. For now all producers except the
+branch summary share one notification event, so the TUI re-examines every mailbox after
+each wakeup rather than treat a notification count as an event count. The branch summary
+can coalesce safely because it publishes a state, not a sequence of events: the latest
+snapshot replaces the previous ones, and its worker cannot advance past a point that
+needs the TUI (confirmation, or the next start) before the TUI has read it.
 `ActiveRunInbox` protects its queue, captured request context and final result
 with one mutex. Its `RuntimeEventQueue` member is only FIFO storage and has no
 independent lock. FIFO means first in, first out: draining preserves publication

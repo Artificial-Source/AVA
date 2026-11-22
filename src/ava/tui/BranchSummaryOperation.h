@@ -2,7 +2,6 @@
 // See docs/engineering/tui-architecture.md for the owner relationships.
 #pragma once
 
-#include "TuiTimerHandle.h"
 #include "runtime_state_internal.h"
 #include "ava/debug/print_members_on.h"
 
@@ -12,7 +11,6 @@ class BranchSummaryActions;
 
 class RuntimeRenderer;
 class SelectorHost;
-class TuiTimeoutHandler;
 namespace terminal {
 class Context;
 }
@@ -22,7 +20,7 @@ enum class BranchSummaryOutcome
 {
   // No summary UI operation is active, so normal input may proceed.
   Inactive,
-  // Keep the modal and discovery alive while backend work or confirmation remains.
+  // Keep the modal alive while backend work or confirmation remains.
   Pending,
   // The modal finished or prepare failed. A successfully prepared operation restores its prior list.
   Settled,
@@ -41,40 +39,37 @@ enum class BranchSummaryCancelMode
   ExitAfterSettlement
 };
 
-// Session owns this TUI-thread summary modal and its timer. The app-owned branch
-// summary coordinator owns the worker, mutex and result snapshots. All methods here,
-// including timer callbacks, run on the TUI thread; frontend calls copy snapshots or
-// submit generation-tagged commands across that boundary. This owner has no worker
-// or UI mutex. Its borrowed owners outlive it; its final timer member unregisters
-// before the remaining fields die. Cancellation is not a join: the app must stop/join
-// the coordinator before destroying anything captured by its worker callbacks.
+// Session owns this TUI-thread summary modal. The app-owned branch summary coordinator
+// owns the worker, mutex and result snapshots. All methods here run on the TUI thread;
+// frontend calls copy snapshots or submit generation-tagged commands across that boundary.
+// This owner has no worker or UI mutex, and no timer: every time the worker publishes a
+// new state it notifies a dedicated event of the TUI event loop, which then calls
+// state_changed(). Its borrowed owners outlive it. Cancellation is not a join: the app
+// must stop/join the coordinator before destroying anything captured by its worker callbacks.
 class BranchSummaryOperation final
 {
  public:
-  // TUI thread: start inactive without launching work or registering discovery.
-  // Frontend and session collaborators outlive this owner; create_timers precedes
-  // normal operation, and backend execution remains frontend-owned.
+  // TUI thread: start inactive without launching work.
+  // Frontend and session collaborators outlive this owner; backend execution remains frontend-owned.
   BranchSummaryOperation(BranchSummaryActions& frontend, RuntimePresentationState& presentation, SelectorHost& selectors, RuntimeRenderer& renderer,
                          terminal::Context& terminal_context);
-  // Not copyable: the timer targets this address, and one owner restores the prior selector.
+  // Not copyable: one owner restores the prior selector.
   BranchSummaryOperation(BranchSummaryOperation const&) = delete;
   BranchSummaryOperation& operator=(BranchSummaryOperation const&) = delete;
 
-  // TUI thread: register a timer that only marks discovery due. The registry outlives this
-  // stable operation and the already-constructed renderer used by service_if_due.
-  void create_timers(TuiTimeoutHandler const& tui_timeout_handler);
-  // TUI application stage: read one pending backend snapshot, or return no value.
-  // Several timer ticks require only one read. The returned outcome is handled before
-  // input; the timer itself never reads the frontend or completes the operation.
-  [[nodiscard]] std::optional<BranchSummaryOutcome> service_if_due();
+  // TUI thread: the worker published a new state; read the latest snapshot once and update the modal.
+  //
+  // Several notifications may have merged into this one call. That is fine because a snapshot is a state,
+  // not an event: it replaces the previous one and contains everything the modal needs. Returns Inactive
+  // when no summary is active (for example a late notification after the modal finished).
+  [[nodiscard]] BranchSummaryOutcome state_changed();
   // TUI thread: tell Session whether summary input must capture ordinary editor actions.
   [[nodiscard]] bool active() const noexcept;
   // TUI thread: call with no active summary; prepare backend work and save the list
-  // checkpoint before consuming its generation. The attached timer uses a 250 ms interval
-  // while active and only marks a read due; application servicing performs the read later.
+  // checkpoint before consuming its generation. Later progress arrives through state_changed().
   [[nodiscard]] BranchSummaryOutcome start(SelectListView session_view, std::size_t selected_index, std::string selected_value);
   // TUI thread: request cooperative cancellation for this generation and latch exit intent.
-  // Pending means the worker may still use app callbacks; continue polling until modal cleanup.
+  // Pending means the worker may still use app callbacks; its final state arrives through state_changed().
   // Finishing the modal does not establish that all worker callbacks have returned.
   [[nodiscard]] BranchSummaryOutcome cancel(BranchSummaryCancelMode mode);
   // TUI thread: route cancel/exit/confirmation for the current phase; other modal input
@@ -90,10 +85,11 @@ class BranchSummaryOperation final
   void restore_selector(SelectListView view);
   // TUI thread: keep transient status and open selector subtitle consistent for callback failures.
   void present_status(std::string status);
-  // TUI thread: consume a finished-operation snapshot, optionally refresh catalog, restore the
-  // checkpoint and cancel discovery before returning. This does not join the app worker.
+  // TUI thread: consume a finished-operation snapshot, restore the (refreshed) session list
+  // or the checkpoint, and finish the modal. This does not join the app worker.
   [[nodiscard]] BranchSummaryOutcome settle(TuiBranchSummarySnapshot const& operation);
   // TUI thread: ignore stale generations; matching snapshots update or finish the modal.
+  // A finished operation whose catalog refresh is still pending keeps the modal open.
   // The supplied snapshot is owned by the caller and retained only by value as needed.
   [[nodiscard]] BranchSummaryOutcome consume(TuiBranchSummarySnapshot const& operation);
   // TUI thread: only AwaitingConfirmation submits consent for the current generation;
@@ -102,9 +98,6 @@ class BranchSummaryOperation final
   // TUI thread: copy a backend snapshot through the frontend; an exception finishes
   // the local UI as failed. Backend shutdown responsibility remains with the app.
   [[nodiscard]] BranchSummaryOutcome poll();
-  // TUI timer callback: mark discovery due without calling the frontend. The
-  // application stage copies snapshots and applies their result before input.
-  void discover_progress(TuiTimerHandle::Clock::time_point now);
 
   // Frontend-owned narrow summary interface outlives this TUI-thread operation.
   BranchSummaryActions& frontend_;
@@ -131,12 +124,6 @@ class BranchSummaryOperation final
   std::size_t prior_selected_index_ = 0;
   // TUI-thread source session identity, copied before the prior list is replaced.
   ava::core::NoLogString selected_source_value_;
-  // Set by the TUI timer; consumed by application servicing. Starting or
-  // finishing an operation clears it so a later generation cannot inherit work.
-  bool discovery_due_ = false;
-  // TUI-thread repeating discovery timer. Declared last so it unregisters before
-  // callback-visible state is destroyed; the timer registry must outlive it.
-  TuiTimerHandle discovery_timer_;
 };
 
 } // namespace ava::tui

@@ -176,8 +176,12 @@ struct BranchSummarySnapshot
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
 
-// Trusted application/test observer under the same cooperative, nonblocking,
-// non-reentrant-shutdown contract as BranchSummaryGenerator.
+// Trusted application/test observer under the same cooperative,
+// non-reentrant-shutdown contract as BranchSummaryGenerator. It is called without
+// coordinator locks on the publishing thread: the worker for progress and finished
+// states, or the caller of prepare() and shutdown(). It may do bounded work, such as
+// refreshing a catalog after a finished state, but must not wait for the caller of
+// prepare(), confirm() or cancel().
 using BranchSummarySnapshotCallback = std::function<void(BranchSummarySnapshot const&)>;
 
 struct BranchSummaryCoordinatorOptions

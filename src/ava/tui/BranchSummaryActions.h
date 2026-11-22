@@ -32,8 +32,11 @@ class BranchSummaryActions
   // Cancel generation; false means it was not cancelable and errors preserve backend detail boundaries.
   virtual core::Result<bool> on_branch_summary_cancel(std::uint64_t generation) const = 0;
 
-  // Refresh the session catalog after summary completion or return its refresh error.
-  virtual core::Result<SelectListView> on_branch_summary_refresh_catalog() = 0;
+  // Build the session selector rows from the current session catalog.
+  //
+  // Performs no backend I/O: when a summary was appended, the application refreshed the catalog
+  // before the snapshot reported TuiBranchSummaryCatalogRefresh::Refreshed.
+  virtual SelectListView branch_summary_session_view() const = 0;
 
   // TUI thread: borrow the current map until frontend destruction. Applying a new
   // map preserves the map's address; callers must finish dispatch before updates.

@@ -278,7 +278,8 @@ ava::tui::TuiBranchSummarySnapshot tui_branch_summary_snapshot(BranchSummarySnap
       .eligibility_code = snapshot.eligibility_code ? std::optional(map_eligibility(*snapshot.eligibility_code)) : std::nullopt,
       .failure_code = snapshot.failure_code ? std::optional(map_failure(*snapshot.failure_code)) : std::nullopt,
       .append_commit_state = append_commit_state,
-      .refresh_required = snapshot.refresh_required};
+      // The frontend replaces Pending once the catalog refresh for this generation is recorded.
+      .catalog_refresh = snapshot.refresh_required ? ava::tui::TuiBranchSummaryCatalogRefresh::Pending : ava::tui::TuiBranchSummaryCatalogRefresh::NotRequired};
 }
 
 std::string scoped_model_selector_footer_hint()
