@@ -100,6 +100,7 @@ class ActiveRunInbox final : public std::enable_shared_from_this<ActiveRunInbox>
   [[nodiscard]] ava::core::VoidResult follow_up_started(FollowUpStarted const& original, TuiQueuedFollowUp const& follow_up);
 
   // Immutable weak wake handle; retained producers store data before notifying the loop.
+  // A copy of ActiveRun::wakeup_, created from notify_event in TuiFrontEnd::run.
   TuiWakeup wakeup_;
   // Sole lock for event queue, context, accepting flag and final result across both threads.
   mutable std::mutex mutex_;

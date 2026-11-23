@@ -222,8 +222,8 @@ app::ExitCode TuiFrontEnd::run()
     timeout_handler_.attach(TuiWakeup(event_loop_, timer_started_event));
 
     //FIXME: TuiWakeup and TuiSession is *old* code that needs to be replaced.
-    TuiWakeup const wakeup(event_loop_, notify_event);
-    TuiSession session(*this, terminal_context, initial_status_line, timeout_handler_, wakeup);
+    TuiWakeup const notify_wakeup(event_loop_, notify_event);
+    TuiSession session(*this, terminal_context, initial_status_line, timeout_handler_, notify_wakeup);
     set_tui_session(&session);
     session.start();
 

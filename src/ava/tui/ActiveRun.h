@@ -246,6 +246,7 @@ class ActiveRun final
   // Session's terminal context outlives this owner; only the TUI thread uses it.
   terminal::Context& terminal_context_;
   // Weak wake handle copied into inboxes; producers store data before notifying the loop.
+  // A copy of TuiSession::wakeup_, created from notify_event in TuiFrontEnd::run.
   TuiWakeup wakeup_;
   // Absent while idle. Reset only after callback retirement and worker join.
   std::optional<Operation> operation_;

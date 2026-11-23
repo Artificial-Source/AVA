@@ -45,7 +45,7 @@ class BranchSummary
 
   runtime::session_ts& unlocked_session_;               // The session of the interactive TUI.
   ApplicationCatalogCoordinator& application_catalog_;  // The session catalog that is refreshed after a summary changed the session tree.
-  tui::TuiWakeup const wakeup_;                         // Wakes the TUI thread after every published state.
+  tui::TuiWakeup const wakeup_;                         // Wakes the TUI thread after every published state; created from TuiFrontEnd::branch_summary_event_.
 
   // Written by whichever thread publishes a branch-summary state (normally the coordinator's worker), read by the TUI thread.
   // Mutable because it is thread-safe.

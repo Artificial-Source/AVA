@@ -319,6 +319,7 @@ class RuntimePluginUiCoordinatorState final
   // One-shot race-test hook, transferred to TUI-local storage before invocation.
   std::function<void(std::size_t)> after_queue_swap_for_test_;
   // Copied under lock, invoked outside it; shutdown clears the stored capability.
+  // A copy of TuiSession::wakeup_, created from notify_event in TuiFrontEnd::run.
   TuiWakeup wakeup_;
 };
 

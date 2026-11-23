@@ -43,6 +43,7 @@ class TuiRunningTimers
   std::vector<Entry> timers_;
   Clock::time_point sleeping_until_ = Clock::time_point::max();
   bool stopped_ = false;
+  // Set by attach; created from timer_started_event in TuiFrontEnd::run.
   TuiWakeup wakeup_;
   static std::thread::id s_tui_thread_;
 

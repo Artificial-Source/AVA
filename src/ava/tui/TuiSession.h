@@ -192,7 +192,7 @@ class TuiSession final
   terminal::Context& terminal_context_;
   // Owner of the timers, borrowed for its registry and to stop it; it outlives this session and all feature timers.
   TuiTimeoutHandler& timeout_handler_;
-  // Token copied for every producer; it names the notification Event of TuiFrontEnd's event loop.
+  // Token copied for every producer; created from notify_event in TuiFrontEnd::run.
   TuiWakeup wakeup_;
   // TUI-owned display data; readers borrow const views and features update them through named operations.
   RuntimePresentationState presentation_state_;
