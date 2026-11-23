@@ -308,7 +308,7 @@ set(AVA_TESTS_SOURCES
   "tui_command_output_tests.cpp"
   "tui_completion_tests.cpp"
   "tui_composer_rendering_tests.cpp"
-  "tui_timer_registry_tests.cpp"
+  "tui_timeout_handler_tests.cpp"
   "tui_feature_owner_tests.cpp"
   "tui_feature_interface_tests.cpp"
   "tui_branch_summary_timer_tests.cpp"

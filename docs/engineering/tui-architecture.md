@@ -466,8 +466,9 @@ plugin dialog does not grant access to mutable session or permission state.
    `wait_for_possible_expire_to_finish` before destroying anything that it uses, unless you
    are on the TUI thread. The destructor of the timer does both, but by then the rest of
    the feature may already be half destroyed. Never destroy a timer from its own callback.
-5. Extend [timer registry tests](../../tests/tui_timer_registry_tests.cpp) for scheduling
-   rules, or feature tests for the work it triggers.
+5. Add feature tests for the work it triggers; the spinner test in
+   [timeout handler tests](../../tests/tui_timeout_handler_tests.cpp) drives a timer through
+   `TuiTimeoutHandler::expire`.
 
 The comment above `class TuiTimer` in [TuiTimer.h](../../src/ava/tui/TuiTimer.h) lists everything
 that is and is not allowed, per thread and inside the callback.
