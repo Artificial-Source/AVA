@@ -42,9 +42,9 @@ class RuntimeSubagentWorkspaceController final
   // Schedule discovery every 150 ms while open; loop work may delay dispatch. Closed mode has no discovery wake.
   static constexpr auto kPollInterval = std::chrono::milliseconds(150);
 
-  // Frontend, projection and selector host outlive this TUI-owned presentation.
+  // Projection and selector host outlive this TUI-owned presentation.
   // Destruction clears only workspace presentation; backend jobs keep their owner.
-  RuntimeSubagentWorkspaceController(TuiFrontEnd const& frontend, RuntimePresentationState& presentation, SelectorHost& selectors);
+  RuntimeSubagentWorkspaceController(RuntimePresentationState& presentation, SelectorHost& selectors);
   // TUI thread: close presentation and timer while borrowed host/projection still live.
   ~RuntimeSubagentWorkspaceController();
   // Not copyable: one controller owns workspace state, selector restoration, and the discovery callback target.
@@ -123,9 +123,6 @@ class RuntimeSubagentWorkspaceController final
   // coalesce; no frontend call, view mutation or rendering happens here.
   void discover_progress(Clock::time_point now);
 
-  // Borrowed application adapter outlives the controller; supplies path-free job snapshots and explicit job
-  // actions on the TUI thread.
-  TuiFrontEnd const& frontend_;
   // Borrowed projection owner outlives the controller; close/destruction publishes surface retirement here.
   RuntimePresentationState& presentation_;
   // Borrowed session host outlives this controller; while the chooser is visible, it owns the query and

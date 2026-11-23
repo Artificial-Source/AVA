@@ -37,10 +37,9 @@ class ActiveRunInput final
 {
  public:
   // Borrow stable session owners; each must outlive this dispatcher and its callbacks.
-  ActiveRunInput(TuiFrontEnd& frontend, RuntimePresentationState& presentation, Composer& composer, RuntimeRenderer& renderer,
-                 RuntimePromptStashController& stash, RuntimeNavigationController& navigation, RuntimeActionController& actions,
-                 TranscriptSearchController& search, RuntimeSubagentWorkspaceController& workspace, ActiveRun& run, CommandOutput& output,
-                 terminal::Context& terminal_context);
+  ActiveRunInput(RuntimePresentationState& presentation, Composer& composer, RuntimeRenderer& renderer, RuntimePromptStashController& stash,
+                 RuntimeNavigationController& navigation, RuntimeActionController& actions, TranscriptSearchController& search,
+                 RuntimeSubagentWorkspaceController& workspace, ActiveRun& run, CommandOutput& output, terminal::Context& terminal_context);
   // Not copyable: dispatch callbacks retain this address and its session bindings.
   ActiveRunInput(ActiveRunInput const&) = delete;
   ActiveRunInput& operator=(ActiveRunInput const&) = delete;
@@ -92,7 +91,6 @@ class ActiveRunInput final
   // Display-only toggles run after editor and pointer stages; backend changes remain blocked.
   TuiInputOutcome handle_restricted_toggle_input(runtime_input::RuntimeInput const& input);
 
-  TuiFrontEnd& frontend_; // TUI-thread bindings and permitted local frontend actions.
   RuntimePresentationState& presentation_state_; // TUI-thread display updates through named operations.
   Composer& draft_state_; // Session's sole editor; never copied or retained by workers.
   RuntimeRenderer& renderer_; // Layout and frame requests remain with the session renderer.

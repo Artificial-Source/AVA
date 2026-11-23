@@ -24,7 +24,7 @@ namespace detail {
 struct CompletionMatchModel;
 } // namespace detail
 
-// Session-owned TUI-thread navigation policy shared by idle and active input. It borrows frontend,
+// Session-owned TUI-thread navigation policy shared by idle and active input. It borrows
 // presentation, Composer, and renderer for its entire lifetime; all must outlive it. It owns no background
 // work, and viewport changes always go through renderer transitions.
 class RuntimeNavigationController final
@@ -32,7 +32,7 @@ class RuntimeNavigationController final
  public:
   // TUI thread: bind already constructed owners; callbacks passed during pointer handling are synchronous and
   // retain no controller reference.
-  RuntimeNavigationController(TuiFrontEnd const& frontend, RuntimePresentationState& presentation, Composer& draft_state, RuntimeRenderer& renderer);
+  RuntimeNavigationController(RuntimePresentationState& presentation, Composer& draft_state, RuntimeRenderer& renderer);
   // Not copyable: one controller routes navigation for the borrowed session editor and renderer.
   RuntimeNavigationController(RuntimeNavigationController const&) = delete;
   RuntimeNavigationController& operator=(RuntimeNavigationController const&) = delete;
@@ -108,9 +108,6 @@ class RuntimeNavigationController final
   // TUI thread: publish editor facts before any helper reads completion geometry; the renderer reads the
   // resulting screen data.
   void project_completion_input();
-  // Borrowed session frontend outlives navigation; TUI-thread handlers read bindings without taking backend
-  // ownership.
-  TuiFrontEnd const& frontend_;
   // Borrowed TUI-thread presentation state outlives navigation; its methods update status and feature
   // display data.
   RuntimePresentationState& presentation_;

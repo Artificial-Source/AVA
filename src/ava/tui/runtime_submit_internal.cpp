@@ -46,13 +46,12 @@ using runtime_transcript::copy_text_to_terminal_clipboard;
 using runtime_transcript::diff_transcript_text;
 using runtime_views::compact_path_leaf;
 
-RuntimeSubmitController::RuntimeSubmitController(TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, Composer& draft_state,
-                                                 RuntimeRenderer& renderer, RuntimeNavigationController& navigation, RuntimeActionController& action_controller,
+RuntimeSubmitController::RuntimeSubmitController(RuntimePresentationState& presentation_state, Composer& draft_state, RuntimeRenderer& renderer,
+                                                 RuntimeNavigationController& navigation, RuntimeActionController& action_controller,
                                                  ActiveRun& active_run_controller, RuntimePromptStashController& prompt_stash,
                                                  TranscriptSearchController& transcript_search, RuntimeSubagentWorkspaceController& subagent_workspace,
                                                  SelectorHost& selectors, SettingsDialog& settings_dialog, SessionSelector& session_selector)
-    : frontend_(frontend),
-      presentation_state_(presentation_state),
+    : presentation_state_(presentation_state),
       draft_state_(draft_state),
       renderer_(renderer),
       navigation_(navigation),
@@ -69,6 +68,7 @@ RuntimeSubmitController::RuntimeSubmitController(TuiFrontEnd& frontend, RuntimeP
 
 RuntimeSubmitOutcome RuntimeSubmitController::submit(std::optional<std::string> forced_submission)
 {
+  TuiFrontEnd& frontend = core::Application::tui_frontend();
   auto const& snapshot = presentation_state_.screen();
   auto const& draft = draft_state_.draft();
   draft_state_.cancel_escape();
@@ -259,7 +259,7 @@ RuntimeSubmitOutcome RuntimeSubmitController::submit(std::optional<std::string> 
         draft_state_.record_submission(submitted);
         if (*parsed_reload_target == ReloadTarget::DisplaySettings)
         {
-          if (auto reloaded = frontend_.on_reload_display_settings())
+          if (auto reloaded = frontend.on_reload_display_settings())
           {
             auto status = reloaded->status.empty() ? std::string("display theme reloaded") : reloaded->status;
             presentation_state_.apply_local_display_settings(std::move(reloaded->settings));
@@ -271,7 +271,7 @@ RuntimeSubmitOutcome RuntimeSubmitController::submit(std::optional<std::string> 
             ava::core::Application::instance().terminal_context().beep();
           }
         }
-        else if (auto reloaded = frontend_.on_reload_key_bindings())
+        else if (auto reloaded = frontend.on_reload_key_bindings())
         {
           presentation_state_.apply_local_key_bindings(std::move(*reloaded));
           presentation_state_.publish_local_status("keybindings reloaded");
@@ -291,7 +291,7 @@ RuntimeSubmitOutcome RuntimeSubmitController::submit(std::optional<std::string> 
     if (runtime_commands::local_display_settings_command(submitted))
     {
       draft_state_.record_submission(submitted);
-      auto applied = frontend_.on_local_display_settings_action(submitted);
+      auto applied = frontend.on_local_display_settings_action(submitted);
       if (!applied)
       {
         presentation_state_.publish_local_error(submitted, applied.error().format());
@@ -309,7 +309,7 @@ RuntimeSubmitOutcome RuntimeSubmitController::submit(std::optional<std::string> 
     if (submitted == "/hotkeys" || submitted == "/keybindings")
     {
       draft_state_.record_submission(submitted);
-      selectors_.open(ActiveSelectList::Hotkeys, hotkeys_select_list_view(frontend_.key_bindings()));
+      selectors_.open(ActiveSelectList::Hotkeys, hotkeys_select_list_view(frontend.key_bindings()));
       presentation_state_.publish_status("keybindings opened");
       renderer_.show_live_tail(LiveTailReason::Requested);
       if (!renderer_.request_render())
@@ -365,7 +365,7 @@ RuntimeSubmitOutcome RuntimeSubmitController::submit(std::optional<std::string> 
         }
         return {.disposition = RuntimeSubmitDisposition::ContinueLoop};
       }
-      auto imported = frontend_.on_attach_image(*attach_target);
+      auto imported = frontend.on_attach_image(*attach_target);
       if (!imported)
       {
         presentation_state_.publish_local_error(submitted, imported.error().format());

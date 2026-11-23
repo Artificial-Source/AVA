@@ -109,14 +109,13 @@ bool FrameScheduler::failed() const
   return failed_;
 }
 
-RuntimeRenderer::RuntimeRenderer(TuiTimeoutHandler const& tui_timeout_handler, TuiFrontEnd* frontend, RuntimePresentationState& presentation,
-                                 Composer& composer, terminal::Context* terminal_context)
+RuntimeRenderer::RuntimeRenderer(TuiTimeoutHandler const& tui_timeout_handler, RuntimePresentationState& presentation, Composer& composer,
+                                 terminal::Context* terminal_context)
     : presentation_(presentation),
       draft_state_(composer),
       terminal_context_(terminal_context),
       // Only the address of autoscroll_timer_ is stored here; it is constructed before anything can start it.
       transcript_(presentation, composer, autoscroll_timer_),
-      frontend_(frontend),
       scrollbar_(presentation, frame_scheduler_),
       scrollbar_timer_([this]() { scrollbar_timed_out(); }),
       autoscroll_timer_([this]() { autoscroll_due(); })
@@ -328,7 +327,7 @@ std::optional<std::size_t> RuntimeRenderer::path_completion_at(std::size_t row, 
 }
 std::size_t RuntimeRenderer::sidebar_drawer_max_scroll() const
 {
-  return sidebar_drawer_max_scroll_offset(frontend_, presentation_.screen());
+  return sidebar_drawer_max_scroll_offset(presentation_.screen());
 }
 
 void RuntimeRenderer::synchronize_detached_transcript_layout()
@@ -491,7 +490,7 @@ bool RuntimeRenderer::render_full(bool freeze_transcript_layout)
     // Clamp independent surfaces after deciding which transcript layout can remain frozen; none may reuse an
     // offset beyond current geometry.
     presentation_.publish_sidebar_drawer(snapshot.sidebar_drawer_visible,
-                                         std::min(snapshot.sidebar_drawer_scroll_offset, sidebar_drawer_max_scroll_offset(frontend_, snapshot)));
+                                         std::min(snapshot.sidebar_drawer_scroll_offset, sidebar_drawer_max_scroll_offset(snapshot)));
     if (snapshot.command_output)
     {
       auto const geometry = command_output_geometry(width, height);
@@ -524,7 +523,7 @@ bool RuntimeRenderer::render_full(bool freeze_transcript_layout)
                                       : freeze_detached_viewport ? TranscriptSelectionProjection::Frozen
                                                                  : TranscriptSelectionProjection::Live;
     transcript_.publish_selection(transcript_layout_cache_, selection_projection);
-    wrote = detail::draw_screen_cached(frontend_, snapshot, completion_cache_, snapshot.file_references_generation, transcript_layout_cache_,
+    wrote = detail::draw_screen_cached(snapshot, completion_cache_, snapshot.file_references_generation, transcript_layout_cache_,
                                        snapshot.transcript_generation, screen_row_cache_, freeze_detached_viewport, freeze_modal_transcript_layout);
   }
   return wrote;
@@ -582,7 +581,7 @@ bool RuntimeRenderer::paint(FrameRenderKind kind, bool freeze_transcript_layout)
     if (snapshot.permission_prompt || snapshot.question_prompt || snapshot.command_output || snapshot.select_list || snapshot.subagent_workspace ||
         snapshot.sidebar_drawer_visible || !snapshot.processing)
       return true;
-    wrote = detail::draw_processing_footer_cached(frontend_, snapshot, completion_cache_, snapshot.file_references_generation, transcript_layout_cache_,
+    wrote = detail::draw_processing_footer_cached(snapshot, completion_cache_, snapshot.file_references_generation, transcript_layout_cache_,
                                                   snapshot.transcript_generation, screen_row_cache_);
   }
   return wrote;

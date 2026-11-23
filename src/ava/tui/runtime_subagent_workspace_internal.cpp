@@ -5,6 +5,7 @@
 #include "ava/tui/TuiFrontEnd.h"
 #include "ava/tui/runtime_state_internal.h"
 #include "ava/tui/runtime_subagent_workspace_internal.h"
+#include "ava/core/Application.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -58,9 +59,8 @@ SelectListView unavailable_selector()
 
 }  // namespace
 
-RuntimeSubagentWorkspaceController::RuntimeSubagentWorkspaceController(TuiFrontEnd const& frontend, RuntimePresentationState& presentation,
-                                                                       SelectorHost& selectors)
-    : frontend_(frontend), presentation_(presentation), selectors_(selectors)
+RuntimeSubagentWorkspaceController::RuntimeSubagentWorkspaceController(RuntimePresentationState& presentation, SelectorHost& selectors)
+    : presentation_(presentation), selectors_(selectors)
 {
 }
 
@@ -143,6 +143,7 @@ void RuntimeSubagentWorkspaceController::publish()
 
 bool RuntimeSubagentWorkspaceController::open_selector(Clock::time_point now)
 {
+  TuiFrontEnd const& frontend = core::Application::tui_frontend();
   discovery_due_ = false;
   mode_ = Mode::Selector;
   job_id_.clear();
@@ -153,7 +154,7 @@ bool RuntimeSubagentWorkspaceController::open_selector(Clock::time_point now)
   last_list_refresh_succeeded_ = true;
   // Begin from a complete disabled placeholder so failure still produces a usable modal; only successful
   // application reads replace its facts.
-  auto listed = frontend_.list_subagents();
+  auto listed = frontend.list_subagents();
   if (listed)
   {
     selector_ = std::move(*listed);
@@ -201,9 +202,10 @@ void RuntimeSubagentWorkspaceController::close_to_selector()
 
 bool RuntimeSubagentWorkspaceController::refresh_selector()
 {
+  TuiFrontEnd const& frontend = core::Application::tui_frontend();
   if (mode_ == Mode::Selector && selectors_.view())
     selector_ = *selectors_.view();
-  auto listed = frontend_.list_subagents();
+  auto listed = frontend.list_subagents();
   if (!listed)
   {
     last_list_refresh_succeeded_ = false;
@@ -276,9 +278,10 @@ bool RuntimeSubagentWorkspaceController::refresh_selector()
 
 bool RuntimeSubagentWorkspaceController::refresh_inspection()
 {
+  TuiFrontEnd const& frontend = core::Application::tui_frontend();
   if (mode_ != Mode::Workspace || job_id_.empty())
     return false;
-  auto inspected = frontend_.inspect_subagent(job_id_, known_generation_);
+  auto inspected = frontend.inspect_subagent(job_id_, known_generation_);
   if (!inspected || !*inspected)
   {
     bool const changed = !refresh_unavailable_ || (workspace_.messages.empty() && !workspace_.unavailable);
@@ -404,6 +407,7 @@ bool RuntimeSubagentWorkspaceController::refresh()
 
 RuntimeSubagentWorkspaceInputResult RuntimeSubagentWorkspaceController::handle_input(InputEvent const& event, Clock::time_point /*now*/)
 {
+  TuiFrontEnd const& frontend = core::Application::tui_frontend();
   if (!active())
     return {};
   using Key = terminal::Key;
@@ -465,7 +469,7 @@ RuntimeSubagentWorkspaceInputResult RuntimeSubagentWorkspaceController::handle_i
   }
   else if (character_text == "C")
   {
-    auto const outcome = frontend_.cancel_subagent(job_id_);
+    auto const outcome = frontend.cancel_subagent(job_id_);
     switch (outcome)
     {
       case SubagentWorkspaceCancelOutcome::CancellationRequested:
@@ -484,7 +488,7 @@ RuntimeSubagentWorkspaceInputResult RuntimeSubagentWorkspaceController::handle_i
   }
   else if (character_text == "P")
   {
-    auto const outcome = frontend_.promote_subagent(job_id_);
+    auto const outcome = frontend.promote_subagent(job_id_);
     switch (outcome)
     {
       case SubagentWorkspacePromoteOutcome::CurrentlyBackground:

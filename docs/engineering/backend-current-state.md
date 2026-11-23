@@ -40,7 +40,6 @@ Application (src/ava/app/app.cpp, src/ava/core/Application.cpp)
 │   │   └─ BackgroundJobRegistry          value member; owned JoinThread per background job
 │   ├─ SubagentDeliveryManager            shared_ptr; owns "SA_delivery" JoinThread worker
 │   ├─ SessionTitleCoordinator            shared_ptr; owns "session_title" JoinThread worker(s)
-│   ├─ BranchSummaryCoordinator           owns "branch_summary" JoinThread worker
 │   ├─ RuntimeDiagnostics                 shared_ptr
 │   ├─ McpConfig                          shared_ptr<const>
 │   └─ ProviderCatalog                    shared_ptr<const>; built once, pinned for process life
@@ -59,7 +58,10 @@ Application (src/ava/app/app.cpp, src/ava/core/Application.cpp)
 │
 └─ per frontend (TUI: src/ava/tui/runtime.h, event_state.h; RPC/ACP workers)
     ├─ TuiEventState                      transcript/pending/queue vectors (unbounded-by-design UI state)
-    ├─ ApplicationCatalogCoordinator      cached session tree + summaries
+    ├─ Interactive (src/ava/app/tui/Interactive.h)  owned by app::Application while the TUI runs
+    │   ├─ ApplicationCatalogCoordinator  cached session tree + summaries
+    │   ├─ TuiFrontEnd                    the TUI thread's frontend
+    │   └─ BranchSummary                  owns BranchSummaryCoordinator ("branch_summary" JoinThread worker)
     ├─ MermaidRenderCoordinator           owns "mermaid_render" JoinThread worker
     └─ RunObservation (observability)     bounded queue + owned writer JoinThread (opt-in)
 ```

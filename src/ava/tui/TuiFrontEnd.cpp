@@ -59,8 +59,8 @@ void maybe_probe_terminal_background_appearance(terminal::Context& terminal_cont
 class RuntimeBeforeShutdownGuard
 {
  public:
-  // TUI thread: borrow the frontend before any startup operation can fail.
-  explicit RuntimeBeforeShutdownGuard(TuiFrontEnd& frontend) : frontend_(frontend) { }
+  // TUI thread: create the guard before any startup operation can fail.
+  RuntimeBeforeShutdownGuard() = default;
   // Not copyable: one guard owns the single shutdown attempt for this run.
   RuntimeBeforeShutdownGuard(RuntimeBeforeShutdownGuard const&) = delete;
   RuntimeBeforeShutdownGuard& operator=(RuntimeBeforeShutdownGuard const&) = delete;
@@ -77,7 +77,7 @@ class RuntimeBeforeShutdownGuard
     invoked_ = true;
     try
     {
-      frontend_.on_before_tui_shutdown();
+      core::Application::tui_frontend().on_before_tui_shutdown();
       return true;
     }
     catch (...)
@@ -90,7 +90,6 @@ class RuntimeBeforeShutdownGuard
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
-  TuiFrontEnd& frontend_; // Borrowed application boundary; the run scope keeps it alive.
   bool invoked_ = false; // TUI-thread attempt latch, set before calling potentially throwing application code.
 };
 
@@ -164,7 +163,7 @@ app::ExitCode TuiFrontEnd::run()
   {
     // Install the application cleanup obligation before initialization can fail.
     // Inner session/graphics scopes retire first.
-    RuntimeBeforeShutdownGuard before_shutdown(*this);
+    RuntimeBeforeShutdownGuard before_shutdown;
 
     core::Application& application = core::Application::instance();
     core::Signals& signals_manager = application.signals_manager();

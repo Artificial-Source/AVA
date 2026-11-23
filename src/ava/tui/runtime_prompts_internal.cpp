@@ -32,10 +32,9 @@ using runtime_views::permission_prompt_view;
 using runtime_views::question_answer_from_view;
 using runtime_views::question_prompt_view;
 
-RuntimePromptCoordinator::RuntimePromptCoordinator(TuiFrontEnd const& frontend, RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants,
-                                                   RuntimeRenderer& renderer, TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, SelectorHost* selectors)
-    : frontend_(frontend),
-      presentation_(presentation),
+RuntimePromptCoordinator::RuntimePromptCoordinator(RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants, RuntimeRenderer& renderer,
+                                                   TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, SelectorHost* selectors)
+    : presentation_(presentation),
       session_grants_(session_grants),
       renderer_(renderer),
       selectors_(selectors),
@@ -178,6 +177,7 @@ std::optional<RuntimePromptCoordinator::PermissionResult> RuntimePromptCoordinat
 
 RuntimePromptCoordinator::PermissionResult RuntimePromptCoordinator::resolve_permission_choice(PermissionPromptChoice selected, std::string user_guidance)
 {
+  TuiFrontEnd const& frontend = core::Application::tui_frontend();
   auto const& prompt = std::get<std::shared_ptr<PendingPermissionRequest>>(active_request_)->prompt();
   auto const& snapshot = presentation_.screen();
   auto& command_session_grants = session_grants_;
@@ -214,7 +214,7 @@ RuntimePromptCoordinator::PermissionResult RuntimePromptCoordinator::resolve_per
       decision.resolution_source = "tui_remember_unavailable";
       return decision;
     }
-    auto remembered = frontend_.remember_permission_rule(prompt, allow ? ava::permissions::PermissionAction::Allow : ava::permissions::PermissionAction::Deny);
+    auto remembered = frontend.remember_permission_rule(prompt, allow ? ava::permissions::PermissionAction::Allow : ava::permissions::PermissionAction::Deny);
     if (!remembered)
     {
       auto reason = "failed to remember permission rule: " + remembered.error().format();

@@ -17,9 +17,8 @@
 
 namespace ava::tui {
 
-RuntimeNavigationController::RuntimeNavigationController(TuiFrontEnd const& frontend, RuntimePresentationState& presentation, Composer& draft_state,
-                                                         RuntimeRenderer& renderer)
-    : frontend_(frontend), presentation_(presentation), draft_state_(draft_state), renderer_(renderer)
+RuntimeNavigationController::RuntimeNavigationController(RuntimePresentationState& presentation, Composer& draft_state, RuntimeRenderer& renderer)
+    : presentation_(presentation), draft_state_(draft_state), renderer_(renderer)
 {
 }
 
@@ -242,11 +241,12 @@ std::size_t RuntimeNavigationController::sidebar_drawer_page_size() const
 
 std::optional<bool> RuntimeNavigationController::handle_sidebar_drawer_input(InputEvent const& event)
 {
+  TuiFrontEnd const& frontend = core::Application::tui_frontend();
   using Key = terminal::Key;
 
   if (!sidebar_drawer_focused())
     return std::nullopt;
-  if (event.key == Key::Escape || key_matches_action(frontend_.key_bindings(), TuiAction::Cancel, event.key))
+  if (event.key == Key::Escape || key_matches_action(frontend.key_bindings(), TuiAction::Cancel, event.key))
   {
     close_sidebar_drawer();
     return renderer_.request_render();
@@ -255,14 +255,14 @@ std::optional<bool> RuntimeNavigationController::handle_sidebar_drawer_input(Inp
   // Once drawer owns the event, clamp every navigation action to its own geometry and request a frame without
   // immediate painting.
   auto const max_scroll = renderer_.sidebar_drawer_max_scroll();
-  if (key_matches_action(frontend_.key_bindings(), TuiAction::PageUp, event.key))
+  if (key_matches_action(frontend.key_bindings(), TuiAction::PageUp, event.key))
   {
     auto const page = sidebar_drawer_page_size();
     presentation_.publish_sidebar_drawer(
         true, page >= presentation_.screen().sidebar_drawer_scroll_offset ? 0 : presentation_.screen().sidebar_drawer_scroll_offset - page);
     return renderer_.request_render();
   }
-  if (key_matches_action(frontend_.key_bindings(), TuiAction::PageDown, event.key))
+  if (key_matches_action(frontend.key_bindings(), TuiAction::PageDown, event.key))
   {
     presentation_.publish_sidebar_drawer(true, std::min(max_scroll, presentation_.screen().sidebar_drawer_scroll_offset + sidebar_drawer_page_size()));
     return renderer_.request_render();

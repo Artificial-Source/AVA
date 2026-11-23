@@ -28,6 +28,11 @@ class Application : public ava::core::Application
 
   [[nodiscard]] std::string_view application_name() const noexcept override { return application_name_; }
 
+ private:
+  // The ncurses experiments never run an interactive TUI.
+  ava::tui::TuiFrontEnd& get_tui_frontend() override { AI_NEVER_REACHED }
+
+ public:
   // Can't print ava::core::Application.
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };

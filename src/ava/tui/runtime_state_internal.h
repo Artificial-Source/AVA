@@ -172,15 +172,15 @@ class RuntimePresentationState final
 {
  public:
   // TUI thread after concrete frontend construction: hydrate initial display/catalog/session facts through safe
-  // application boundaries; frontend must be nonnull and outlive this object.
-  RuntimePresentationState(TuiFrontEnd* frontend, std::string const& initial_keybind_status);
+  // application boundaries; frontend must outlive this object.
+  RuntimePresentationState(TuiFrontEnd& frontend, std::string const& initial_keybind_status);
 
   // TUI thread at serialized application boundaries: refresh mode in both screen and live sidebar from frontend
   // prompt metadata.
   void refresh_prompt_metadata();
   // TUI thread: apply only changed or unversioned catalog deliveries, then rebuild local completion hints and
   // invalidate completion cache generation.
-  void apply_catalog_delivery(TuiFrontEnd const& frontend, TuiCatalogDelivery delivery);
+  void apply_catalog_delivery(TuiCatalogDelivery delivery);
   // Temporary owned catalog/todo values read together on the TUI thread, then
   // moved into apply_boundary_data. This does not include popup-only state.
   struct BoundaryReads
@@ -197,7 +197,7 @@ class RuntimePresentationState final
   // read_committed_session_id, this runs on the TUI thread before publishing changes.
   static BoundaryReads read_boundary_data(TuiFrontEnd& frontend);
   // Applies previously read transports without reading or replacing popup-only facts.
-  void apply_boundary_data(TuiFrontEnd const& frontend, BoundaryReads reads);
+  void apply_boundary_data(BoundaryReads reads);
   // TUI thread: read and apply from this display owner's frontend at one serialized
   // application boundary; popup-only state is not refreshed.
   void refresh_after_backend_action();
@@ -210,7 +210,7 @@ class RuntimePresentationState final
   void apply_local_display_settings(TuiLocalDisplaySettings settings);
   // Starts one popup-local overview lifetime from fresh backend facts, then
   // composes current UI-owned theme and keybinding hints.
-  void initialize_startup_overview(TuiFrontEnd const& frontend, StartupOverviewSnapshot overview);
+  void initialize_startup_overview(StartupOverviewSnapshot overview);
 
   // TUI thread: publish feedback without giving feature owners writable screen storage.
   void publish_status(std::string status);
@@ -400,8 +400,8 @@ class RuntimePresentationState final
   // Owned TUI-thread render DTO; named feature publications are its only external mutation path and nested
   // borrows expire on those mutations.
   ComposerSnapshot snapshot_;
-  // Non-owning nonnull application frontend outlives this display storage; only TUI-thread hydration reads it.
-  TuiFrontEnd* frontend_;
+  // Non-owning application frontend outlives this display storage; only TUI-thread hydration reads it.
+  TuiFrontEnd& frontend_;
   // TUI-thread generation last accepted for slash commands; absent generation forces reapplication of
   // unversioned delivery.
   std::optional<std::size_t> applied_slash_catalog_generation_;

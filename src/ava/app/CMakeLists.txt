@@ -123,6 +123,8 @@ target_sources(ava_app
     "runtime/markdown_files.cpp"
     "runtime/command_names.cpp"
     "tui/TuiFrontEnd.cpp"
+    "tui/BranchSummary.cpp"
+    "tui/Interactive.cpp"
 )
 
 target_include_directories(ava_app

@@ -954,6 +954,25 @@ void ApplicationCatalogCoordinator::retarget_session(std::string_view current_se
     ava::session::retarget_session_tree(*cache_.session_tree, current_session_id);
 }
 
+SessionTitleCatalogChanges ApplicationCatalogCoordinator::capture_title_changes(runtime::session_ts const& unlocked_session) const
+{
+  auto const cursor = title_catalog_cursor();
+  auto coordinator = runtime::session_ts::crat(unlocked_session)->session_title_coordinator();
+  return coordinator ? coordinator->catalog_changes_since(cursor) : SessionTitleCatalogChanges{.cursor = cursor};
+}
+
+ava::core::Result<bool> ApplicationCatalogCoordinator::refresh_session_tree(runtime::session_ts const& unlocked_session)
+{
+  return refresh_session_tree_and_consume_title_changes(unlocked_session, capture_title_changes(unlocked_session));
+}
+
+ava::core::Result<bool> ApplicationCatalogCoordinator::refresh_titles(runtime::session_ts const& unlocked_session)
+{
+  if (!runtime::session_ts::crat(unlocked_session)->session_title_coordinator())
+    return false;
+  return refresh_title_changes(unlocked_session, capture_title_changes(unlocked_session));
+}
+
 std::size_t ApplicationCatalogCoordinator::title_catalog_cursor() const
 {
   std::lock_guard lock(mutex_);

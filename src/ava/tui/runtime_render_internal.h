@@ -154,7 +154,7 @@ enum class TranscriptUpdateMode
 
 // Session-owned TUI-thread coordinator for layout caches, TranscriptView, and painting. Feature
 // owners mutate viewport only through its named operations and read const views. The session serializes all
-// access; there is no UI mutex. Borrowed frontend, projection, Composer, Context, and timer registry outlive it;
+// access; there is no UI mutex. Borrowed projection, Composer, Context, and timer registry outlive it;
 // member timers retire before callback targets are destroyed.
 class RuntimeRenderer final
 {
@@ -163,9 +163,9 @@ class RuntimeRenderer final
   static constexpr auto kScrollbarVisibleDuration = std::chrono::milliseconds(1000);
 
   // TUI thread: register timers in the earlier-lived registry, then borrow presentation,
-  // Composer, frontend and optional Context. Registration never dispatches callbacks.
-  // A null frontend is supported; a supplied Context applies cursor settings.
-  RuntimeRenderer(TuiTimeoutHandler const& tui_timeout_handler, TuiFrontEnd* frontend, RuntimePresentationState& presentation, Composer& draft_state,
+  // Composer and optional Context. Registration never dispatches callbacks.
+  // A supplied Context applies cursor settings.
+  RuntimeRenderer(TuiTimeoutHandler const& tui_timeout_handler, RuntimePresentationState& presentation, Composer& draft_state,
                   terminal::Context* terminal_context = nullptr);
   // Not copyable or movable: timer callbacks hold this address, and one owner manages caches and frames.
   RuntimeRenderer(RuntimeRenderer const&) = delete;
@@ -310,9 +310,6 @@ class RuntimeRenderer final
   detail::ScreenRowCache screen_row_cache_;
   // TUI-thread wheel history shared by all navigation paths, cleared on session reset.
   WheelBurstGovernor wheel_governor_;
-  // Borrowed application frontend used by rendering helpers; its lifetime covers the renderer and no worker
-  // accesses it here.
-  TuiFrontEnd* frontend_;
   // TUI-thread pending frame kind and deadline; timer callbacks wake the loop while the paint stage consumes
   // work.
   FrameScheduler frame_scheduler_;

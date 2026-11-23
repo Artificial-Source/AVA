@@ -23,6 +23,7 @@
 #include "ava/tui/terminal.h"
 #include "ava/tui/terminal/Context.h"
 #include "ava/tui/tool_cards.h"
+#include "ava/core/Application.h"
 
 #include <chrono>
 #include <cstddef>
@@ -41,12 +42,10 @@ namespace {
 constexpr std::size_t kKeyboardScrollRows = 3; // TUI keyboard scroll policy shared by these stages.
 }
 
-ActiveRunInput::ActiveRunInput(TuiFrontEnd& frontend, RuntimePresentationState& presentation, Composer& composer, RuntimeRenderer& renderer,
-                               RuntimePromptStashController& stash, RuntimeNavigationController& navigation, RuntimeActionController& actions,
-                               TranscriptSearchController& search, RuntimeSubagentWorkspaceController& workspace, ActiveRun& run, CommandOutput& output,
-                               terminal::Context& terminal_context)
-    : frontend_(frontend),
-      presentation_state_(presentation),
+ActiveRunInput::ActiveRunInput(RuntimePresentationState& presentation, Composer& composer, RuntimeRenderer& renderer, RuntimePromptStashController& stash,
+                               RuntimeNavigationController& navigation, RuntimeActionController& actions, TranscriptSearchController& search,
+                               RuntimeSubagentWorkspaceController& workspace, ActiveRun& run, CommandOutput& output, terminal::Context& terminal_context)
+    : presentation_state_(presentation),
       draft_state_(composer),
       renderer_(renderer),
       prompt_stash_(stash),
@@ -148,13 +147,15 @@ TuiInputOutcome ActiveRunInput::apply_composer_result(ComposerInputResult result
 
 TuiInputOutcome ActiveRunInput::handle_composer_input(runtime_input::RuntimeInput const& input, ComposerInputPhase phase)
 {
-  return apply_composer_result(draft_state_.handle_key(input, frontend_.key_bindings(), presentation_state_.screen(), renderer_.completion_cache(),
+  TuiFrontEnd const& frontend = core::Application::tui_frontend();
+  return apply_composer_result(draft_state_.handle_key(input, frontend.key_bindings(), presentation_state_.screen(), renderer_.completion_cache(),
                                                        renderer_.transcript().has_selection(), phase, ComposerEditContext::ActiveRun));
 }
 
 bool ActiveRunInput::is_action(InputEvent const& event, TuiAction action) const
 {
-  return key_matches_action(frontend_.key_bindings(), action, event.key);
+  TuiFrontEnd const& frontend = core::Application::tui_frontend();
+  return key_matches_action(frontend.key_bindings(), action, event.key);
 }
 
 TuiInputOutcome ActiveRunInput::render_outcome(bool render_result)
@@ -183,6 +184,7 @@ bool ActiveRunInput::restore_latest_queued_message()
 
 std::optional<bool> ActiveRunInput::run_active_command()
 {
+  TuiFrontEnd& frontend = core::Application::tui_frontend();
   auto const& snapshot = presentation_state_.screen();
   auto const& draft = draft_state_.draft();
   // Handle view-only commands locally while the worker remains owned by ActiveRun;
@@ -237,7 +239,7 @@ std::optional<bool> ActiveRunInput::run_active_command()
   {
     draft_state_.record_submission(submitted_command);
     draft_state_.reset_local_command();
-    auto applied = frontend_.on_local_display_settings_action(submitted_command);
+    auto applied = frontend.on_local_display_settings_action(submitted_command);
     if (!applied)
     {
       presentation_state_.publish_local_error(submitted_command, applied.error().format());

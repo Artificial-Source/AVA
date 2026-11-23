@@ -1,11 +1,12 @@
 #include "sys.h"
+#include "Interactive.h"
 #include "TuiFrontEnd.h"
 #include "command_palette_views.h"      // project_slash_command_items, project_file_reference_items
 #include "interactive_tui_internal.h"
 #include "reasoning_selector.h"
 #include "startup_overview.h"           // build_startup_overview_snapshot
 #include "subagent_workspace.h"
-#include "ava/app/branch_summary_coordinator.h"
+#include "ava/app/Application.h"
 #include "ava/app/clipboard_image.h"
 #include "ava/app/command_format.h"
 #include "ava/app/command_jobs.h"
@@ -152,21 +153,13 @@ struct TuiFrontEnd::QueuedFollowUpState
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
 
-// Bind Session/catalog authority and create the frontend-owned branch-summary coordinator.
-TuiFrontEnd::TuiFrontEnd(runtime::session_ts& unlocked_session, ApplicationCatalogCache&& application_catalog_cache, std::size_t title_catalog_cursor,
-                         tui::TuiRuntimeOptions&& options)
+// Bind Session and catalog authority.
+TuiFrontEnd::TuiFrontEnd(runtime::session_ts& unlocked_session, ApplicationCatalogCoordinator& application_catalog, tui::TuiRuntimeOptions&& options)
     : tui::TuiFrontEnd(std::move(options)),
       unlocked_session_(unlocked_session),
       display_settings_(LocalTuiDisplaySettings::create(unlocked_session)),
-      application_catalog_(std::move(application_catalog_cache), title_catalog_cursor)
+      application_catalog_(application_catalog)
 {
-  // The coordinator calls branch_summary_published for every state it publishes. Its worker is joined
-  // (on_before_tui_shutdown, or the coordinator's destructor) before the members used by that call die.
-  auto created = BranchSummaryCoordinator::create(
-      {.on_snapshot = [this, wakeup = branch_summary_wakeup()](BranchSummarySnapshot const& snapshot) { branch_summary_published(snapshot, wakeup); }});
-  if (!created)
-    throw std::move(created.error());
-  branch_summary_coordinator_ = std::move(*created);
 }
 
 // Project the current catalog and application-owned selector preferences without backend I/O.
@@ -276,60 +269,15 @@ core::Result<tui::TuiLocalDisplaySettingsResult> TuiFrontEnd::on_local_display_s
 // Join application workers while the runtime and its notification targets still exist.
 void TuiFrontEnd::on_before_tui_shutdown()
 {
-  branch_summary_coordinator_->shutdown();
+  Application::interactive().branch_summary().shutdown();
   display_settings_.shutdown();
-}
-
-// Capture changes after the catalog cursor without mutating the catalog.
-SessionTitleCatalogChanges TuiFrontEnd::capture_title_catalog_changes() const
-{
-  auto const cursor = application_catalog_.title_catalog_cursor();
-  auto coordinator = runtime::session_ts::rat(unlocked_session_)->session_title_coordinator();
-  return coordinator ? coordinator->catalog_changes_since(cursor) : SessionTitleCatalogChanges{.cursor = cursor};
-}
-
-// Refresh the presentation catalog from title changes while preserving its prior snapshot on error.
-core::Result<bool> TuiFrontEnd::refresh_title_catalog()
-{
-  if (!runtime::session_ts::rat(unlocked_session_)->session_title_coordinator())
-    return false;
-  return application_catalog_.refresh_title_changes(unlocked_session_, capture_title_catalog_changes());
-}
-
-// Refresh session-tree and title data as one catalog operation.
-core::Result<bool> TuiFrontEnd::refresh_session_tree_catalog()
-{
-  return application_catalog_.refresh_session_tree_and_consume_title_changes(unlocked_session_, capture_title_catalog_changes());
-}
-
-void TuiFrontEnd::branch_summary_published(BranchSummarySnapshot const& snapshot, tui::TuiWakeup const& wakeup)
-{
-  // Only a finished operation that appended (or found) a summary changes the session tree.
-  // Do the slow refresh here, on the publishing worker, so that the TUI thread never has to.
-  if (snapshot.terminal() && snapshot.refresh_required)
-  {
-    bool succeeded = false;
-    try
-    {
-      succeeded = refresh_session_tree_catalog().has_value();
-    }
-    catch (...)
-    {
-    }
-    branch_summary_state_ts::wat branch_summary_state_w{branch_summary_state_};
-    branch_summary_state_w->refreshed_generation = snapshot.generation;
-    branch_summary_state_w->refresh_succeeded = succeeded;
-  }
-  // Wake the TUI thread only after the refresh result is recorded: branch_summary_snapshot() reports
-  // Pending until then, and this notification is what makes the TUI read the state again.
-  wakeup.notify();
 }
 
 // Refresh lightweight branch/title presentation after a completed backend action.
 void TuiFrontEnd::settle_backend_action()
 {
   static_cast<void>(runtime::refresh_git_branch(unlocked_session_));
-  static_cast<void>(refresh_title_catalog());
+  static_cast<void>(application_catalog_.refresh_titles(unlocked_session_));
 }
 
 // Open session_id into replacement authority without committing it.
@@ -367,7 +315,7 @@ core::Result<std::string> TuiFrontEnd::open_session_selector_target(std::string 
 // Resolve the selected parent or child relationship and open its exact target.
 core::Result<std::string> TuiFrontEnd::open_selector_branch(std::string_view selected_session_id, bool parent)
 {
-  if (auto refreshed = refresh_title_catalog(); !refreshed)
+  if (auto refreshed = application_catalog_.refresh_titles(unlocked_session_); !refreshed)
     return std::unexpected(std::move(refreshed.error()));
   if (selected_session_id.empty())
     return std::unexpected(core::Error(core::ErrorCategory::InvalidArgument, "session branch navigation is missing session id"));
@@ -387,7 +335,7 @@ core::Result<std::string> TuiFrontEnd::open_selector_branch(std::string_view sel
 // Refresh available title changes and return the current selector projection.
 tui::SelectListView TuiFrontEnd::session_selector_snapshot()
 {
-  static_cast<void>(refresh_title_catalog());
+  static_cast<void>(application_catalog_.refresh_titles(unlocked_session_));
   return session_selector_view_from_catalog();
 }
 
@@ -592,7 +540,7 @@ tui::TuiSubmitResult TuiFrontEnd::on_submit(std::string const& submitted, tui::T
     application_catalog_.refresh_workspace(unlocked_session_);
   if (line_result.session_tree_changed)
   {
-    if (auto refreshed = refresh_session_tree_catalog(); !refreshed)
+    if (auto refreshed = application_catalog_.refresh_session_tree(unlocked_session_); !refreshed)
       interactive_internal::add_output(line_result, refreshed.error().format());
   }
   else if (session_changed)
@@ -605,7 +553,7 @@ tui::TuiSubmitResult TuiFrontEnd::on_submit(std::string const& submitted, tui::T
     bool current_refreshed = false;
     if (runtime::session_ts::rat(unlocked_session_)->session_title_coordinator())
     {
-      auto refreshed = refresh_title_catalog();
+      auto refreshed = application_catalog_.refresh_titles(unlocked_session_);
       if (!refreshed)
         interactive_internal::add_output(line_result, refreshed.error().format());
       else
@@ -850,7 +798,7 @@ core::Result<tui::SelectListView> TuiFrontEnd::on_session_selector_archive(std::
     return std::unexpected(std::move(archived.error()));
   if (archived->session_tree_changed)
   {
-    if (auto refreshed = refresh_session_tree_catalog(); !refreshed)
+    if (auto refreshed = application_catalog_.refresh_session_tree(unlocked_session_); !refreshed)
       return std::unexpected(std::move(refreshed.error()));
   }
   return session_selector_snapshot();
@@ -864,7 +812,7 @@ core::Result<tui::SelectListView> TuiFrontEnd::on_session_selector_unarchive(std
     return std::unexpected(std::move(unarchived.error()));
   if (unarchived->session_tree_changed)
   {
-    if (auto refreshed = refresh_session_tree_catalog(); !refreshed)
+    if (auto refreshed = application_catalog_.refresh_session_tree(unlocked_session_); !refreshed)
       return std::unexpected(std::move(refreshed.error()));
   }
   return session_selector_snapshot();
@@ -885,52 +833,28 @@ core::Result<std::string> TuiFrontEnd::on_session_selector_branch_child(std::str
 // Prepare a branch-summary operation from catalog source session_id.
 core::Result<tui::TuiBranchSummarySnapshot> TuiFrontEnd::on_branch_summary_prepare(std::string_view session_id) const
 {
-  auto source = application_catalog_.session_summary(session_id);
-  if (!source)
-    return std::unexpected(std::move(source.error()));
-  if (!*source)
-    return std::unexpected(core::Error(core::ErrorCategory::NotFound, "selected parent session is unavailable"));
-  auto request = make_branch_summary_operation_request(unlocked_session_, std::move(**source));
-  if (!request)
-    return std::unexpected(std::move(request.error()));
-  auto prepared = branch_summary_coordinator_->prepare(std::move(*request));
-  if (!prepared)
-    return std::unexpected(std::move(prepared.error()));
-  auto operation = branch_summary_coordinator_->snapshot();
-  if (operation.generation != *prepared)
-    return std::unexpected(core::Error(core::ErrorCategory::Unknown, "parent summary generation is unavailable"));
-  return interactive_internal::tui_branch_summary_snapshot(operation);
+  return Application::interactive().branch_summary().prepare(session_id);
 }
 
-// Project the coordinator's current operation into the path-free TUI snapshot.
+// Project the current branch-summary operation into the path-free TUI snapshot.
 tui::TuiBranchSummarySnapshot TuiFrontEnd::branch_summary_snapshot() const
 {
-  auto operation = interactive_internal::tui_branch_summary_snapshot(branch_summary_coordinator_->snapshot());
-  // The coordinator publishes a finished state before branch_summary_published refreshed the catalog.
-  // Report whether that refresh is done; until it is, the TUI keeps waiting for the next notification.
-  if (operation.catalog_refresh == tui::TuiBranchSummaryCatalogRefresh::Pending)
-  {
-    branch_summary_state_ts::rat branch_summary_state_r{branch_summary_state_};
-    if (branch_summary_state_r->refreshed_generation == operation.generation)
-      operation.catalog_refresh =
-          branch_summary_state_r->refresh_succeeded ? tui::TuiBranchSummaryCatalogRefresh::Refreshed : tui::TuiBranchSummaryCatalogRefresh::Failed;
-  }
-  return operation;
+  return Application::interactive().branch_summary().snapshot();
 }
 
 // Confirm the exact branch-summary generation.
 core::Result<bool> TuiFrontEnd::on_branch_summary_confirm(std::uint64_t generation) const
 {
-  return branch_summary_coordinator_->confirm(generation);
+  return Application::interactive().branch_summary().confirm(generation);
 }
 
 // Cancel the exact branch-summary generation.
 core::Result<bool> TuiFrontEnd::on_branch_summary_cancel(std::uint64_t generation) const
 {
-  return branch_summary_coordinator_->cancel(generation);
+  return Application::interactive().branch_summary().cancel(generation);
 }
 
-// Build the session selector rows from the catalog that branch_summary_published already refreshed.
+// Build the session selector rows from the catalog that BranchSummary already refreshed.
 tui::SelectListView TuiFrontEnd::branch_summary_session_view() const
 {
   return session_selector_view_from_catalog();
@@ -1050,7 +974,7 @@ core::Result<std::string> TuiFrontEnd::on_fork_user_turn_selected(std::string_vi
     status.erase(newline);
   if (forked->session_tree_changed)
   {
-    if (auto refreshed = refresh_session_tree_catalog(); !refreshed)
+    if (auto refreshed = application_catalog_.refresh_session_tree(unlocked_session_); !refreshed)
     {
       application_catalog_.retarget_session(after_session_id);
       application_catalog_.refresh_values(unlocked_session_);

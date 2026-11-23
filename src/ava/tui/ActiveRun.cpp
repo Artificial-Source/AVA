@@ -137,7 +137,7 @@ bool ActiveRun::render()
   return renderer_.render();
 }
 
-void ActiveRun::submit_worker(TuiFrontEnd* frontend, std::shared_ptr<ActiveRunInbox> inbox, std::string submitted, TuiSubmitContext context)
+void ActiveRun::submit_worker(TuiFrontEnd& frontend, std::shared_ptr<ActiveRunInbox> inbox, std::string submitted, TuiSubmitContext context)
 {
   ActiveRunResult final_result{TuiSubmitResult{}};
   {
@@ -145,7 +145,7 @@ void ActiveRun::submit_worker(TuiFrontEnd* frontend, std::shared_ptr<ActiveRunIn
     auto owned_context = std::move(context);
     try
     {
-      final_result = frontend->on_submit(owned_submission, std::move(owned_context));
+      final_result = frontend.on_submit(owned_submission, std::move(owned_context));
     }
     catch (...)
     {
@@ -222,7 +222,7 @@ bool ActiveRun::start(std::string submitted)
         .image_attachments = std::move(attachments),
         .key_bindings = frontend_.key_bindings()};
     operation_->worker = ava::core::make_async(
-        "tui_submit", std::bind_front(&ActiveRun::submit_worker, &frontend_, operation_->inbox, operation_->submitted, std::move(context)));
+        "tui_submit", std::bind_front(&ActiveRun::submit_worker, std::ref(frontend_), operation_->inbox, operation_->submitted, std::move(context)));
     spinner_.start(snapshot.spinner_frame);
     spinner_active_ = true;
     return true;
@@ -527,7 +527,7 @@ std::optional<ActiveRunOutcome> ActiveRun::complete()
     auto boundary_reads = result.quit ? RuntimePresentationState::BoundaryReads{} : RuntimePresentationState::read_boundary_data(frontend_);
     bool const session_changed = transitions_.apply(std::move(committed_session_id));
     if (!result.quit)
-      presentation_state_.apply_boundary_data(frontend_, std::move(boundary_reads));
+      presentation_state_.apply_boundary_data(std::move(boundary_reads));
     finish_queues();
     // Finishing backend queues can enqueue final events. Close the inbox afterward
     // so retained sinks cannot add old-session events after discard.
@@ -686,7 +686,7 @@ RuntimeEventDrainResult ActiveRun::drain_events(std::size_t max_events)
     // Preserve viewport/search positions around transcript replacement and cap eviction.
     // Only after those owners agree on indices may a frame be requested.
     auto const update = renderer_.begin_transcript_update();
-    apply_assistant_turn_meta(*projection, assistant_meta_for_snapshot(&frontend_, snapshot, std::chrono::steady_clock::now() - operation_->turn_started_at),
+    apply_assistant_turn_meta(*projection, assistant_meta_for_snapshot(frontend_, snapshot, std::chrono::steady_clock::now() - operation_->turn_started_at),
                               snapshot.thinking_visible);
     auto const capped = presentation_state_.publish_run_transcript(*operation_->events, std::move(*projection));
     auto const changed =
@@ -743,7 +743,7 @@ ActiveRunOutcome ActiveRun::settle_completion(TuiSubmitResult const& result, boo
   if (settlement.policy.project_conversation && !events_received)
   {
     auto const turn_elapsed = std::chrono::steady_clock::now() - operation_->turn_started_at;
-    auto const assistant_meta = assistant_meta_for_snapshot(&frontend_, snapshot, turn_elapsed);
+    auto const assistant_meta = assistant_meta_for_snapshot(frontend_, snapshot, turn_elapsed);
     auto const transcript_size_before_fallback = snapshot.transcript.size();
     std::ptrdiff_t item_index_shift = 0;
     if (!operation_->is_command_submission && !session_changed)

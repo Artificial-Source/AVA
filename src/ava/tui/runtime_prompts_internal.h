@@ -77,8 +77,8 @@ class RuntimePromptCoordinator final
   // TUI thread: bind session collaborators and member timers before accepting requests.
   // The optional selector and timer registry must outlive this stable callback target.
   // Prompt requests from workers wake the TUI thread through copies of wakeup.
-  RuntimePromptCoordinator(TuiFrontEnd const& frontend, RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants,
-                           RuntimeRenderer& renderer, TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, SelectorHost* selectors = nullptr);
+  RuntimePromptCoordinator(RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants, RuntimeRenderer& renderer,
+                           TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, SelectorHost* selectors = nullptr);
   // Not copyable: one owner releases active requests, and resolver/timer callbacks retain its address.
   RuntimePromptCoordinator(RuntimePromptCoordinator const&) = delete;
   RuntimePromptCoordinator& operator=(RuntimePromptCoordinator const&) = delete;
@@ -224,8 +224,6 @@ class RuntimePromptCoordinator final
   // hide under the prompt and later reclaim input unexpectedly.
   void close_competing_selector();
 
-  // Session borrow used on the TUI thread for persistent permission-rule decisions.
-  TuiFrontEnd const& frontend_;
   // Session-owned screen data; workers never access prompt views.
   RuntimePresentationState& presentation_;
   // Session-owned grant registry; the TUI checks it before showing eligible permission prompts.

@@ -40,6 +40,10 @@ class TestApplication final : public ava::core::Application
  public:
   TestApplication() : ava::core::Application(CWDEBUG_ONLY(false)) { }
   [[nodiscard]] std::string_view application_name() const noexcept override { return "test application"; }
+
+ private:
+  // The lifecycle scenarios never run an interactive TUI.
+  ava::tui::TuiFrontEnd& get_tui_frontend() override { AI_NEVER_REACHED }
 };
 
 // Own initialized streams for newterm scenarios without requiring a live terminal.

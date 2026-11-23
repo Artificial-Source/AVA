@@ -15,12 +15,17 @@
 #include "TuiWakeup.h"
 #include "ava/frontend/FrontEnd.h"
 #include "ava/app/ExitCode.h"
+#include "utils/Badge.h"
 #include "utils/threading/EventLoop.h"
 #include "utils/threading/aithreadid.h"
 
 #include <array>
 #include <filesystem>
 #include <memory>
+
+namespace ava::app {
+class Interactive;
+} // namespace ava::app
 
 namespace ava::tui {
 
@@ -73,13 +78,14 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // corresponding wakeup to its worker when it creates that worker, before run() starts waiting.
   utils::threading::EventLoop::Event const branch_summary_event_;
 
- protected:
+ public:
   // Return a wakeup token for branch_summary_event_.
   //
   // Any thread may call notify() on the returned token; run() then lets the TuiSession read the latest
   // branch-summary state once. Several notifications may merge into one wakeup.
-  TuiWakeup branch_summary_wakeup() const { return {event_loop_, branch_summary_event_}; }
+  TuiWakeup branch_summary_wakeup(utils::Badge<app::Interactive>) const { return {event_loop_, branch_summary_event_}; }
 
+ protected:
   // Construct startup presentation state for one derived application frontend.
   // Construct before a session borrows this owner; terminal initialization
   // happens later in run(), so construction performs no curses work.

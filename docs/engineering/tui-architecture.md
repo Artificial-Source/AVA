@@ -44,6 +44,26 @@ The application owns the concrete `TuiFrontEnd` and `terminal::Context`.
 signal policy, performs the startup background-color probe, and constructs a
 `TuiSession`. The frontend and context outlive that session.
 
+The frontend is part of `app::Interactive`, which `app::Application` owns from just
+before the TUI thread starts until right after it was joined. During that period any
+code can get the frontend with `core::Application::tui_frontend()`; code in
+`ava::app` uses `app::Application::tui_frontend()`, which returns the derived
+`app::TuiFrontEnd`. Code that runs while `Interactive` is constructed or destroyed
+must use the references it was given instead.
+
+When a function needs the frontend, decide how it gets it as follows:
+
+- A class keeps a `frontend_` reference member only when at least five of its member
+  functions would otherwise need it, counting both the functions that use it and the
+  ones that would receive it as an argument.
+- Any other function takes it as a parameter only when every caller already has it
+  (fetched, as a parameter or as a member) and the function uses it itself or passes
+  it on to two or more functions. A function that would only pass it on to one other
+  function does not take it.
+- Otherwise the function fetches it at the top:
+  `TuiFrontEnd const& frontend = core::Application::tui_frontend();`
+  (without `const` when it calls non-const members).
+
 Five features borrow small interfaces implemented by the same frontend. Their
 backend-action declarations remain protected on `TuiFrontEnd`; virtual calls
 through the feature interface reach the existing application validation.
@@ -252,8 +272,9 @@ publish runtime events, request a permission or answer, or call a plugin UI
 endpoint. Other backend threads can retain those endpoints too. They transfer
 owning values through synchronized inboxes or pending requests. They never touch
 ncurses or mutate the screen. Application-owned Mermaid workers publish render
-completions; branch-summary work also remains application-owned. The branch-summary
-worker refreshes the session catalog itself after appending a summary and only then
+completions; branch-summary work also remains application-owned (`app::BranchSummary`,
+part of `app::Interactive`). The branch-summary worker refreshes the session catalog
+itself after appending a summary and only then
 notifies its dedicated event, so the TUI thread never performs that refresh.
 
 A producer publishes its payload **before** calling `TuiWakeup::notify`.

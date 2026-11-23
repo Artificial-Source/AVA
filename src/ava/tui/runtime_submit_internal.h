@@ -52,7 +52,7 @@ class RuntimeSubmitController final
  public:
   // TUI thread: borrow session owners after they are constructed; this router never
   // retains the call-scoped submission or assumes ownership of their resources.
-  RuntimeSubmitController(TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, Composer& draft_state, RuntimeRenderer& renderer,
+  RuntimeSubmitController(RuntimePresentationState& presentation_state, Composer& draft_state, RuntimeRenderer& renderer,
                           RuntimeNavigationController& navigation, RuntimeActionController& action_controller, ActiveRun& active_run_controller,
                           RuntimePromptStashController& prompt_stash, TranscriptSearchController& transcript_search,
                           RuntimeSubagentWorkspaceController& subagent_workspace, SelectorHost& selectors, SettingsDialog& settings_dialog,
@@ -70,8 +70,6 @@ class RuntimeSubmitController final
   AVA_DEBUG_PRINT_MEMBERS_ON
 
  private:
-  // Session borrow for local settings, attachment and backend action capabilities.
-  TuiFrontEnd& frontend_;
   // Session screen data receives status, local output and settings only on the TUI thread.
   RuntimePresentationState& presentation_state_;
   // Session editor owns completion state and history; submit consumes its draft once.

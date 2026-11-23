@@ -380,7 +380,7 @@ bool RuntimeActionController::toggle_startup_overview()
   }
   // Read current backend facts exactly once for this popup lifetime. The callback
   // returns an owning safe DTO; local display and keybinding hints are composed here.
-  presentation_state_.initialize_startup_overview(frontend_, frontend_.read_startup_overview());
+  presentation_state_.initialize_startup_overview(frontend_.read_startup_overview());
   // Replace any other modal with the read-only overview; Enter/Esc close without mutation.
   presentation_state_.publish_sidebar_drawer(false, 0);
   selectors_.open(ActiveSelectList::Overview, overview_select_list_view(*snapshot.startup_overview));

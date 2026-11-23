@@ -12,6 +12,7 @@
 #include "runtime/Session.h"
 #include "signal_policy.h"
 #include "ExitCode.h"
+#include "tui/Interactive.h"
 #include "ava/diagnostics/runtime_diagnostics.h"
 #include "ava/frontend/FrontEnd.h"
 #include "ava/config/xdg_paths.h"
@@ -285,6 +286,30 @@ Application::~Application()
   auto const cleanup = supervisor_->shutdown(std::chrono::steady_clock::now() + std::chrono::seconds(2));
   if (exit_code_ == ExitCode::success && !cleanup.complete)
     exit_code_ = ExitCode::cleanup_incomplete;
+}
+
+//static
+TuiFrontEnd& Application::tui_frontend()
+{
+  return interactive().tui_frontend();
+}
+
+tui::TuiFrontEnd& Application::get_tui_frontend()
+{
+  return interactive().tui_frontend();
+}
+
+Interactive& Application::set_interactive(std::unique_ptr<Interactive> interactive)
+{
+  // set_interactive may only be called once per interactive run; call reset_interactive() after the TUI thread was joined.
+  ASSERT(!interactive_);
+  interactive_ = std::move(interactive);
+  return *interactive_;
+}
+
+void Application::reset_interactive() noexcept
+{
+  interactive_.reset();
 }
 
 void Application::run(int argc, char** argv)

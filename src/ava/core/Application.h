@@ -13,6 +13,11 @@
 #include "ava/core/DebugInit.h"
 #endif
 
+namespace ava::tui {
+// Forward declaration.
+class TuiFrontEnd;
+} // namespace ava::tui
+
 namespace ava::core {
 
 // Process-lifetime interface published by the production composition root.
@@ -62,6 +67,13 @@ class Application
 
   [[nodiscard]] virtual std::string_view application_name() const noexcept = 0;
 
+  // Return the TUI frontend of the running interactive session.
+  //
+  // Only valid while the application is in interactive mode: from the moment its interactive state was created
+  // until its destruction started; it is a programming error to call this at any other time.
+  // Any thread may call it during that period.
+  static tui::TuiFrontEnd& tui_frontend() { return instance().get_tui_frontend(); }
+
   // Ask the application to shut down.
   //
   // This is only a request: it returns immediately and never waits for anything to stop.
@@ -98,6 +110,10 @@ class Application
 
   // Can't print mpp_.
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+
+ private:
+  // Implementation of tui_frontend(): return the TUI frontend that the derived application owns.
+  virtual tui::TuiFrontEnd& get_tui_frontend() = 0;
 
  protected:
   // Block the calling thread until request_shutdown() was called.

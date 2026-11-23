@@ -76,11 +76,11 @@ void refresh_local_overview_hints(ComposerSnapshot& snapshot, TuiFrontEnd const&
 
 // TUI thread after concrete frontend construction: copy startup options/display facts and seed tool/completion
 // projections before the session publishes committed identity.
-ComposerSnapshot initial_snapshot(TuiFrontEnd* frontend, std::string const& initial_keybind_status)
+ComposerSnapshot initial_snapshot(TuiFrontEnd& frontend, std::string const& initial_keybind_status)
 {
-  TuiRuntimeOptions const& options = frontend->options();
-  TuiLocalDisplaySettings initial_display_settings = frontend->display_settings_snapshot();
-  auto const mode = frontend->prompt_metadata().mode_refresh();
+  TuiRuntimeOptions const& options = frontend.options();
+  TuiLocalDisplaySettings initial_display_settings = frontend.display_settings_snapshot();
+  auto const mode = frontend.prompt_metadata().mode_refresh();
   ComposerSnapshot snapshot{.mode = mode.value,
                             .session_id = {},
                             .input = "",
@@ -97,8 +97,8 @@ ComposerSnapshot initial_snapshot(TuiFrontEnd* frontend, std::string const& init
   seed_tui_tool_index(snapshot);
   snapshot.mermaid_config_epoch = initial_display_settings.mermaid_config_epoch;
   snapshot.mermaid_enabled = initial_display_settings.mermaid_enabled;
-  snapshot.active_run_hint = runtime_views::active_run_hint_for(frontend->key_bindings());
-  refresh_local_palette_hints(snapshot, frontend->key_bindings());
+  snapshot.active_run_hint = runtime_views::active_run_hint_for(frontend.key_bindings());
+  refresh_local_palette_hints(snapshot, frontend.key_bindings());
   return snapshot;
 }
 
@@ -161,24 +161,24 @@ bool RuntimeEventQueue::received_any() const
 // Startup hydration runs on the TUI thread. RuntimePresentationState is created only
 // after the concrete frontend has finished construction, making virtual backend
 // reads safe here.
-RuntimePresentationState::RuntimePresentationState(TuiFrontEnd* frontend, std::string const& initial_keybind_status)
+RuntimePresentationState::RuntimePresentationState(TuiFrontEnd& frontend, std::string const& initial_keybind_status)
     : snapshot_(initial_snapshot(frontend, initial_keybind_status)),
       frontend_(frontend),
-      applied_slash_catalog_generation_(frontend->options().slash_catalog_generation),
-      applied_workspace_catalog_generation_(frontend->options().workspace_catalog_generation),
-      sidebar_{.todos = frontend->read_committed_todos(), .mode = snapshot_.mode, .version = frontend->options().app_version}
+      applied_slash_catalog_generation_(frontend.options().slash_catalog_generation),
+      applied_workspace_catalog_generation_(frontend.options().workspace_catalog_generation),
+      sidebar_{.todos = frontend.read_committed_todos(), .mode = snapshot_.mode, .version = frontend.options().app_version}
 {
-  snapshot_.session_id = frontend->read_committed_session_id();
+  snapshot_.session_id = frontend.read_committed_session_id();
 }
 
 void RuntimePresentationState::refresh_prompt_metadata()
 {
-  auto const mode = frontend_->prompt_metadata().mode_refresh();
+  auto const mode = frontend_.prompt_metadata().mode_refresh();
   snapshot_.mode = mode.value;
   sidebar_.mode = mode.value;
 }
 
-void RuntimePresentationState::apply_catalog_delivery(TuiFrontEnd const& frontend, TuiCatalogDelivery delivery)
+void RuntimePresentationState::apply_catalog_delivery(TuiCatalogDelivery delivery)
 {
   bool completion_sources_changed = false;
   if (!delivery.slash_catalog_generation || !applied_slash_catalog_generation_ || *delivery.slash_catalog_generation != *applied_slash_catalog_generation_)
@@ -198,7 +198,7 @@ void RuntimePresentationState::apply_catalog_delivery(TuiFrontEnd const& fronten
   // local hints coherent.
   if (completion_sources_changed)
   {
-    refresh_local_palette_hints(snapshot_, frontend.key_bindings());
+    refresh_local_palette_hints(snapshot_, frontend_.key_bindings());
     ++snapshot_.file_references_generation;
   }
 }
@@ -212,32 +212,30 @@ RuntimePresentationState::BoundaryReads RuntimePresentationState::read_boundary_
   return reads;
 }
 
-void RuntimePresentationState::apply_boundary_data(TuiFrontEnd const& frontend, BoundaryReads reads)
+void RuntimePresentationState::apply_boundary_data(BoundaryReads reads)
 {
   refresh_prompt_metadata();
   if (reads.catalog)
-    apply_catalog_delivery(frontend, std::move(*reads.catalog));
+    apply_catalog_delivery(std::move(*reads.catalog));
   if (reads.todos)
     sidebar_.todos = std::move(*reads.todos);
 }
 
 void RuntimePresentationState::refresh_after_backend_action()
 {
-  apply_boundary_data(*frontend_, read_boundary_data(*frontend_));
+  apply_boundary_data(read_boundary_data(frontend_));
 }
 
 void RuntimePresentationState::apply_local_key_bindings(TuiKeyBindings bindings)
 {
-  auto& frontend = *frontend_;
-  frontend.apply_key_bindings(std::move(bindings));
-  snapshot_.active_run_hint = runtime_views::active_run_hint_for(frontend.key_bindings());
-  refresh_local_palette_hints(snapshot_, frontend.key_bindings());
-  refresh_local_overview_hints(snapshot_, frontend);
+  frontend_.apply_key_bindings(std::move(bindings));
+  snapshot_.active_run_hint = runtime_views::active_run_hint_for(frontend_.key_bindings());
+  refresh_local_palette_hints(snapshot_, frontend_.key_bindings());
+  refresh_local_overview_hints(snapshot_, frontend_);
 }
 
 void RuntimePresentationState::apply_local_display_settings(TuiLocalDisplaySettings settings)
 {
-  auto const& frontend = *frontend_;
   snapshot_.custom_themes = std::move(settings.custom_themes);
   snapshot_.show_images = settings.show_images;
   snapshot_.image_width_cells = settings.image_width_cells;
@@ -254,14 +252,14 @@ void RuntimePresentationState::apply_local_display_settings(TuiLocalDisplaySetti
     for (auto& attachment : snapshot_.pending_attachments)
       attachment.preview.reset();
   }
-  refresh_local_palette_hints(snapshot_, frontend.key_bindings());
-  refresh_local_overview_hints(snapshot_, frontend);
+  refresh_local_palette_hints(snapshot_, frontend_.key_bindings());
+  refresh_local_overview_hints(snapshot_, frontend_);
 }
 
-void RuntimePresentationState::initialize_startup_overview(TuiFrontEnd const& frontend, StartupOverviewSnapshot overview)
+void RuntimePresentationState::initialize_startup_overview(StartupOverviewSnapshot overview)
 {
   snapshot_.startup_overview = std::move(overview);
-  refresh_local_overview_hints(snapshot_, frontend);
+  refresh_local_overview_hints(snapshot_, frontend_);
 }
 
 void RuntimePresentationState::reset_session_projection(bool close_overview)

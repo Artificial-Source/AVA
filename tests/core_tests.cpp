@@ -287,6 +287,11 @@ class TestRunnerApplication final : public ava::core::Application
 
   [[nodiscard]] std::string_view application_name() const noexcept override { return "ava_tests"; }
 
+ private:
+  // The test runner never runs an interactive TUI.
+  ava::tui::TuiFrontEnd& get_tui_frontend() override { AI_NEVER_REACHED }
+
+ public:
 #ifdef CWDEBUG
   // Return false only when the requested private debug destination could not be prepared safely.
   [[nodiscard]] static bool debug_setup_succeeded() noexcept { return s_output_sink_->setup_succeeded(); }

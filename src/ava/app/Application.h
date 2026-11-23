@@ -30,6 +30,9 @@ namespace ava::app {
 // Forward declaration.
 class DebugTerminal;
 #endif
+// Forward declarations.
+class Interactive;
+class TuiFrontEnd;
 
 class Application final : public core::Application
 {
@@ -37,6 +40,9 @@ class Application final : public core::Application
   ExitCode exit_code_;
   std::shared_ptr<ava::process::Supervisor> supervisor_;
   std::optional<ava::process::ProcessScopeV1> application_process_scope_;
+  // Everything that only exists while AVA runs as an interactive TUI; null at any other time.
+  // Only changed by the main thread, while no other thread uses it: see set_interactive and reset_interactive.
+  std::unique_ptr<Interactive> interactive_;
 #ifdef CWDEBUG
   static std::unique_ptr<debug::LibcwdOutputSink> s_output_sink_;
   static std::unique_ptr<DebugTerminal> s_debug_terminal_;
@@ -57,6 +63,32 @@ class Application final : public core::Application
 
   [[nodiscard]] std::string_view application_name() const noexcept override { return "AVA"; }
 
+  // Return the interactive state of the running interactive TUI.
+  //
+  // Only valid between set_interactive() and reset_interactive(); any thread may call it during that period.
+  static Interactive& interactive()
+  {
+    Interactive* interactive = instance().interactive_.get();
+    // Only call interactive() while AVA runs the interactive TUI: after set_interactive() and before reset_interactive()
+    // started. Code that runs while Interactive is constructed or destroyed must use the references it was given instead.
+    ASSERT(interactive != nullptr);
+    return *interactive;
+  }
+
+  // Return the TUI frontend of the running interactive TUI.
+  //
+  // Hides core::Application::tui_frontend() so that code in ava::app gets the derived app::TuiFrontEnd.
+  // Has the same validity as interactive().
+  static TuiFrontEnd& tui_frontend();
+
+  // Main thread: take ownership of interactive, before the TUI thread is started, and return it.
+  Interactive& set_interactive(std::unique_ptr<Interactive> interactive);
+
+  // Main thread: destroy the interactive state, after the TUI thread was joined.
+  //
+  // interactive() is no longer valid once this was called, also not during the destruction.
+  void reset_interactive() noexcept;
+
   // Main thread: sleep until request_shutdown() is called, then terminate frontend.
   //
   // Returns once frontend.terminate() returned, which means that the TUI thread left its event loop
@@ -70,6 +102,9 @@ class Application final : public core::Application
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
+  // Implementation of core::Application::tui_frontend().
+  tui::TuiFrontEnd& get_tui_frontend() override;
+
   void dispatch_immediate(ImmediateInvocation const& command);
   // Run the `ava connect` invocation command, storing the credential below paths.
   //

@@ -4,14 +4,17 @@
 #include "ava/app/runtime.h"
 #include "ava/app/runtime/GitBranch.h"
 #include "ava/app/session_title_coordinator.h"
+#include "ava/app/tui/Interactive.h"
 #include "ava/app/tui/TuiFrontEnd.h"
 #include "ava/app/tui/command_palette_views.h"
 #include "ava/app/tui/interactive_tui_internal.h"
 #include "ava/tui/terminal.h"
 #include "ava/core/version.h"
+#include "utils/at_scope_end.h"
 
 #include <future>
 #include <iostream>
+#include <memory>
 #include <thread>
 #include <utility>
 
@@ -39,17 +42,23 @@ ExitCode run_tui(InteractiveState state)
   }
 
   ExitCode result;
+  Application& application = Application::instance();
   try
   {
-    TuiFrontEnd frontend(unlocked_session, std::move(initial_application_catalog), initial_title_catalog_cursor,
-                         tui::TuiRuntimeOptions{.app_version = std::string(ava::core::version::kDisplayVersion),
-                                                .initial_transcript = std::move(initial_transcript),
-                                                .slash_commands = project_slash_command_items(std::move(initial_catalog_snapshot.slash_commands)),
-                                                .slash_catalog_generation = initial_catalog_snapshot.slash_catalog_generation,
-                                                .file_references = project_file_reference_items(std::move(initial_catalog_snapshot.file_references)),
-                                                .workspace_catalog_generation = initial_catalog_snapshot.workspace_catalog_generation});
+    // Destroy the interactive state when leaving this scope, also when an exception is thrown,
+    // but only after the TUI thread was joined (tui_thread is destroyed first).
+    auto&& destroy_interactive_state = at_scope_end([&application]{ application.reset_interactive(); });
+    Interactive& interactive = application.set_interactive(std::make_unique<Interactive>(
+        unlocked_session, std::move(initial_application_catalog), initial_title_catalog_cursor,
+        tui::TuiRuntimeOptions{.app_version = std::string(ava::core::version::kDisplayVersion),
+                               .initial_transcript = std::move(initial_transcript),
+                               .slash_commands = project_slash_command_items(std::move(initial_catalog_snapshot.slash_commands)),
+                               .slash_catalog_generation = initial_catalog_snapshot.slash_catalog_generation,
+                               .file_references = project_file_reference_items(std::move(initial_catalog_snapshot.file_references)),
+                               .workspace_catalog_generation = initial_catalog_snapshot.workspace_catalog_generation}));
+    TuiFrontEnd& frontend = interactive.tui_frontend();
     frontend.register_frontend_data(unlocked_session);
-    // Run the frontend on its own thread, keeping it alive until that thread joins.
+    // Run the frontend on its own thread; the interactive state is kept alive until that thread joined.
     // Transfer both the exit code and any exception back to this thread.
     std::packaged_task<ExitCode()> tui_task([&frontend] {
       Debug(init_thread("tui_thread"));
@@ -58,7 +67,7 @@ ExitCode run_tui(InteractiveState state)
     auto tui_result = tui_task.get_future();
     std::jthread tui_thread(std::move(tui_task));
     // Wait until Application::request_shutdown is called.
-    Application::instance().wait_for_shutdown(frontend);
+    application.wait_for_shutdown(frontend);
     tui_thread.join();
     result = tui_result.get();
   }
