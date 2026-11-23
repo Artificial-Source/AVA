@@ -1,6 +1,5 @@
 // Publishes accepted Mermaid results on the TUI thread while application workers retain process ownership.
 #include "sys.h"
-#include "TuiTimeoutHandler.h"
 #include "TuiWakeup.h"
 #include "ava/tui/runtime_mermaid_internal.h"
 #include "ava/tui/runtime_render_internal.h"
@@ -95,14 +94,11 @@ RuntimeMermaidPresentationController::~RuntimeMermaidPresentationController()
   shutdown();
 }
 
-void RuntimeMermaidPresentationController::create_timers(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup)
+void RuntimeMermaidPresentationController::register_completion_notifier(TuiWakeup wakeup)
 {
   // Supply set_completion_notifier before attaching any nonempty bridge, even
   // while disabled; otherwise accepted work can finish without waking its owner.
   ASSERT((!bridge_.enqueue && !bridge_.cancel && !bridge_.drain) || bridge_.set_completion_notifier);
-#if 0
-  retry_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeMermaidPresentationController::mark_retry_due);
-#endif
   if (bridge_.set_completion_notifier)
   {
     bridge_.set_completion_notifier([ready = completion_ready_, wakeup = std::move(wakeup)]() noexcept {
@@ -112,38 +108,12 @@ void RuntimeMermaidPresentationController::create_timers(TuiTimeoutHandler const
       wakeup.notify();
     });
   }
-  synchronize_retry_timer();
-}
-
-void RuntimeMermaidPresentationController::synchronize_retry_timer()
-{
-#if 0
-  if (shutdown_ || !bridge_busy_)
-  {
-    retry_timer_.disarm();
-    retry_at_.reset();
-    retry_delay_ = std::chrono::milliseconds(100);
-  }
-  else if (!retry_at_)
-  {
-    retry_at_ = TuiTimerHandle::Clock::now() + retry_delay_;
-    retry_timer_.arm_at(*retry_at_);
-    retry_delay_ = std::chrono::milliseconds(250);
-  }
-#endif
-}
-
-void RuntimeMermaidPresentationController::mark_retry_due(TuiTimerHandle::Clock::time_point)
-{
-  retry_at_.reset();
-  retry_due_ = true;
 }
 
 MermaidServiceOutcome RuntimeMermaidPresentationController::service_if_changed()
 {
   auto const completion_ready = completion_ready_->exchange(false, std::memory_order_acq_rel);
-  auto const retry_due = std::exchange(retry_due_, false);
-  if (shutdown_ || (!completion_ready && !retry_due && observed_snapshot_ && observed_transcript_generation_ == presentation_.screen().transcript_generation &&
+  if (shutdown_ || (!completion_ready && observed_snapshot_ && observed_transcript_generation_ == presentation_.screen().transcript_generation &&
                     session_id_ == presentation_.screen().session_id && config_epoch_ == presentation_.screen().mermaid_config_epoch &&
                     enabled_ == presentation_.screen().mermaid_enabled))
     return MermaidServiceOutcome::Unchanged;
@@ -282,11 +252,6 @@ void RuntimeMermaidPresentationController::enqueue_waiting() noexcept
         outstanding_requests_.emplace_back(config_epoch_, record.request_identity);
         ++pending;
       }
-      else if (result == TuiMermaidEnqueueResult::Busy)
-      {
-        bridge_busy_ = true;
-        return;
-      }
       else if (result == TuiMermaidEnqueueResult::QueueFull)
       {
         // A completion releases capacity and supplies the next notification.
@@ -306,25 +271,11 @@ void RuntimeMermaidPresentationController::enqueue_waiting() noexcept
   }
 }
 
-void RuntimeMermaidPresentationController::drain_completions() noexcept
+void RuntimeMermaidPresentationController::drain_completions()
 {
   if (!bridge_.drain)
     return;
-  std::vector<TuiMermaidRenderCompletion> completions;
-  try
-  {
-    auto drained = bridge_.drain();
-    if (!drained)
-    {
-      bridge_busy_ = true;
-      return;
-    }
-    completions = std::move(*drained);
-  }
-  catch (...)
-  {
-    return;
-  }
+  auto completions = bridge_.drain();
   // Release bridge-slot bookkeeping even for stale/removed records. Only current-epoch pending records may
   // acquire bounded output.
   for (auto& completion : completions)
@@ -387,7 +338,6 @@ MermaidServiceOutcome RuntimeMermaidPresentationController::service()
 {
   auto const update = renderer_.begin_transcript_update();
   auto const changed_item = service_projection();
-  synchronize_retry_timer();
   if (!changed_item)
     return MermaidServiceOutcome::Unchanged;
   transcript_search_.refresh_after_transcript_mutation(0, *changed_item);
@@ -432,22 +382,15 @@ std::optional<std::size_t> RuntimeMermaidPresentationController::service_project
     reconcile(snapshot);
   }
 
-  // Keep Busy backoff even when unrelated input changes the transcript. On an
-  // eligible attempt, drain canceled/old-session results before submitting more
-  // work. Disabled presentation must also release those coordinator slots.
-  if (!retry_at_ || TuiTimerHandle::Clock::now() >= *retry_at_)
+  // Drain canceled/old-session results before submitting more work.
+  // Disabled presentation must also release those coordinator slots.
+  drain_completions();
+  if (enabled_ && config_epoch_ != 0)
   {
-    retry_at_.reset();
-    bridge_busy_ = false;
+    enqueue_waiting();
+    // Enqueue may publish cache/fallback results synchronously.
     drain_completions();
-    if (!bridge_busy_ && enabled_ && config_epoch_ != 0)
-    {
-      enqueue_waiting();
-      // Enqueue may publish cache/fallback results synchronously.
-      if (!bridge_busy_)
-        drain_completions();
-      enforce_result_byte_bound();
-    }
+    enforce_result_byte_bound();
   }
 
   // Compare accepted identity sets only after submission/drain and byte-budget enforcement, then publish
@@ -472,12 +415,8 @@ void RuntimeMermaidPresentationController::shutdown() noexcept
   if (shutdown_)
     return;
   shutdown_ = true;
-  // Retire TUI retry callbacks first. Unregistration prevents future stored callbacks, but independently copied
+  // Unregistration prevents future stored callbacks, but independently copied
   // shared/weak notifications may safely finish later.
-#if 0
-  retry_timer_.disarm();
-#endif
-  retry_at_.reset();
   if (bridge_.set_completion_notifier)
   {
     try

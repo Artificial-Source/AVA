@@ -64,12 +64,10 @@ struct TuiMermaidRenderRequest
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
 
-// Queueing result read by the TUI controller. Busy schedules a delayed retry;
+// Queueing result read by the TUI controller.
 // Accepted and QueueFull wait for completion notifications before checking again.
 enum class TuiMermaidEnqueueResult : std::uint8_t
 {
-  // The bridge lock was contended; retry with a bounded backoff.
-  Busy,
   // Application owns the request; a completion may already exist for cached/fallback work.
   Accepted,
   // The queue has no room; drain a later completion before trying this request again.
@@ -109,15 +107,14 @@ struct TuiMermaidRenderBridge
   // Initial display-enabled flag copied from application settings on the TUI
   // thread; later screen settings decide whether to request diagrams.
   bool enabled = false;
-  // TUI thread: offer owned source to the queue without helper I/O; Busy keeps the
-  // local record for a retry after 100 ms, then 250 ms on further contention.
+  // TUI thread: offer owned source to the queue without helper I/O.
   std::function<TuiMermaidEnqueueResult(TuiMermaidRenderRequest)> enqueue;
-  // TUI thread: best-effort cancel matching identity/epoch; false can mean contention or already retired work,
+  // TUI thread: best-effort cancel matching identity/epoch; false can mean already retired work,
   // so completion may still arrive.
   std::function<bool(std::uint64_t identity, std::uint64_t config_epoch)> cancel;
-  // TUI thread: nullopt means retry after contention or temporary allocation
-  // failure; no results were consumed. An empty vector means no results.
-  std::function<std::optional<std::vector<TuiMermaidRenderCompletion>>()> drain;
+  // TUI thread: take the completed results; an empty vector means no results.
+  // Throws std::bad_alloc when out of memory, without consuming any result.
+  std::function<std::vector<TuiMermaidRenderCompletion>()> drain;
   // Register before submitting work; an empty callback unregisters. Notifications
   // run outside producer/bridge locks and may overlap on caller/worker threads.
   // TUI callbacks only signal shared thread-safe state and never borrow a UI owner.

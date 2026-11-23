@@ -5,10 +5,10 @@
 #include "ava/app/tui/tui_display_settings.h"
 #include "ava/tui/runtime.h"
 #include "ava/core/result.h"
+#include "threadsafe/threadsafe.h"
 
 #include <cstdint>
 #include <memory>
-#include <mutex>
 
 namespace ava::app {
 
@@ -20,11 +20,10 @@ struct MermaidTuiPresentationConfiguration
   AVA_DEBUG_PRINT_MEMBERS_ON
 };
 
-// Application-owned synchronized adapter retained by shared callback captures in TuiMermaidRenderBridge.
-// Callers may run on application/TUI threads; mutex protects settings, epoch, and
-// shutdown. The coordinator is never replaced, and this shared bridge outlives
-// every exported callback. Notifications run outside both locks and may query
-// the bridge. Final destruction joins the worker after callback owners retire;
+// Application-owned adapter retained by shared callback captures in TuiMermaidRenderBridge.
+// Every member function except the destructor runs on the TUI thread; configuration_ is only used by that one thread.
+// The coordinator is never replaced, and this shared bridge outlives every exported callback.
+// Final destruction joins the worker after callback owners retire;
 // a worker notification must never destroy the bridge or request its own join.
 class MermaidTuiBridge final : public std::enable_shared_from_this<MermaidTuiBridge>
 {
@@ -39,17 +38,14 @@ class MermaidTuiBridge final : public std::enable_shared_from_this<MermaidTuiBri
   // before member teardown.
   ~MermaidTuiBridge();
 
-  // Application settings thread: under bridge lock, validate/reconfigure coordinator before publishing a new
-  // epoch/settings pair.
+  // TUI thread: validate/reconfigure coordinator before publishing a new epoch/settings pair.
   [[nodiscard]] ava::core::VoidResult apply(MermaidDisplaySettings const& settings);
-  // Caller thread: briefly lock to copy coherent enabled/epoch facts; returned value retains no mutable bridge
-  // state.
+  // TUI thread: copy coherent enabled/epoch facts; returned value retains no mutable bridge state.
   [[nodiscard]] MermaidTuiPresentationConfiguration presentation_configuration() const noexcept;
   // Application/TUI setup: create callbacks that each retain shared adapter lifetime and copy initial
   // configuration; no UI owner is captured.
   [[nodiscard]] ava::tui::TuiMermaidRenderBridge tui_bridge();
-  // Owning application thread: serialize teardown with callbacks, mark admission closed, and join coordinator
-  // work while adapter resources remain alive.
+  // TUI thread: mark admission closed, and join coordinator work while adapter resources remain alive.
   void shutdown() noexcept;
 
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
@@ -59,35 +55,41 @@ class MermaidTuiBridge final : public std::enable_shared_from_this<MermaidTuiBri
   // handles.
   MermaidTuiBridge(std::unique_ptr<MermaidRenderCoordinator> coordinator, MermaidDisplaySettings settings, std::uint64_t epoch);
 
-  // TUI thread: try bridge lock and return Busy on contention; validate epoch/enabled before forwarding owned
-  // payload under coordinator serialization.
+  // TUI thread: validate epoch/enabled before forwarding owned payload under coordinator serialization.
   [[nodiscard]] ava::tui::TuiMermaidEnqueueResult enqueue(ava::tui::TuiMermaidRenderRequest request) noexcept;
-  // TUI thread: best-effort try-lock cancellation; false may leave a completion pending, so caller must still
+  // TUI thread: best-effort cancellation; false may leave a completion pending, so caller must still
   // drain retired identities.
   [[nodiscard]] bool cancel(std::uint64_t identity, std::uint64_t config_epoch) noexcept;
-  // TUI thread: nullopt requests retry after contention or allocation failure.
+  // TUI thread: take the completed results.
+  // Throws std::bad_alloc when out of memory; no result is consumed then.
   // Reserve bounded output storage before removing results; once taken, owned
   // completion text moves into that storage without allocation or lost identities.
-  [[nodiscard]] std::optional<std::vector<ava::tui::TuiMermaidRenderCompletion>> drain() noexcept;
+  [[nodiscard]] std::vector<ava::tui::TuiMermaidRenderCompletion> drain();
   // TUI setup/teardown: registration can synchronously notify a backlog outside
-  // both locks. Copied callbacks may run concurrently and outlive unregister;
+  // the coordinator lock. Copied callbacks may run concurrently and outlive unregister;
   // they must not borrow UI owners or destroy/join their own rendering worker.
   void set_completion_notifier(std::function<void()> notifier);
 
-  // Serializes settings/epoch and admission across application/TUI callbacks.
-  // Release before any coordinator call that may invoke a notifier or join.
-  mutable std::mutex mutex_;
   // Exclusive stable worker owner, never replaced or reset during bridge life.
-  // Exported callbacks retain the bridge while borrowing this pointer unlocked;
-  // owning-thread shutdown joins before destruction releases it.
-  std::unique_ptr<MermaidRenderCoordinator> coordinator_;
-  // Last successfully applied settings under bridge mutex; equality avoids unnecessary epoch invalidation.
-  MermaidDisplaySettings settings_;
-  // Bridge-mutex-protected configuration identity advanced only after successful reconfiguration; exhaustion
-  // rejects further changes.
-  std::uint64_t epoch_ = 0;
-  // Bridge-mutex-protected one-way admission latch; settings/admission calls reject after shutdown begins.
-  bool shutdown_ = false;
+  std::unique_ptr<MermaidRenderCoordinator> const coordinator_;
+
+  // The configuration that is in effect, and whether the bridge still accepts requests.
+  struct Configuration
+  {
+    // Last successfully applied settings; equality avoids unnecessary epoch invalidation.
+    MermaidDisplaySettings settings;
+    // Configuration identity advanced only after successful reconfiguration; exhaustion rejects further changes.
+    std::uint64_t epoch = 0;
+    // One-way admission latch; settings/admission calls reject after shutdown begins.
+    bool shutdown = false;
+
+    AVA_DEBUG_PRINT_MEMBERS_ON
+  };
+  using configuration_ts = threadsafe::Unlocked<Configuration, threadsafe::policy::OneThread>;
+
+  // Only accessed by the TUI thread; debug builds assert that a single thread accesses it.
+  // The constructor initializes it without accessing it, so constructing the bridge on another thread is fine.
+  configuration_ts configuration_;
 };
 
 }  // namespace ava::app

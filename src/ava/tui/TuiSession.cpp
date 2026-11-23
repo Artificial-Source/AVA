@@ -108,7 +108,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
   TuiTimeoutHandler const& tui_timeout_handler = timeout_handler_;
   action_controller_.create_timers(tui_timeout_handler, control_epoch);
   subagent_workspace_.create_timers(tui_timeout_handler);
-  mermaid_presentation_.create_timers(tui_timeout_handler, wakeup_);
+  mermaid_presentation_.register_completion_notifier(wakeup_);
 #if 0
   control_timer_ = tui_timeout_handler.create_timer(*this, &TuiSession::wake_for_control);
   control_timer_.arm_every(kControlObservationInterval, control_epoch);

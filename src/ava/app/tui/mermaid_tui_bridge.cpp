@@ -35,42 +35,44 @@ std::shared_ptr<MermaidTuiBridge> MermaidTuiBridge::create(MermaidDisplaySetting
 }
 
 MermaidTuiBridge::MermaidTuiBridge(std::unique_ptr<MermaidRenderCoordinator> coordinator, MermaidDisplaySettings settings, std::uint64_t epoch)
-    : coordinator_(std::move(coordinator)), settings_(std::move(settings)), epoch_(epoch)
+    : coordinator_(std::move(coordinator)), configuration_(std::move(settings), epoch)
 {
 }
 
 MermaidTuiBridge::~MermaidTuiBridge()
 {
-  shutdown();
+  // The last owner may be another thread than the TUI thread, so do not call shutdown(): that accesses configuration_.
+  // Shutting down the coordinator is idempotent; it closes admission and joins the worker.
+  coordinator_->shutdown();
 }
 
 ava::core::VoidResult MermaidTuiBridge::apply(MermaidDisplaySettings const& settings)
 {
-  // Reconfiguration never invokes a notifier, so this lock can keep settings
+  // Reconfiguration never invokes a notifier, so the write access can be kept during it, keeping settings
   // and epoch publication atomic. Prepare the fallible copy before changing the
   // coordinator; committing the prepared settings below only moves owned values.
-  std::lock_guard lock(mutex_);
-  if (shutdown_ || !coordinator_)
+  configuration_ts::wat configuration_w{configuration_};
+  if (configuration_w->shutdown || !coordinator_)
     return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Unknown, "Mermaid TUI bridge is shut down"));
-  if (same_effective_settings(settings_, settings))
+  if (same_effective_settings(configuration_w->settings, settings))
     return {};
-  if (epoch_ == std::numeric_limits<std::uint64_t>::max())
+  if (configuration_w->epoch == std::numeric_limits<std::uint64_t>::max())
     return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Unknown, "Mermaid configuration epoch is exhausted"));
   auto prepared_settings = settings;
   static_assert(std::is_nothrow_move_assignable_v<MermaidDisplaySettings>);
-  auto const next_epoch = epoch_ + 1;
+  auto const next_epoch = configuration_w->epoch + 1;
   auto reconfigured = coordinator_->reconfigure(coordinator_config(settings, next_epoch));
   if (!reconfigured)
     return std::unexpected(reconfigured.error());
-  settings_ = std::move(prepared_settings);
-  epoch_ = next_epoch;
+  configuration_w->settings = std::move(prepared_settings);
+  configuration_w->epoch = next_epoch;
   return {};
 }
 
 MermaidTuiPresentationConfiguration MermaidTuiBridge::presentation_configuration() const noexcept
 {
-  std::lock_guard lock(mutex_);
-  return MermaidTuiPresentationConfiguration{.epoch = epoch_, .enabled = !shutdown_ && settings_.enabled};
+  configuration_ts::crat configuration_r{configuration_};
+  return MermaidTuiPresentationConfiguration{.epoch = configuration_r->epoch, .enabled = !configuration_r->shutdown && configuration_r->settings.enabled};
 }
 
 ava::tui::TuiMermaidRenderBridge MermaidTuiBridge::tui_bridge()
@@ -91,15 +93,13 @@ ava::tui::TuiMermaidRenderBridge MermaidTuiBridge::tui_bridge()
 
 ava::tui::TuiMermaidEnqueueResult MermaidTuiBridge::enqueue(ava::tui::TuiMermaidRenderRequest request) noexcept
 {
-  // Expose bridge contention as Busy. The coordinator is never replaced, and
-  // this callback's shared bridge owner keeps it alive after releasing the lock.
-  std::unique_lock lock(mutex_, std::try_to_lock);
-  if (!lock.owns_lock())
-    return ava::tui::TuiMermaidEnqueueResult::Busy;
-  if (shutdown_ || !coordinator_ || request.config_epoch != epoch_ || !settings_.enabled)
-    return ava::tui::TuiMermaidEnqueueResult::Rejected;
+  // The coordinator is never replaced, and this callback's shared bridge owner keeps it alive.
+  {
+    configuration_ts::crat configuration_r{configuration_};
+    if (configuration_r->shutdown || !coordinator_ || request.config_epoch != configuration_r->epoch || !configuration_r->settings.enabled)
+      return ava::tui::TuiMermaidEnqueueResult::Rejected;
+  }
   auto* coordinator = coordinator_.get();
-  lock.unlock();
   auto result = MermaidEnqueueResult::StaleEpoch;
   try
   {
@@ -127,13 +127,13 @@ ava::tui::TuiMermaidEnqueueResult MermaidTuiBridge::enqueue(ava::tui::TuiMermaid
 
 bool MermaidTuiBridge::cancel(std::uint64_t identity, std::uint64_t config_epoch) noexcept
 {
-  std::unique_lock lock(mutex_, std::try_to_lock);
-  if (!lock.owns_lock() || shutdown_ || !coordinator_ || config_epoch != epoch_)
-    return false;
-  // Cancellation can publish synchronously. Release bridge serialization before
-  // its notifier runs; the coordinator rechecks the epoch under its own mutex.
+  {
+    configuration_ts::crat configuration_r{configuration_};
+    if (configuration_r->shutdown || !coordinator_ || config_epoch != configuration_r->epoch)
+      return false;
+  }
+  // Cancellation can publish synchronously; the coordinator rechecks the epoch under its own mutex.
   auto* coordinator = coordinator_.get();
-  lock.unlock();
   try
   {
     return coordinator->cancel(identity, config_epoch);
@@ -144,48 +144,37 @@ bool MermaidTuiBridge::cancel(std::uint64_t identity, std::uint64_t config_epoch
   }
 }
 
-std::optional<std::vector<ava::tui::TuiMermaidRenderCompletion>> MermaidTuiBridge::drain() noexcept
+std::vector<ava::tui::TuiMermaidRenderCompletion> MermaidTuiBridge::drain()
 {
-  try
+  // Reserve the coordinator's entire bounded capacity before taking any completion:
+  // if that throws std::bad_alloc no result was consumed, while allocation after removal could lose an admitted identity.
+  configuration_ts::crat configuration_r{configuration_};
+  if (configuration_r->shutdown || !coordinator_)
+    return {};
+  std::vector<ava::tui::TuiMermaidRenderCompletion> projected;
+  projected.reserve(kMaxMermaidQueuedRequests);
+  auto completions = coordinator_->take_completions();
+  // String ownership moves into reserved slots. Once results leave the queue,
+  // this conversion and the returned vector's move must not allocate or throw.
+  static_assert(std::is_nothrow_move_constructible_v<ava::tui::TuiMermaidRenderCompletion>);
+  for (auto& completion : completions)
   {
-    // Retry contention or allocation failure without consuming results. Reserve
-    // the coordinator's entire bounded capacity before taking any completion;
-    // otherwise allocation after removal could lose an admitted identity.
-    std::unique_lock lock(mutex_, std::try_to_lock);
-    if (!lock.owns_lock())
-      return std::nullopt;
-    if (shutdown_ || !coordinator_)
-      return std::vector<ava::tui::TuiMermaidRenderCompletion>{};
-    std::vector<ava::tui::TuiMermaidRenderCompletion> projected;
-    projected.reserve(kMaxMermaidQueuedRequests);
-    auto completions = coordinator_->take_completions();
-    // String ownership moves into reserved slots. Once results leave the queue,
-    // this conversion and the returned vector's move must not allocate or throw.
-    static_assert(std::is_nothrow_move_constructible_v<ava::tui::TuiMermaidRenderCompletion>);
-    for (auto& completion : completions)
-    {
-      auto const accepted = completion.outcome == MermaidRenderOutcome::Accepted;
-      projected.push_back(ava::tui::TuiMermaidRenderCompletion{.identity = completion.identity,
-                                                               .config_epoch = completion.config_epoch,
-                                                               .accepted = accepted,
-                                                               .text = accepted ? std::move(completion.text) : std::string{}});
-    }
-    return projected;
+    auto const accepted = completion.outcome == MermaidRenderOutcome::Accepted;
+    projected.push_back(ava::tui::TuiMermaidRenderCompletion{.identity = completion.identity,
+                                                             .config_epoch = completion.config_epoch,
+                                                             .accepted = accepted,
+                                                             .text = accepted ? std::move(completion.text) : std::string{}});
   }
-  catch (...)
-  {
-    return std::nullopt;
-  }
+  return projected;
 }
 
 void MermaidTuiBridge::set_completion_notifier(std::function<void()> notifier)
 {
-  // Registration may immediately notify an existing backlog. The stable borrow
-  // survives unlock; coordinator registration rejects a concurrent shutdown.
+  // Registration may immediately notify an existing backlog; coordinator registration rejects a concurrent shutdown.
   MermaidRenderCoordinator* coordinator;
   {
-    std::lock_guard lock(mutex_);
-    if (shutdown_ || !coordinator_)
+    configuration_ts::crat configuration_r{configuration_};
+    if (configuration_r->shutdown || !coordinator_)
       return;
     coordinator = coordinator_.get();
   }
@@ -196,14 +185,13 @@ void MermaidTuiBridge::shutdown() noexcept
 {
   MermaidRenderCoordinator* coordinator;
   {
-    std::lock_guard lock(mutex_);
-    if (shutdown_)
+    configuration_ts::wat configuration_w{configuration_};
+    if (configuration_w->shutdown)
       return;
-    shutdown_ = true;
+    configuration_w->shutdown = true;
     coordinator = coordinator_.get();
   }
-  // Close admission before joining, but release the bridge mutex first: a
-  // finishing worker notifier may query this bridge before it can return.
+  // Close admission before joining.
   if (coordinator)
     coordinator->shutdown();
 }

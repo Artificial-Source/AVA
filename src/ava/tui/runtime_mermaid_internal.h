@@ -1,7 +1,6 @@
-// Reconciles diagram presentation with the application bridge using completion wakes and bounded Busy retries.
+// Reconciles diagram presentation with the application bridge using completion wakes.
 #pragma once
 
-#include "TuiTimerHandle.h"
 #include "TuiWakeup.h"
 #include "ava/debug/print_members_on.h"
 #include "ava/tui/mermaid_projection.h"
@@ -22,7 +21,6 @@ class RuntimePresentationState;
 
 class RuntimeRenderer;
 class TranscriptSearchController;
-class TuiTimeoutHandler;
 
 // TUI-thread application-stage result; session control distinguishes a changed projection from latched renderer
 // failure.
@@ -55,18 +53,19 @@ class RuntimeMermaidPresentationController final
   // safely outlive this object.
   ~RuntimeMermaidPresentationController();
 
-  // The timer registry outlives this stable owner and its timer.
+  // TUI thread: register the completion notifier with the bridge; render completions wake the TUI thread through a copy of wakeup.
+  //
   // The already-constructed renderer outlives this owner and batches its frame requests.
   // A nonempty bridge must support notifier registration, including while disabled.
-  // Render completions wake the TUI thread through a copy of wakeup, which may outlive this object.
-  void create_timers(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup);
+  // The copy of wakeup may outlive this object.
+  void register_completion_notifier(TuiWakeup wakeup);
   // TUI application stage: reconcile records, drain results before submitting work, update accepted diagram layout, refresh
   // search, and invalidate a frame.
   [[nodiscard]] MermaidServiceOutcome service();
-  // TUI application stage: respond to completion/retry readiness or changed transcript/configuration; outstanding requests alone never
+  // TUI application stage: respond to completion readiness or changed transcript/configuration; outstanding requests alone never
   // cause polling.
   [[nodiscard]] MermaidServiceOutcome service_if_changed();
-  // TUI thread: disarm the retry timer, unregister notification, cancel records, and release bridge
+  // TUI thread: unregister notification, cancel records, and release bridge
   // callbacks. Already copied notifications may still run but touch only shared readiness and a weak waiter.
   void shutdown() noexcept;
 
@@ -126,23 +125,19 @@ class RuntimeMermaidPresentationController final
   // TUI thread: scan completed fences across the transcript, keep only the newest bounded candidate set,
   // reuse matching records, then cancel records no longer present.
   void reconcile(ComposerSnapshot const& snapshot);
-  // TUI thread: reserve completion bookkeeping before submitting to the bridge; Busy arms retry, QueueFull awaits a
+  // TUI thread: reserve completion bookkeeping before submitting to the bridge; QueueFull awaits a
   // completion wake, rejection leaves fallback.
   void enqueue_waiting() noexcept;
-  // TUI thread: treat nullopt as Busy; release outstanding identities before rejecting stale epochs and
-  // attaching bounded current results.
-  void drain_completions() noexcept;
+  // TUI thread: release outstanding identities before rejecting stale epochs and attaching bounded current results.
+  //
+  // Running out of memory is fatal: std::bad_alloc from the bridge propagates.
+  void drain_completions();
   // TUI thread after drain: retain newer accepted results within the shared presentation byte budget and fall
   // back for older overflow.
   void enforce_result_byte_bound() noexcept;
   // TUI thread: copy only accepted records into renderer display data; rendering workers and processes
   // remain owned by the application bridge.
   [[nodiscard]] std::vector<detail::MermaidAcceptedPresentation> accepted_presentations() const;
-  // TUI thread, after a bridge attempt. Only Busy arms a one-shot retry;
-  // completion notifications wake accepted/queued work without polling.
-  void synchronize_retry_timer();
-  // Timer callback publishes readiness only; bridge calls wait for application servicing.
-  void mark_retry_due(TuiTimerHandle::Clock::time_point now);
 
   // Borrowed session projection outlives this controller; TUI thread reads transcript/configuration and
   // publishes accepted results.
@@ -184,18 +179,6 @@ class RuntimeMermaidPresentationController final
   // and a weak wake handle, never the controller or screen; store-release precedes wake, and the TUI
   // exchanges with acquire ordering before draining results.
   std::shared_ptr<std::atomic_bool> completion_ready_ = std::make_shared<std::atomic_bool>(false);
-  // TUI-thread Busy result from the last eligible bridge attempt; only Busy schedules a retry. Unrelated
-  // input and painting must not shorten retry_at_.
-  bool bridge_busy_ = false;
-  // TUI timer publishes eligibility here; application-stage servicing consumes it before any bridge call.
-  bool retry_due_ = false;
-  // TUI-thread next Busy delay: 100 ms initially, 250 ms thereafter; successful/nonbusy service resets it.
-  std::chrono::milliseconds retry_delay_{100};
-  // TUI-thread absolute contention deadline; unrelated transcript/input changes cannot shorten this backoff.
-  std::optional<TuiTimerHandle::Clock::time_point> retry_at_;
-  // TUI-owned one-shot Busy wake; canceled before unregistering bridge callbacks so no retry targets a retired
-  // controller.
-  TuiTimerHandle retry_timer_;
 };
 
 }  // namespace ava::tui
