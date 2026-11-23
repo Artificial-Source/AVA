@@ -65,54 +65,27 @@ void LocalTuiDisplaySettings::shutdown() noexcept
 }
 
 ava::core::Result<ava::tui::TuiLocalDisplaySettingsResult> LocalTuiDisplaySettings::apply_loaded(ava::config::XdgPaths const& paths, TuiDisplaySettings loaded,
-                                                                                                 TuiDisplaySettingsWatchState watched, std::string status,
-                                                                                                 std::vector<std::string> output)
+                                                                                                 std::string status, std::vector<std::string> output)
 {
-  // `watched` was captured before `loaded`: do not re-read it here, or an edit
-  // arriving after this load could be acknowledged without ever being applied.
   if (auto applied = mermaid_->apply(loaded.mermaid); !applied)
     return std::unexpected(std::move(applied.error()));
   ava::tui::set_tui_config_theme(loaded.theme, loaded.custom_theme);
-  if (status == "display theme reloaded" || status == "display theme auto-reloaded")
+  if (status == "display theme reloaded")
   {
     auto const active = ava::tui::active_tui_theme();
     status += ": " + active.name + " (" + active.badge + ")";
   }
   effective_ = std::move(loaded);
-  watch_state_ = std::move(watched);
   return ava::tui::TuiLocalDisplaySettingsResult{.settings = presentation(paths), .status = std::move(status), .output = std::move(output)};
 }
 
 ava::core::Result<ava::tui::TuiLocalDisplaySettingsResult> LocalTuiDisplaySettings::reload(std::string status)
 {
   auto const paths = runtime::session_ts::crat(unlocked_session_)->paths();
-  auto watched = load_tui_display_settings_watch_state(paths);
-  if (!watched)
-    return std::unexpected(std::move(watched.error()));
   auto loaded = load_tui_display_settings(paths);
   if (!loaded)
     return std::unexpected(std::move(loaded.error()));
-  return apply_loaded(paths, std::move(*loaded), std::move(*watched), std::move(status));
-}
-
-ava::core::Result<std::optional<ava::tui::TuiLocalDisplaySettingsResult>> LocalTuiDisplaySettings::maybe_reload()
-{
-  auto const paths = runtime::session_ts::crat(unlocked_session_)->paths();
-  auto watched = load_tui_display_settings_watch_state(paths);
-  if (!watched)
-    return std::unexpected(std::move(watched.error()));
-  if (watch_state_ && !tui_display_settings_watch_state_changed(*watch_state_, *watched))
-    return std::optional<ava::tui::TuiLocalDisplaySettingsResult>{};
-
-  // Invalid edits leave both the effective presentation and watch baseline at
-  // their last-known-good values so a corrected same-path edit is retried.
-  auto loaded = load_tui_display_settings(paths);
-  if (!loaded)
-    return std::unexpected(std::move(loaded.error()));
-  auto applied = apply_loaded(paths, std::move(*loaded), std::move(*watched), "display theme auto-reloaded");
-  if (!applied)
-    return std::unexpected(std::move(applied.error()));
-  return std::optional<ava::tui::TuiLocalDisplaySettingsResult>{std::move(*applied)};
+  return apply_loaded(paths, std::move(*loaded), std::move(status));
 }
 
 ava::core::Result<ava::tui::TuiLocalDisplaySettingsResult> LocalTuiDisplaySettings::apply_action(std::string_view action)
@@ -146,13 +119,10 @@ ava::core::Result<ava::tui::TuiLocalDisplaySettingsResult> LocalTuiDisplaySettin
   auto status = output.empty() ? std::string("display settings updated") : output.front();
   if (auto const newline = status.find('\n'); newline != std::string::npos)
     status.erase(newline);
-  auto watched = load_tui_display_settings_watch_state(paths);
-  if (!watched)
-    return std::unexpected(std::move(watched.error()));
   auto loaded = load_tui_display_settings(paths);
   if (!loaded)
     return std::unexpected(std::move(loaded.error()));
-  return apply_loaded(paths, std::move(*loaded), std::move(*watched), std::move(status), std::move(output));
+  return apply_loaded(paths, std::move(*loaded), std::move(status), std::move(output));
 }
 
 }  // namespace ava::app

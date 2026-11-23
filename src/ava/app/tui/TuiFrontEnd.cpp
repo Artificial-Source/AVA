@@ -254,12 +254,6 @@ core::Result<tui::TuiLocalDisplaySettingsResult> TuiFrontEnd::on_reload_display_
   return display_settings_.reload();
 }
 
-// Poll watched display configuration; nullopt reports an unchanged file set.
-core::Result<std::optional<tui::TuiLocalDisplaySettingsResult>> TuiFrontEnd::on_maybe_reload_display_settings()
-{
-  return display_settings_.maybe_reload();
-}
-
 // Persist and apply one validated local display action.
 core::Result<tui::TuiLocalDisplaySettingsResult> TuiFrontEnd::on_local_display_settings_action(std::string_view action)
 {

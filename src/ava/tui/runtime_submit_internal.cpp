@@ -263,6 +263,9 @@ RuntimeSubmitOutcome RuntimeSubmitController::submit(std::optional<std::string> 
           {
             auto status = reloaded->status.empty() ? std::string("display theme reloaded") : reloaded->status;
             presentation_state_.apply_local_display_settings(std::move(reloaded->settings));
+            // Rebuild popups that show display values from the reloaded settings.
+            selectors_.synchronize_startup_overview();
+            settings_dialog_.rebase_after_display_reload();
             presentation_state_.publish_local_status(std::move(status));
           }
           else

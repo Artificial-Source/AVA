@@ -2,15 +2,11 @@
 // See docs/engineering/tui-architecture.md for the owner relationships.
 #pragma once
 
-#include "TuiTimerHandle.h"
 #include "ava/debug/print_members_on.h"
 #include "ava/tui/runtime.h"
 #include "ava/tui/runtime_state_internal.h"
-#include "ava/core/NoLogString.h"
 
-#include <chrono>
 #include <functional>
-#include <optional>
 #include <string>
 
 namespace ava::session {
@@ -24,33 +20,21 @@ class PendingAttachments;
 class TuiFrontEnd;
 class RuntimeRenderer;
 class SessionSelector;
-class TuiTimeoutHandler;
 
 // Session owns local action coordination used by idle and active input routing.
-// Every member, including timer callbacks, is TUI-thread-only. Frontend callbacks
-// perform backend operations; this controller updates display state through its owner.
-// All borrowed owners outlive it, and workers never access it. The final timer member
-// unregisters before the state it uses is destroyed; its timer registry must outlive it.
+// Every member is TUI-thread-only. Frontend callbacks perform backend operations;
+// this controller updates display state through its owner.
+// All borrowed owners outlive it, and workers never access it.
 class RuntimeActionController final
 {
  public:
-  // TUI thread: bind stable session owners; construction marks an initial display check due
-  // without invoking frontend callbacks or painting.
+  // TUI thread: bind stable session owners without invoking frontend callbacks or painting.
   RuntimeActionController(TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, Composer& draft_state, RuntimeRenderer& renderer,
                           SelectorHost& selectors, SessionSelector& session_selector, PendingAttachments& attachments);
-  // Not copyable: one controller handles local actions, and the timer targets its stable address.
+  // Not copyable: one controller handles local actions.
   RuntimeActionController(RuntimeActionController const&) = delete;
   RuntimeActionController& operator=(RuntimeActionController const&) = delete;
 
-  // TUI thread: attach the 500 ms timer once; it only marks display reload work due.
-  // The registry outlives this stable owner; maybe_reload_display_settings performs the check.
-  // Session supplies its control timer's epoch so their deadlines coincide every fifth tick.
-  void create_timers(TuiTimeoutHandler const& tui_timeout_handler, TuiTimerHandle::Clock::time_point epoch = TuiTimerHandle::Clock::now());
-  // TUI thread: consume initial or timer-marked work once; repeated calls without
-  // a due flag do not check. TerminalFailure means rendering has already failed.
-  // Applied updates display values without requesting a final frame, so callers can
-  // rebase/reapply any settings preview before requesting that frame.
-  [[nodiscard]] DisplaySettingsReloadPollOutcome maybe_reload_display_settings();
   // TUI thread: reset draft interaction and transient status, then clear text. Return
   // whether text changed so routing can decide whether Interrupt still applies.
   // Publish all editor fields before returning, including an empty draft's reset.
@@ -110,9 +94,6 @@ class RuntimeActionController final
   AVA_DEBUG_PRINT_MEMBERS_ON
 
  private:
-  // TUI timer callback: mark work due without calling the frontend or painting;
-  // Session services the flag at its ordered display-reload phase.
-  void mark_display_reload_due(TuiTimerHandle::Clock::time_point now);
   // Borrowed from the app; supplies callbacks for local settings, catalogs, clipboard and editor work.
   TuiFrontEnd& frontend_;
   // Borrowed from Session; display state, read as const and updated through its methods.
@@ -127,14 +108,6 @@ class RuntimeActionController final
   SessionSelector& session_selector_;
   // Borrowed from Session; staging owner; imported references and badges move together.
   PendingAttachments& attachments_;
-  // TUI-thread last reported reload failure; suppress repeated bells until a successful check.
-  std::optional<ava::core::NoLogString> last_display_reload_error_;
-  // TUI-thread discovery flag, initially true for the first check. Timer sets it; service
-  // consumes it before calling the frontend, so turns without a due flag do no extra work.
-  bool display_reload_due_ = true;
-  // TUI-thread repeating timer, destroyed first to retire callbacks before other state.
-  // The registry outlives this controller and its timer.
-  TuiTimerHandle display_reload_timer_;
 };
 
 }  // namespace ava::tui

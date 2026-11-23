@@ -250,16 +250,6 @@ enum class SubagentWorkspacePromoteOutcome
   PromotionUnavailable,
 };
 
-// Narrow TUI outcome for frontend-owned display settings polls.
-// Applied means the local owner delivered a fresh effective result; callers must not
-// infer applied/unchanged by comparing presentation values under an active overlay.
-enum class DisplaySettingsReloadPollOutcome
-{
-  TerminalFailure,
-  Unchanged,
-  Applied,
-};
-
 enum class TuiBranchSummaryPhase
 {
   Idle,

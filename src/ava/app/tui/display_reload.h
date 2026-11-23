@@ -8,7 +8,6 @@
 #include "ava/core/result.h"
 
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -33,9 +32,6 @@ class LocalTuiDisplaySettings final
   // Loads, validates, and applies the display document, returning only local
   // presentation values and caller-visible status/output.
   [[nodiscard]] ava::core::Result<ava::tui::TuiLocalDisplaySettingsResult> reload(std::string status = "display theme reloaded");
-  // Polls document freshness; nullopt means unchanged and a value means the
-  // newly loaded settings were applied even if their presentation is equal.
-  [[nodiscard]] ava::core::Result<std::optional<ava::tui::TuiLocalDisplaySettingsResult>> maybe_reload();
   // Persists one recognized display command/settings token and applies the
   // resulting document before returning its local presentation.
   [[nodiscard]] ava::core::Result<ava::tui::TuiLocalDisplaySettingsResult> apply_action(std::string_view action);
@@ -54,13 +50,11 @@ class LocalTuiDisplaySettings final
   // Build local presentation using paths captured by the enclosing operation, without reacquiring Session or mixing sessions' configuration roots.
   [[nodiscard]] ava::tui::TuiLocalDisplaySettings presentation(ava::config::XdgPaths const& paths) const;
   [[nodiscard]] ava::core::Result<ava::tui::TuiLocalDisplaySettingsResult> apply_loaded(ava::config::XdgPaths const& paths, TuiDisplaySettings loaded,
-                                                                                        TuiDisplaySettingsWatchState watched, std::string status,
-                                                                                        std::vector<std::string> output = {});
+                                                                                        std::string status, std::vector<std::string> output = {});
 
   // Non-owning reference to the live wrapper, which outlives the TUI and remains stable across Session replacement.
   runtime::session_ts const& unlocked_session_;
   TuiDisplaySettings effective_;
-  std::optional<TuiDisplaySettingsWatchState> watch_state_;
   // Shared ownership is required because the bridge's service callbacks retain
   // it while the local owner also applies settings and controls shutdown.
   std::shared_ptr<MermaidTuiBridge> mermaid_;

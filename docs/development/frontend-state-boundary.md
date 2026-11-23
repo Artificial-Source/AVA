@@ -78,7 +78,7 @@ Classes describe payload meaning, not merely the file containing a callback.
 | `on_toggle_mode` | A | `VoidResult`; display comes from canonical prompt metadata, including the sidebar mode. |
 | `on_cycle_reasoning`, `on_cycle_model` | A | `Result<std::string>` feedback, not authoritative labels. |
 | `on_reload_key_bindings` | U | `Result<TuiKeyBindings>` for local application. |
-| `on_reload_display_settings`, `on_maybe_reload_display_settings`, `on_local_display_settings_action` | U | Local effective results; poll absence means unchanged, presence means applied even when displayed values match, error preserves last-good state. |
+| `on_reload_display_settings`, `on_local_display_settings_action` | U | Local effective results; a result means applied even when displayed values match, error preserves last-good state. |
 | `model_selector_view`, `reasoning_selector_view`, `scoped_model_selector_view`, `session_selector_view` | D | Retained on-demand views; no eager model/scope subscription. |
 | `list_subagents`, `inspect_subagent`, `cancel_subagent`, `promote_subagent` | D | Owner-bound hidden IDs, historical inspector frames and narrow control outcomes. |
 | `on_open_fork_user_turn_selector`, `on_open_copy_user_turn_selector`, `on_read_user_turn_text` | D | Authorized history picker/exact-text access. |
@@ -296,7 +296,7 @@ result contracts are enumerated in **Seam contract** above.
 | `create_active_run_queues`; `on_submit` | Retained D/A controls and content; ordinary state/count members removed. | Content, Transition |
 | `on_attach_image`; `on_paste_clipboard_image`; `on_load_image_attachment`; `on_external_editor` | Retained D validated services; draft remains local U. | Protocol; `main_editor_input`, `main_paste_scrollback_attach` |
 | `on_toggle_mode`; `on_cycle_reasoning`; `on_cycle_model` | Migrated A success/error/feedback plus B projections. | Initialization, Statistics; `main_models_selectors` |
-| `on_reload_key_bindings`; `on_reload_display_settings`; `on_maybe_reload_display_settings`; `on_local_display_settings_action` | Local U, including explicit applied/unchanged/error semantics. | Local |
+| `on_reload_key_bindings`; `on_reload_display_settings`; `on_local_display_settings_action` | Local U, including explicit applied/error semantics. | Local |
 | `model_selector_view`; `scoped_model_selector_view`; `reasoning_selector_view`; `session_selector_view` | Retained D interactive lists; committed facts still use B projections. | Popup, Catalog |
 | `list_subagents`; `inspect_subagent`; `cancel_subagent`; `promote_subagent` | Retained D ownership/status/control/content protocol, not active-agent authority. | Protocol, Popup; `subagent_workspace` |
 | `on_open_fork_user_turn_selector`; `on_open_copy_user_turn_selector`; `on_read_user_turn_text` | Retained D authorized historical retrieval. | History |

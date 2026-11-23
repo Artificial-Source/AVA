@@ -109,9 +109,6 @@ class TuiSession final
   // TUI thread: translate summary completion/cancellation into session exit policy
   // without losing a terminal failure reported by the feature.
   bool stop_for_branch_summary(BranchSummaryOutcome outcome);
-  // TUI thread, presentation stage: rebase an open settings preview after a due
-  // backend reload, then invalidate the final overlay once. False means I/O failure.
-  bool maybe_reload_display_settings();
   // TUI thread: close the settings preview before opening the competing overview
   // so its snapshot reflects restored display settings.
   bool toggle_startup_overview();
@@ -132,9 +129,9 @@ class TuiSession final
   // TUI thread after due timers: consume at most 256 events, then attempt final
   // settlement. Return whether another turn can process accepted application work.
   [[nodiscard]] bool service_application_updates();
-  // TUI thread after run updates: consume feature failure/outcome flags, diagram
-  // readiness and eligible display reloads before decoding input. Never waits.
-  // Host prompts hold diagram/reload work; workspace failure is checked first.
+  // TUI thread after run updates: consume feature failure/outcome flags and diagram
+  // readiness before decoding input. Never waits.
+  // Host prompts hold diagram work; workspace failure is checked first.
   void service_presentations();
   // TUI thread after updates: poll at most 32 input results, including discarded
   // replies. True keeps the next wait nonblocking; closing input is drained only.

@@ -162,8 +162,6 @@ class TuiFrontEnd : public tui::TuiFrontEnd
   tui::StartupOverviewSnapshot read_startup_overview() const override;
   // Reload and apply display settings, returning the applied presentation or error.
   core::Result<tui::TuiLocalDisplaySettingsResult> on_reload_display_settings() override;
-  // Poll watched display settings; nullopt means no change and errors retain last-good presentation.
-  core::Result<std::optional<tui::TuiLocalDisplaySettingsResult>> on_maybe_reload_display_settings() override;
   // Persist and apply one validated display action or return its configuration error.
   core::Result<tui::TuiLocalDisplaySettingsResult> on_local_display_settings_action(std::string_view) override;
   // Join the branch-summary coordinator and display workers before TUI-owned state is torn down.

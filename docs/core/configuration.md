@@ -90,7 +90,7 @@ Defaults when keys are absent preserve historical behavior: automatic theme sele
 
 `mermaid` is optional and disabled by default. When enabled, `argv` must begin with an absolute application-owned helper path and remains bounded. Only completed assistant fenced blocks labelled `mermaid` are eligible. The helper receives literal diagram text for a presentation-only projection; disabled, pending, failed, or stale projection shows the original fence. The TUI never launches the subprocess, transcript/session/provider semantics are unchanged, and this is not full Mermaid support or an arbitrary renderer interface. Invalid automatic reload retains the last good display configuration.
 
-After editing `display.json` by hand, the interactive TUI automatically reloads the file without restarting. `/reload theme` is still available for an explicit retry or diagnostic. Invalid JSON, unsupported theme values, non-boolean `show_images`, or out-of-range/`float`/`string` `image_width_cells` values are reported with the config path, and the previous active presentation remains in use.
+The interactive TUI does not watch `display.json` or the custom theme files. After editing them by hand, run `/reload theme` or restart AVA. Invalid JSON, unsupported theme values, non-boolean `show_images`, or out-of-range/`float`/`string` `image_width_cells` values are reported with the config path, and the previous active presentation remains in use.
 
 Custom themes live under `$XDG_CONFIG_HOME/ava/themes/*.json`. AVA accepts a lean Pi-style file with `name`, optional `vars`, eight required color roles, and optional surface backgrounds:
 

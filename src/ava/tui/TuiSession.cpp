@@ -102,14 +102,11 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
   // Some members registered timers during initialization; the remaining owners
   // attach here. Registration never dispatches callbacks. Only TuiTimeoutHandler::expire
   // services due timers, after every member and attachment is ready at a stable address.
-  // Share an origin so the 500 ms reload deadline adds no wake between control
-  // ticks. Each timer still skips missed ticks independently after a slow turn.
-  auto const control_epoch = TuiTimerHandle::Clock::now();
   TuiTimeoutHandler const& tui_timeout_handler = timeout_handler_;
-  action_controller_.create_timers(tui_timeout_handler, control_epoch);
   subagent_workspace_.create_timers(tui_timeout_handler);
   mermaid_presentation_.register_completion_notifier(wakeup_);
 #if 0
+  auto const control_epoch = TuiTimerHandle::Clock::now();
   control_timer_ = tui_timeout_handler.create_timer(*this, &TuiSession::wake_for_control);
   control_timer_.arm_every(kControlObservationInterval, control_epoch);
 #endif
@@ -137,19 +134,6 @@ bool TuiSession::stop_for_branch_summary(BranchSummaryOutcome outcome)
   if (outcome == BranchSummaryOutcome::RenderFailed)
     terminal_write_failed_ = true;
   return outcome == BranchSummaryOutcome::RenderFailed || outcome == BranchSummaryOutcome::ExitReady;
-}
-
-bool TuiSession::maybe_reload_display_settings()
-{
-  auto const outcome = action_controller_.maybe_reload_display_settings();
-  if (outcome == DisplaySettingsReloadPollOutcome::TerminalFailure)
-    return false;
-  if (outcome != DisplaySettingsReloadPollOutcome::Applied)
-    return true;
-
-  settings_.rebase_after_display_reload();
-  // Paint exactly once after overlay staging so the first frame is the final staged state.
-  return renderer_.render();
 }
 
 bool TuiSession::toggle_startup_overview()
@@ -781,17 +765,11 @@ void TuiSession::service_presentations()
     return;
   }
   // A host prompt freezes these display changes until it retires. Skip the
-  // service calls themselves so completion and reload flags remain pending.
+  // service call itself so the completion flag remains pending.
   // Workspace failures above still end the session while the prompt owns input.
   if (prompt_coordinator_.has_active())
     return;
   if (mermaid_presentation_.service_if_changed() == MermaidServiceOutcome::RenderFailed)
-  {
-    apply_input_outcome(TuiInputOutcome::Failure);
-    return;
-  }
-  auto const display_eligible = !active_run_controller_.active() || (!subagent_workspace_.active() && renderer_.transcript().scroll_offset() == 0);
-  if (display_eligible && !maybe_reload_display_settings())
     apply_input_outcome(TuiInputOutcome::Failure);
 }
 

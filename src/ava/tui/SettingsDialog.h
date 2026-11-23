@@ -73,7 +73,7 @@ class SettingsDialog final
   // TUI thread: confirm a current Settings row through the frontend or return a
   // typed request/draft with its status. Preview is cleared before persistent changes.
   [[nodiscard]] SettingsDialogResult resolve(SelectListInputResult const& input);
-  // TUI thread: call after an Applied display reload, before final paint. Capture the
+  // TUI thread: call after a display reload (/reload theme), before final paint. Capture the
   // newly loaded baseline, then reapply preview and reselect by action identity.
   void rebase_after_display_reload();
   // TUI thread: report local preview/navigation lifetime; synchronize after host replacement.

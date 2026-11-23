@@ -145,7 +145,7 @@ struct DisplayPreviewTransaction
   void apply_theme_overlay() const;
   // Remove the temporary theme without changing the retained baseline or candidate.
   void clear_theme_overlay() const;
-  // After an applied external display reload: rebase on the settings now in snapshot and reapply the candidate onto it.
+  // After a display reload (/reload theme): rebase on the settings now in snapshot and reapply the candidate onto it.
   //
   // Always replaces the applied-settings baseline from the hydrated snapshot. A staged candidate is refreshed
   // when its action token still resolves against app-delivered options; otherwise the last-known-good overlay

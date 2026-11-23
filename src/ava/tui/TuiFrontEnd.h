@@ -202,11 +202,6 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // Reload and apply display settings, returning the effective presentation or error.
   virtual core::Result<TuiLocalDisplaySettingsResult> on_reload_display_settings() = 0;
 
-  // Optional local result is the explicit applied/unchanged signal from the frontend owner:
-  // nullopt = unchanged, some(result) = applied. unexpected = terminal apply/watch failure.
-  // The TUI action layer maps this to DisplaySettingsReloadPollOutcome and must not compare values.
-  virtual core::Result<std::optional<TuiLocalDisplaySettingsResult>> on_maybe_reload_display_settings() = 0;
-
   // Persists and applies a recognized display command or settings action on the TUI thread.
   virtual core::Result<TuiLocalDisplaySettingsResult> on_local_display_settings_action(std::string_view action) override = 0;
 

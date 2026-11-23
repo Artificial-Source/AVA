@@ -4,7 +4,6 @@
 #include "PendingAttachments.h"
 #include "SelectorHost.h"
 #include "SessionSelector.h"
-#include "TuiTimeoutHandler.h"
 #include "ava/tui/Composer.h"
 #include "ava/tui/TuiFrontEnd.h"
 #include "ava/tui/command_output.h"
@@ -20,7 +19,6 @@
 #include "ava/core/Application.h"
 
 #include <cerrno>
-#include <chrono>
 #include <csignal>
 #include <cstddef>
 #include <cstring>
@@ -34,9 +32,6 @@
 
 namespace ava::tui {
 namespace {
-
-// TUI discovery cadence; the timer only marks work so reload callbacks run in Session order.
-constexpr auto kDisplayReloadPollInterval = std::chrono::milliseconds(500);
 
 // TUI thread: describe an imported reference and active preview protocol without loading
 // image bytes; callers own the returned badge text.
@@ -116,60 +111,6 @@ RuntimeActionController::RuntimeActionController(TuiFrontEnd& frontend, RuntimeP
       session_selector_(session_selector),
       attachments_(attachments)
 {
-}
-
-void RuntimeActionController::create_timers(TuiTimeoutHandler const& tui_timeout_handler, TuiTimerHandle::Clock::time_point epoch)
-{
-#if 0
-  // Attach display discovery once before servicing this nonmoving controller.
-  ASSERT(!display_reload_timer_.armed());
-  if (display_reload_timer_.armed())
-    return;
-  display_reload_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeActionController::mark_display_reload_due);
-  display_reload_timer_.arm_every(kDisplayReloadPollInterval, epoch);
-#endif
-}
-
-void RuntimeActionController::mark_display_reload_due(TuiTimerHandle::Clock::time_point)
-{
-  display_reload_due_ = true;
-}
-
-DisplaySettingsReloadPollOutcome RuntimeActionController::maybe_reload_display_settings()
-{
-  if (!std::exchange(display_reload_due_, false))
-    return DisplaySettingsReloadPollOutcome::Unchanged;
-
-  // Preserve the frontend owner's optional result as the explicit applied/unchanged signal.
-  // Do not infer applied state by comparing presentation values (overlays can mask them).
-  auto reloaded = frontend_.on_maybe_reload_display_settings();
-  if (!reloaded)
-  {
-    auto status = reloaded.error().format();
-    if (last_display_reload_error_ && *last_display_reload_error_ == status)
-      return DisplaySettingsReloadPollOutcome::Unchanged;
-    last_display_reload_error_ = status;
-    static_cast<void>(core::Application::instance().terminal_context().beep());
-    {
-      presentation_state_.publish_local_status(std::move(status));
-    }
-    // Failure path keeps last-good presentation and still paints the status when possible.
-    return renderer_.render() ? DisplaySettingsReloadPollOutcome::Unchanged : DisplaySettingsReloadPollOutcome::TerminalFailure;
-  }
-  // A successful check ends error deduplication. Only an explicit applied result changes
-  // the loaded display values; Session rebases any Settings preview before final paint.
-  last_display_reload_error_.reset();
-  if (!*reloaded)
-    return DisplaySettingsReloadPollOutcome::Unchanged;
-
-  auto result = std::move(**reloaded);
-  auto status = result.status.empty() ? std::string("display theme auto-reloaded") : result.status;
-  {
-    presentation_state_.apply_local_display_settings(std::move(result.settings));
-    selectors_.synchronize_startup_overview();
-    presentation_state_.publish_local_status(std::move(status));
-  }
-  return DisplaySettingsReloadPollOutcome::Applied;
 }
 
 bool RuntimeActionController::clear_draft_for_interrupt()
