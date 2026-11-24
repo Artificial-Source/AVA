@@ -54,15 +54,15 @@ using Key = terminal::Key;
 // TUI thread: construct owners in header declaration order, then create their
 // timers. No callback may run until every borrowed target exists.
 TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_context, std::string const& initial_status_line, TuiTimeoutHandler& timeout_handler,
-                       TuiWakeup wakeup)
+                       TuiWakeup notify_wakeup)
     : frontend_(frontend),
       terminal_context_(terminal_context),
       timeout_handler_(timeout_handler),
-      wakeup_(std::move(wakeup)),
+      notify_wakeup_(std::move(notify_wakeup)),
       presentation_state_(frontend, initial_status_line),
       command_output_(presentation_state_),
       attachments_(presentation_state_),
-      plugin_ui_(wakeup_, presentation_state_),
+      plugin_ui_(notify_wakeup_, presentation_state_),
       renderer_(timeout_handler_, presentation_state_, draft_state_, &terminal_context),
       navigation_(presentation_state_, draft_state_, renderer_),
       selectors_(presentation_state_),
@@ -72,13 +72,13 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       branch_summary_(frontend, presentation_state_, selectors_, renderer_, terminal_context),
       prompt_stash_(presentation_state_, draft_state_, renderer_, selectors_, frontend.key_bindings(), attachments_),
       transcript_search_(presentation_state_, renderer_, navigation_, selectors_),
-      prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, timeout_handler_, wakeup_, &selectors_),
+      prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, timeout_handler_, notify_wakeup_, &selectors_),
       mermaid_presentation_(presentation_state_, renderer_, transcript_search_, frontend_.mermaid_bridge()),
       action_controller_(frontend, presentation_state_, draft_state_, renderer_, selectors_, session_selector_, attachments_),
       subagent_workspace_(presentation_state_, selectors_),
       session_transitions_(presentation_state_, draft_state_, renderer_, transcript_search_, subagent_workspace_, selectors_, attachments_,
                            command_session_grants_),
-      active_run_controller_(timeout_handler_, wakeup_, frontend, presentation_state_, renderer_, prompt_coordinator_, plugin_ui_, transcript_search_,
+      active_run_controller_(timeout_handler_, notify_wakeup_, frontend, presentation_state_, renderer_, prompt_coordinator_, plugin_ui_, transcript_search_,
                              subagent_workspace_, session_transitions_, mermaid_presentation_, attachments_, terminal_context),
       active_run_input_(presentation_state_, draft_state_, renderer_, prompt_stash_, navigation_, action_controller_, transcript_search_, subagent_workspace_,
                         active_run_controller_, command_output_, terminal_context),
@@ -104,7 +104,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
   // services due timers, after every member and attachment is ready at a stable address.
   TuiTimeoutHandler const& tui_timeout_handler = timeout_handler_;
   subagent_workspace_.create_timers(tui_timeout_handler);
-  mermaid_presentation_.register_completion_notifier(wakeup_);
+  mermaid_presentation_.register_completion_notifier(notify_wakeup_);
 #if 0
   auto const control_epoch = TuiTimerHandle::Clock::now();
   control_timer_ = tui_timeout_handler.create_timer(*this, &TuiSession::wake_for_control);
@@ -872,7 +872,7 @@ void TuiSession::flush()
     // work while draining these bytes; come back until the drain stops the session.
     static_cast<void>(service_input_batch());
     if (!stopping_)
-      wakeup_.notify();
+      notify_wakeup_.notify();
     return;
   }
   auto const application_pending = service_application_updates();
@@ -882,7 +882,7 @@ void TuiSession::flush()
     return;
   if (terminal_closing_)
   {
-    wakeup_.notify();
+    notify_wakeup_.notify();
     return;
   }
 
@@ -895,7 +895,7 @@ void TuiSession::flush()
   // Work that was left behind (bounded batches, keys buffered inside ncurses that do not
   // make the fd readable) gets another flush without sleeping.
   if (application_pending || input_pending || active_run_controller_.has_pending_updates())
-    wakeup_.notify();
+    notify_wakeup_.notify();
 }
 
 app::ExitCode TuiSession::shutdown(std::function<bool()> const& before_shutdown)

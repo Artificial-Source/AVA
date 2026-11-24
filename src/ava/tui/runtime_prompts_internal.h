@@ -275,8 +275,7 @@ class RuntimePromptCoordinator final
   WheelBurstGovernor wheel_governor_;
   // Weak wake handle; notify after enqueueing, cancellation, or completion so the
   // next application turn can acquire prompts or resume features they had held.
-  // A copy of TuiSession::wakeup_, created from notify_event in TuiFrontEnd::run.
-  TuiWakeup wakeup_;
+  TuiWakeup notify_wakeup_;     // A copy of TuiSession::notify_wakeup_.
   // TUI timer marks automatic discovery due every 100 ms while a question
   // offers it. The borrowed registry and stable target outlive both timers.
   TuiTimerHandle auto_resolution_timer_;

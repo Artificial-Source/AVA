@@ -35,7 +35,7 @@ class ActiveRunInbox final : public std::enable_shared_from_this<ActiveRunInbox>
   using FollowUpStarted = std::function<ava::core::VoidResult(TuiQueuedFollowUp const&)>;
 
   // TUI thread before endpoint creation: install a weak loop wake capability.
-  explicit ActiveRunInbox(TuiWakeup wakeup);
+  explicit ActiveRunInbox(TuiWakeup notify_wakeup);
   // Not copyable: retained producer callbacks share one mutex, event queue and final result.
   ActiveRunInbox(ActiveRunInbox const&) = delete;
   ActiveRunInbox& operator=(ActiveRunInbox const&) = delete;
@@ -100,8 +100,7 @@ class ActiveRunInbox final : public std::enable_shared_from_this<ActiveRunInbox>
   [[nodiscard]] ava::core::VoidResult follow_up_started(FollowUpStarted const& original, TuiQueuedFollowUp const& follow_up);
 
   // Immutable weak wake handle; retained producers store data before notifying the loop.
-  // A copy of ActiveRun::wakeup_, created from notify_event in TuiFrontEnd::run.
-  TuiWakeup wakeup_;
+  TuiWakeup notify_wakeup_;     // A copy of ActiveRun::wakeup_, created from notify_event in TuiFrontEnd::run.
   // Sole lock for event queue, context, accepting flag and final result across both threads.
   mutable std::mutex mutex_;
   // Event queue and received_any history; every access takes mutex_, with no internal lock.

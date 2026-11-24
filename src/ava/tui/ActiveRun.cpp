@@ -61,7 +61,7 @@ using runtime_commands::shell_helper_submission;
 using runtime_transcript::apply_assistant_turn_meta;
 using runtime_transcript::assistant_meta_for_snapshot;
 
-ActiveRun::ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
+ActiveRun::ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
                      RuntimeRenderer& renderer, RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui,
                      TranscriptSearchController& transcript_search, RuntimeSubagentWorkspaceController& subagent_workspace,
                      SessionTransitionCoordinator& transitions, RuntimeMermaidPresentationController& mermaid, PendingAttachments& attachments,
@@ -77,7 +77,7 @@ ActiveRun::ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wak
       mermaid_(mermaid),
       attachments_(attachments),
       terminal_context_(terminal_context),
-      wakeup_(std::move(wakeup)),
+      notify_wakeup_(std::move(notify_wakeup)),
       spinner_(std::bind_front(&ActiveRun::publish_spinner_frame, this))
 {
 }
@@ -176,7 +176,7 @@ bool ActiveRun::start(std::string submitted)
     std::vector<ava::session::ImageAttachmentRef> attachments;
     if (!operation_->is_command_submission)
       attachments = attachments_.take();
-    operation_->inbox = std::make_shared<ActiveRunInbox>(wakeup_);
+    operation_->inbox = std::make_shared<ActiveRunInbox>(notify_wakeup_);
     auto const supports_queue = !operation_->is_command_submission || is_compact_command(operation_->submitted);
     if (supports_queue)
       operation_->active_queues = frontend_.create_active_run_queues(operation_->inbox->envelope_sink());

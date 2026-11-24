@@ -55,9 +55,9 @@ class TuiSession final
   // TUI thread: construct once after terminal initialization. Members may register
   // timers on timeout_handler while being built, but only timeout_handler dispatches them.
   // Frontend, Context and timeout_handler outlive the session; status text is copied during initialization.
-  // Producers wake the TUI thread through copies of wakeup.
+  // Producers wake the TUI thread through copies of notify_wakeup.
   TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_context, std::string const& initial_status_line, TuiTimeoutHandler& timeout_handler,
-             TuiWakeup wakeup);
+             TuiWakeup notify_wakeup);
   // TUI thread: stop new worker requests and join active work while all feature
   // owners are still alive. This also covers exceptions.
   ~TuiSession();
@@ -193,7 +193,7 @@ class TuiSession final
   // Owner of the timers, borrowed for its registry and to stop it; it outlives this session and all feature timers.
   TuiTimeoutHandler& timeout_handler_;
   // Token copied for every producer; created from notify_event in TuiFrontEnd::run.
-  TuiWakeup wakeup_;
+  TuiWakeup notify_wakeup_;
   // TUI-owned display data; readers borrow const views and features update them through named operations.
   RuntimePresentationState presentation_state_;
   // TUI-thread output-modal policy shared by idle and active dispatch. Its current

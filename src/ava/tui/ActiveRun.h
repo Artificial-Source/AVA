@@ -55,7 +55,7 @@ class ActiveRun final
   // TUI thread: bind session owners and a spinner callback to this stable address.
   // All collaborators and the timer registry must survive shutdown and destruction.
   // Worker publications wake the TUI thread through copies of wakeup.
-  ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
+  ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
             RuntimeRenderer& renderer, RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui,
             TranscriptSearchController& transcript_search, RuntimeSubagentWorkspaceController& subagent_workspace, SessionTransitionCoordinator& transitions,
             RuntimeMermaidPresentationController& mermaid, PendingAttachments& attachments, terminal::Context& terminal_context);
@@ -246,8 +246,7 @@ class ActiveRun final
   // Session's terminal context outlives this owner; only the TUI thread uses it.
   terminal::Context& terminal_context_;
   // Weak wake handle copied into inboxes; producers store data before notifying the loop.
-  // A copy of TuiSession::wakeup_, created from notify_event in TuiFrontEnd::run.
-  TuiWakeup wakeup_;
+  TuiWakeup notify_wakeup_;     // A copy of TuiSession::notify_wakeup_, created from notify_event in TuiFrontEnd::run.
   // Absent while idle. Reset only after callback retirement and worker join.
   std::optional<Operation> operation_;
   // TUI timer binds this owner; stop it before operation reset or destruction.

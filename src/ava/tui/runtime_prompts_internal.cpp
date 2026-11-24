@@ -38,7 +38,7 @@ RuntimePromptCoordinator::RuntimePromptCoordinator(RuntimePresentationState& pre
       session_grants_(session_grants),
       renderer_(renderer),
       selectors_(selectors),
-      wakeup_(std::move(wakeup)) //,
+      notify_wakeup_(std::move(wakeup)) //,
 #if 0
       auto_resolution_timer_(tui_timeout_handler.create_timer(*this, &RuntimePromptCoordinator::mark_auto_resolution_due))
 #endif
@@ -600,7 +600,7 @@ PromptServiceOutcome RuntimePromptCoordinator::complete_permission(PermissionRes
   std::get<std::shared_ptr<PendingPermissionRequest>>(request)->complete(std::move(result));
   // Deferred plugin dialogs and spinner restart need an application turn even
   // when the released worker produces no event. Wake only after retiring the prompt.
-  wakeup_.notify();
+  notify_wakeup_.notify();
   return PromptServiceOutcome::Completed;
 }
 
@@ -611,7 +611,7 @@ PromptServiceOutcome RuntimePromptCoordinator::complete_question(QuestionResult 
   std::get<std::shared_ptr<PendingQuestionRequest>>(request)->complete(std::move(result));
   // A question can hold the same deferred work as a permission prompt. Do not
   // rely on the worker or the control timer to schedule its next application turn.
-  wakeup_.notify();
+  notify_wakeup_.notify();
   return PromptServiceOutcome::Completed;
 }
 
@@ -884,7 +884,7 @@ void RuntimePromptCoordinator::fail_pending_requests()
         break;
     }
   }
-  wakeup_.notify();
+  notify_wakeup_.notify();
 }
 
 RuntimePromptCoordinator::ClaimedPromptRequest RuntimePromptCoordinator::claim_pending_request_locked()
@@ -944,7 +944,7 @@ ava::core::Result<ava::permissions::PermissionResolutionDecision> RuntimePromptC
     request = std::make_shared<PendingPermissionRequest>(prompt);
     pending_permission_requests_.push_back(request);
   }
-  wakeup_.notify();
+  notify_wakeup_.notify();
   return request->await();
 }
 
@@ -966,7 +966,7 @@ ava::core::Result<ava::agent::QuestionAnswer> RuntimePromptCoordinator::request_
       return interrupted_question_result();
     pending_question_requests_.push_back(request);
   }
-  wakeup_.notify();
+  notify_wakeup_.notify();
   return request->await();
 }
 
