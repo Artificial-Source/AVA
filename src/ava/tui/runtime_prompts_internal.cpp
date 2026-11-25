@@ -556,7 +556,7 @@ bool RuntimePromptCoordinator::has_active() const noexcept
   return !std::holds_alternative<std::monostate>(active_request_);
 }
 
-bool RuntimePromptCoordinator::has_pending_requests() const
+bool RuntimePromptCoordinator::has_pending_requests() /*threadsafe-*/ const
 {
   std::lock_guard lock(prompt_request_mutex_);
   return !pending_permission_requests_.empty() || !pending_question_requests_.empty();
@@ -932,7 +932,7 @@ SearchInputPromptDispatchResult RuntimePromptCoordinator::dispatch_search_input_
   return SearchInputPromptDispatchResult::PromptServiced;
 }
 
-ava::core::Result<ava::permissions::PermissionResolutionDecision> RuntimePromptCoordinator::request_permission(ava::permissions::PermissionPrompt const& prompt)
+ava::core::Result<ava::permissions::PermissionResolutionDecision> RuntimePromptCoordinator::request_permission(ava::permissions::PermissionPrompt const& prompt) /*threadsafe-*/ const
 {
   // This worker share survives queue removal and keeps the response available
   // until the sole waiting resolver consumes it.
@@ -948,7 +948,7 @@ ava::core::Result<ava::permissions::PermissionResolutionDecision> RuntimePromptC
   return request->await();
 }
 
-ava::core::Result<ava::agent::QuestionAnswer> RuntimePromptCoordinator::request_question(ava::agent::QuestionPrompt const& prompt)
+ava::core::Result<ava::agent::QuestionAnswer> RuntimePromptCoordinator::request_question(ava::agent::QuestionPrompt const& prompt) /*threadsafe-*/ const
 {
   // Keep the closed-queue fast path: it must not copy a caller's callback.
   {
@@ -970,14 +970,18 @@ ava::core::Result<ava::agent::QuestionAnswer> RuntimePromptCoordinator::request_
   return request->await();
 }
 
+// The callback holds a const pointer: the worker threads that call it only get the /*threadsafe-*/ const interface.
 ava::permissions::PermissionResolver RuntimePromptCoordinator::permission_resolver()
 {
-  return std::bind_front(&RuntimePromptCoordinator::request_permission, this);
+  RuntimePromptCoordinator const* const self = this;
+  return std::bind_front(&RuntimePromptCoordinator::request_permission, self);
 }
 
+// The callback holds a const pointer: the worker threads that call it only get the /*threadsafe-*/ const interface.
 ava::agent::QuestionResolver RuntimePromptCoordinator::question_resolver()
 {
-  return std::bind_front(&RuntimePromptCoordinator::request_question, this);
+  RuntimePromptCoordinator const* const self = this;
+  return std::bind_front(&RuntimePromptCoordinator::request_question, self);
 }
 
 }  // namespace ava::tui

@@ -271,7 +271,10 @@ void TuiFrontEnd::on_before_tui_shutdown()
 }
 
 // Refresh lightweight branch/title presentation after a completed backend action.
-void TuiFrontEnd::settle_backend_action()
+//
+// Thread-safe: the only members used are the references unlocked_session_ and application_catalog_,
+// which are set by the constructor and never change; the objects they refer to do their own locking.
+void TuiFrontEnd::settle_backend_action() /*threadsafe-*/ const
 {
   static_cast<void>(runtime::refresh_git_branch(unlocked_session_));
   static_cast<void>(application_catalog_.refresh_titles(unlocked_session_));
@@ -483,7 +486,13 @@ interactive_internal::InteractiveResult TuiFrontEnd::run_queued_follow_up(Queued
 }
 
 // Execute one submitted line, reconcile backend catalogs, and return its TUI-only presentation projection.
-tui::TuiSubmitResult TuiFrontEnd::on_submit(std::string const& submitted, tui::TuiSubmitContext context)
+//
+// Thread-safe (called by the submission worker): the only members used are the references unlocked_session_
+// and application_catalog_, which are set by the constructor and never change; the objects they refer to do
+// their own locking. Everything else it calls is either static (using only its arguments) or
+// settle_backend_action, which is thread-safe for the same reason.
+// Do not read any other member here (e.g. display_settings_ or the session selector flags): the TUI thread writes those.
+tui::TuiSubmitResult TuiFrontEnd::on_submit(std::string const& submitted, tui::TuiSubmitContext context) /*threadsafe-*/ const
 {
   auto const request_hotkeys = interactive_internal::command_hotkeys_from_key_bindings(context.key_bindings);
   auto const permission_rule_store = runtime::session_ts::rat(unlocked_session_)->permission_rule_store();

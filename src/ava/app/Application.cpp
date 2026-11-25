@@ -361,7 +361,7 @@ void Application::run(int argc, char** argv)
   dispatch_runtime(std::get<RuntimeInvocation>(std::move(invocation)), ava::config::xdg_paths());
 }
 
-void Application::wait_for_shutdown(frontend::FrontEnd& frontend)
+void Application::wait_for_shutdown(frontend::FrontEnd const& frontend)
 {
   wait_for_shutdown_request();
   // Stop the frontend thread first: upon return from `terminate` the frontend thread is guaranteed

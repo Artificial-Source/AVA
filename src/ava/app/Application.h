@@ -93,7 +93,7 @@ class Application final : public core::Application
   //
   // Returns once frontend.terminate() returned, which means that the TUI thread left its event loop
   // and no longer dispatches events; the caller must still join that thread.
-  void wait_for_shutdown(frontend::FrontEnd& frontend);
+  void wait_for_shutdown(frontend::FrontEnd const& frontend);
 
   // Get the final exit code for main.
   ExitCode exit_code() const { return exit_code_; }

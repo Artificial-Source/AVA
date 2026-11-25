@@ -219,7 +219,7 @@ class ActiveRun final
   void finish_queues();
   // Worker entry: frontend outlives the joined call; shared inbox pins only transport.
   // Destroy backend callback scopes before storing the sole final result.
-  static void submit_worker(TuiFrontEnd& frontend, std::shared_ptr<ActiveRunInbox> inbox, std::string submitted, TuiSubmitContext context);
+  static void submit_worker(TuiFrontEnd const& frontend, std::shared_ptr<ActiveRunInbox> inbox, std::string submitted, TuiSubmitContext context);
 
   // Session borrow: TUI reads metadata/queues; the joined worker invokes on_submit.
   // Its lifetime must cover both threads through shutdown.

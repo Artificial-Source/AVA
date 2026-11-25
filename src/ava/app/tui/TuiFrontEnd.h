@@ -39,7 +39,7 @@ class TuiFrontEnd : public tui::TuiFrontEnd
   // Refresh title data when available and return the current session selector projection.
   tui::SelectListView session_selector_snapshot();
   // Refresh lightweight backend presentation after a completed application action.
-  void settle_backend_action();
+  void settle_backend_action() /*threadsafe-*/ const;
   // Open session_id through replacement authority without mutating the currently committed session.
   core::Result<runtime::session_ts> open_requested_session(std::string_view session_id) const;
   // Commit target_session_id and return status_prefix plus the selected identity, or an open/replace error.
@@ -173,7 +173,7 @@ class TuiFrontEnd : public tui::TuiFrontEnd
   // Capture exact queue and jobs authority for event_sink and bind its TUI callable transport.
   tui::TuiActiveRunQueues create_active_run_queues(event::EventEnvelopeSink event_sink) const override;
   // Execute submitted with request-local authority and reconcile application catalogs.
-  tui::TuiSubmitResult on_submit(std::string const& submitted, tui::TuiSubmitContext context) override;
+  tui::TuiSubmitResult on_submit(std::string const& submitted, tui::TuiSubmitContext context) /*threadsafe-*/ const override;
   // Resolve and import path into this Session's attachment store.
   core::Result<session::ImageAttachmentRef> on_attach_image(std::string const& path) const override;
   // Import a clipboard image using Session-captured store and process authority.

@@ -67,6 +67,11 @@ enum class SearchInputPromptDispatchResult
 
 // TuiSession owns this coordinator. Only the TUI thread accesses prompt views and
 // the active request; resolver workers enqueue under a mutex and wait for a result.
+//
+// Threads: every member function that is not marked /*threadsafe-*/ const is TUI-thread only.
+// Other threads reach this object only through the callbacks of permission_resolver() and question_resolver(),
+// which hold a const pointer and therefore can only call the /*threadsafe-*/ const request_permission and request_question,
+// and through auto_resolving_question(), which only gives const access.
 // A claim is the TUI's hold on that request: its worker remains blocked while TUI
 // callbacks can borrow the worker's stack, even if a result is already stored.
 // Close the queues, remove those callbacks, release the hold and join workers before
@@ -130,14 +135,14 @@ class RuntimePromptCoordinator final
   // TUI thread: test whether a request is still held, even after its view is cleared.
   [[nodiscard]] bool has_active() const noexcept;
   // Either thread: synchronized queue readiness, separate from TUI-only active claim state.
-  [[nodiscard]] bool has_pending_requests() const;
+  [[nodiscard]] bool has_pending_requests() /*threadsafe-*/ const;
   // TUI thread: choose a queued prompt under the mutex, then invoke either prompt
   // startup or search after unlocking. A request queued during search waits for
   // a later prompt check; this retained key can never answer that new prompt.
   [[nodiscard]] SearchInputPromptDispatchResult dispatch_search_input_with_prompt_precedence(std::function<bool()> const& dispatch_search_input,
                                                                                              std::function<bool()> stop_requested = {},
                                                                                              std::function<void()> before_prompt = {});
-  // Either thread: prepare a shared endpoint, swap ownership under its mutex,
+  // Only called by the TUI thread: prepare a shared endpoint, swap ownership under its mutex,
   // and destroy the replaced target unlocked. Empty replacement does not allocate.
   // In-flight copies may still run; captured owners must survive those invocations.
   void set_audit_sink(ava::event::RuntimeEventSink sink);
@@ -156,11 +161,11 @@ class RuntimePromptCoordinator final
 
   // Worker thread: construct and enqueue under the queue lock, notify after unlock,
   // then wait without retaining the queue mutex. The coordinator must outlive the call.
-  [[nodiscard]] ava::core::Result<ava::permissions::PermissionResolutionDecision> request_permission(ava::permissions::PermissionPrompt const& prompt);
+  [[nodiscard]] ava::core::Result<ava::permissions::PermissionResolutionDecision> request_permission(ava::permissions::PermissionPrompt const& prompt) /*threadsafe-*/ const;
   // Worker thread: copy the callback-bearing prompt outside the queue mutex, then
   // recheck acceptance before enqueueing. Closure during copying returns interruption.
   // Retain a worker share until resolution and retirement of borrowed TUI callbacks.
-  [[nodiscard]] ava::core::Result<ava::agent::QuestionAnswer> request_question(ava::agent::QuestionPrompt const& prompt);
+  [[nodiscard]] ava::core::Result<ava::agent::QuestionAnswer> request_question(ava::agent::QuestionPrompt const& prompt) /*threadsafe-*/ const;
   // TUI thread with prompt_request_mutex_: decline closed queues, otherwise prefer
   // permission over question FIFO. Claim before unlocking so cancellation cannot
   // release the worker early; cleanup reentry must not claim interrupted requests.
@@ -238,9 +243,11 @@ class RuntimePromptCoordinator final
   mutable std::mutex prompt_request_mutex_;
   // Under queue mutex: shared requests stay alive for blocked permission workers
   // and take priority over queued questions when the TUI chooses its next prompt.
-  std::deque<std::shared_ptr<PendingPermissionRequest>> pending_permission_requests_;
+  // Mutable because the /*threadsafe-*/ const request_permission enqueues.
+  mutable std::deque<std::shared_ptr<PendingPermissionRequest>> pending_permission_requests_;
   // Under queue mutex: shared requests keep questions alive alongside their waiting workers.
-  std::deque<std::shared_ptr<PendingQuestionRequest>> pending_question_requests_;
+  // Mutable because the /*threadsafe-*/ const request_question enqueues.
+  mutable std::deque<std::shared_ptr<PendingQuestionRequest>> pending_question_requests_;
   // Under queue mutex: the TUI accepts requests between open_admission() and stop.
   bool accept_prompt_requests_ = false;
   // Under queue mutex: cancellation asks TUI service to release its active request;

@@ -137,7 +137,7 @@ bool ActiveRun::render()
   return renderer_.render();
 }
 
-void ActiveRun::submit_worker(TuiFrontEnd& frontend, std::shared_ptr<ActiveRunInbox> inbox, std::string submitted, TuiSubmitContext context)
+void ActiveRun::submit_worker(TuiFrontEnd const& frontend, std::shared_ptr<ActiveRunInbox> inbox, std::string submitted, TuiSubmitContext context)
 {
   ActiveRunResult final_result{TuiSubmitResult{}};
   {
@@ -222,7 +222,7 @@ bool ActiveRun::start(std::string submitted)
         .image_attachments = std::move(attachments),
         .key_bindings = frontend_.key_bindings()};
     operation_->worker = ava::core::make_async(
-        "tui_submit", std::bind_front(&ActiveRun::submit_worker, std::ref(frontend_), operation_->inbox, operation_->submitted, std::move(context)));
+        "tui_submit", std::bind_front(&ActiveRun::submit_worker, std::cref(frontend_), operation_->inbox, operation_->submitted, std::move(context)));
     spinner_.start(snapshot.spinner_frame);
     spinner_active_ = true;
     return true;

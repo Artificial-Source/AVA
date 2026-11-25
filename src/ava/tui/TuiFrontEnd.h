@@ -66,8 +66,10 @@ class TuiFrontEnd : public frontend::FrontEnd,
 
  public:
   // The `const` interface of these handlers mean "thread-safe", not necessarily const.
-  TuiTerminalInputHandler const& terminal_input_handler() const { return terminal_input_handler_; }
-  TuiNotificationHandler const& notification_handler() const { return notification_handler_; }
+  TuiTerminalInputHandler const& terminal_input_handler() /*threadsafe-*/ const { return terminal_input_handler_; }
+  TuiNotificationHandler const& notification_handler() /*threadsafe-*/ const { return notification_handler_; }
+  // TUI thread only: the handler's non-thread-safe interface, such as registering clients.
+  TuiNotificationHandler& notification_handler() { return notification_handler_; }
   TuiTimeoutHandler const& timeout_handler() const { return timeout_handler_; }
 
   // Return true when called by the TUI thread: the thread that called `run`.
@@ -226,7 +228,7 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // Execute submitted with request-local context and return presentation-only output.
   // Submission worker: context owns this request's endpoints. The frontend
   // outlives the joined call; return only after backend callback scopes retire.
-  virtual TuiSubmitResult on_submit(std::string const& submitted, TuiSubmitContext context) = 0;
+  virtual TuiSubmitResult on_submit(std::string const& submitted, TuiSubmitContext context) /*threadsafe-*/ const = 0;
   // TUI thread: ask the application to validate and import the path before staging its returned attachment reference.
   virtual core::Result<session::ImageAttachmentRef> on_attach_image(std::string const& path) const = 0;
   // Import a clipboard image; nullopt means no supported image was available.
@@ -276,7 +278,7 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // Blocks until the TUI thread acknowledged the termination; after that it dispatches no more events.
   // Must not be called from the TUI thread. Calling it before run() started is fine: run() then leaves
   // its loop at the first wait. Calling it again returns immediately.
-  void terminate() override;
+  void terminate() /*threadsafe-*/ const override;
 
   // TUI thread: borrow startup presentation while this frontend lives; workers
   // receive request-local copies instead of sharing this reference.

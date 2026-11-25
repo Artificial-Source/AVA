@@ -296,7 +296,9 @@ app::ExitCode TuiFrontEnd::run()
   }
 }
 
-void TuiFrontEnd::terminate()
+// Thread-safe: the only member used is event_loop_, which is set by the constructor and never changes,
+// and EventLoop::terminate is meant to be called by a thread other than the one running the loop.
+void TuiFrontEnd::terminate() /*threadsafe-*/ const
 {
   DoutEntering(dc::notice, "TuiFrontEnd::terminate()");
   event_loop_->terminate();
