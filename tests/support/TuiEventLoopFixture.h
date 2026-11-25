@@ -26,7 +26,7 @@ namespace tui_test_support {
 // services timer callbacks itself and creates no worker.
 //
 // Like TuiFrontEnd::run, the constructor attaches the TuiTimeoutHandler: the constructing thread becomes the TUI thread
-// (TuiRunningTimers::is_tui_thread), and a timer started on another thread notifies the timer-started Event, which only
+// (TuiFrontEnd::is_tui_thread), and a timer started on another thread notifies the timer-started Event, which only
 // ends a wait without counting as a notification.
 class TuiEventLoopFixture
 {

@@ -1,5 +1,6 @@
 #include "sys.h"
 #include "TuiRunningTimers.h"
+#include "TuiFrontEnd.h"                // TuiFrontEnd::is_tui_thread.
 #include "utils/sorted_vector_insert.h"
 #include "utils/macros.h"
 #include "debug.h"
@@ -16,8 +17,6 @@ bool expires_before(TuiRunningTimers::Entry const& lhs, TuiRunningTimers::Entry 
 
 } // namespace
 
-std::thread::id TuiRunningTimers::s_tui_thread_;
-
 //static
 TuiRunningTimers::Clock::time_point TuiRunningTimers::expiration_point_after(Clock::duration interval, Clock::time_point now)
 {
@@ -30,7 +29,6 @@ TuiRunningTimers::Clock::time_point TuiRunningTimers::expiration_point_after(Clo
 
 void TuiRunningTimers::attach(TuiWakeup wakeup)
 {
-  s_tui_thread_ = std::this_thread::get_id();
   wakeup_ = std::move(wakeup);
 }
 
@@ -53,7 +51,7 @@ TuiWakeup TuiRunningTimers::add(TuiTimer* timer, Clock::duration interval, Clock
   {
     sleeping_until_ = expiration_point;
     // The TUI thread is awake when it starts a timer itself, and calls `expire` or `next_deadline` before it sleeps again.
-    if (std::this_thread::get_id() != s_tui_thread_)
+    if (!TuiFrontEnd::is_tui_thread())
       return wakeup_;
   }
 
@@ -134,7 +132,7 @@ std::optional<TuiRunningTimers::Clock::time_point> TuiRunningTimers::record_slee
 void TuiRunningTimers::set_wakeup_if_required(TuiWakeup& wakeup)
 {
   // The TUI thread is awake when it starts a timer itself, and calls `expire` or `next_deadline` before it sleeps again.
-  if (std::this_thread::get_id() == s_tui_thread_)
+  if (TuiFrontEnd::is_tui_thread())
     return;
 
   // The TUI thread will call `expire` after this wakeup, which records a new sleeping_until.

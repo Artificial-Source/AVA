@@ -160,6 +160,9 @@ TuiFrontEnd::TuiFrontEnd(runtime::session_ts& unlocked_session, ApplicationCatal
       display_settings_(LocalTuiDisplaySettings::create(unlocked_session)),
       application_catalog_(application_catalog)
 {
+  // Temporarily set the s_tui_thread_ to the thread ID of the main thread (that creates the TuiFrontEnd)
+  // so that it can access the TuiFrontEnd for initialization before starting the TUI thread.
+  s_tui_thread_ = std::this_thread::get_id();
 }
 
 // Project the current catalog and application-owned selector preferences without backend I/O.

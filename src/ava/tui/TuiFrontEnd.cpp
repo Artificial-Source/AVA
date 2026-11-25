@@ -152,12 +152,16 @@ void TuiFrontEnd::set_tui_session(TuiSession* session)
   notification_handler_.set_tui_session(session);
 }
 
+//static
+std::thread::id TuiFrontEnd::s_tui_thread_;
+
 // Enter the private composer implementation after the application has registered frontend data.
 app::ExitCode TuiFrontEnd::run()
 {
   DoutEntering(dc::notice, "TuiFrontEnd::run()");
   using EventLoop = utils::threading::EventLoop;
   EventLoop& event_loop = *event_loop_;
+  s_tui_thread_ = std::this_thread::get_id();
 
   try
   {

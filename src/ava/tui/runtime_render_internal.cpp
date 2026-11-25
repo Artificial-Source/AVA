@@ -15,6 +15,9 @@
 #include <string>
 #include <utility>
 #include "debug.h"
+#if CW_DEBUG
+#include "ava/tui/TuiFrontEnd.h"                // TuiFrontEnd::is_tui_thread.
+#endif
 
 namespace ava::tui {
 std::pair<std::size_t, std::size_t> terminal_size()
@@ -163,7 +166,7 @@ void RuntimeRenderer::scrollbar_timed_out()
 {
   // Paranoia check: TuiTimeoutHandler::expire calls this callback, and only the TUI thread calls `expire`.
   // The single-threaded use of scrollbar_shown_ depends on that (see its declaration).
-  ASSERT(TuiRunningTimers::is_tui_thread());
+  ASSERT(TuiFrontEnd::is_tui_thread());
   scrollbar_.hide();
   scrollbar_shown_ = false;
 }
@@ -172,7 +175,7 @@ void RuntimeRenderer::autoscroll_due()
 {
   // Paranoia check: TuiTimeoutHandler::expire calls this callback, and only the TUI thread calls `expire`.
   // The selection state relies on that to start and stop autoscroll_timer_ (see its edge_autoscroll_running_).
-  ASSERT(TuiRunningTimers::is_tui_thread());
+  ASSERT(TuiFrontEnd::is_tui_thread());
   // Preparing the authority clears the selection, which stops autoscroll_timer_, when the layout became unusable.
   auto const authority_ready = prepare_transcript_selection_authority();
   auto const before = transcript_.scroll_offset();
@@ -376,7 +379,7 @@ void RuntimeRenderer::transcript_scrolled()
 {
   // Only call transcript_scrolled from the TUI thread, the thread that also calls scrollbar_timed_out.
   // The single-threaded use of scrollbar_shown_ depends on that (see its declaration).
-  ASSERT(TuiRunningTimers::is_tui_thread());
+  ASSERT(TuiFrontEnd::is_tui_thread());
   scrollbar_.update();
   if (scrollbar_shown_)
   {
@@ -417,7 +420,7 @@ void RuntimeRenderer::reset_for_session_transition()
   transcript_.reset_for_session_transition();
   // Only call reset_for_session_transition from the TUI thread, the thread that also calls scrollbar_timed_out.
   // The single-threaded use of scrollbar_shown_ depends on that (see its declaration).
-  ASSERT(TuiRunningTimers::is_tui_thread());
+  ASSERT(TuiFrontEnd::is_tui_thread());
   if (scrollbar_shown_)
   {
     // On the TUI thread this stops the timer before it can call scrollbar_timed_out.

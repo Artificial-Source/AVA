@@ -11,6 +11,9 @@
 #ifdef CWDEBUG
 #include "cwds/debug_ostream_operators.h"
 #endif
+#if CW_DEBUG
+#include "ava/tui/TuiFrontEnd.h"           // TuiFrontEnd::is_tui_thread()
+#endif
 
 namespace ava::tui {
 #if CW_DEBUG
@@ -49,7 +52,7 @@ void TuiTimer::force_idle() /*threadsafe-*/ const
 void TuiTimer::start(Clock::duration interval, bool periodic)
 {
 #if CW_DEBUG
-  bool const is_tui_thread = TuiRunningTimers::is_tui_thread();
+  bool const is_tui_thread = TuiFrontEnd::is_tui_thread();
 #endif
   State current_state = state_.load();
   if (AI_UNLIKELY(is_terminating(current_state)))
@@ -164,7 +167,7 @@ std::function<void()> TuiTimer::release_callback()
   // returned. Therefore this state tells which of the two cases below applies for the duration of this call.
   State const state = state_.load();
 #if CW_DEBUG
-  bool const is_tui_thread = TuiRunningTimers::is_tui_thread();
+  bool const is_tui_thread = TuiFrontEnd::is_tui_thread();
 
   // A running timer can not have its callback taken away: call `force_idle` first.
   // From the callback of this timer, call `stop` first when the timer is running (periodic, or restarted by the callback).
@@ -189,7 +192,7 @@ utils::FuzzyBool TuiTimer::not_running(utils::Badge<TuiTimeoutHandler>, timer::S
 {
   state_out = state_.load();
 #if CW_DEBUG
-  bool const is_tui_thread = TuiRunningTimers::is_tui_thread();
+  bool const is_tui_thread = TuiFrontEnd::is_tui_thread();
   // This function should only be called from inside the callback.
   ASSERT(is_tui_thread && is_inside_callback(state_out));
 #endif

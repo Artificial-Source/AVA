@@ -14,6 +14,9 @@
 #include <limits>
 #include <utility>
 #include "debug.h"
+#if CW_DEBUG
+#include "ava/tui/TuiFrontEnd.h"           // TuiFrontEnd::is_tui_thread()
+#endif
 
 namespace ava::tui {
 namespace {
@@ -1148,7 +1151,7 @@ void RuntimeTranscriptSelectionState::start_edge_autoscroll()
   // Only start edge autoscroll from the TUI thread, the thread that also calls the callback of edge_autoscroll_timer_.
   // From another thread, the flag update could interleave with that callback stopping the timer.
   // Pass the mouse event to the TUI thread and handle it there.
-  ASSERT(TuiRunningTimers::is_tui_thread());
+  ASSERT(TuiFrontEnd::is_tui_thread());
   if (edge_autoscroll_running_)
     return;
   edge_autoscroll_timer_.start(kEdgeAutoscrollInterval, true);
@@ -1160,7 +1163,7 @@ void RuntimeTranscriptSelectionState::stop_edge_autoscroll() noexcept
   // Only stop edge autoscroll from the TUI thread, the thread that also calls the callback of edge_autoscroll_timer_.
   // From another thread, stop() could be too late to prevent a callback that is about to run.
   // Retire the selection or drag on the TUI thread instead.
-  ASSERT(TuiRunningTimers::is_tui_thread());
+  ASSERT(TuiFrontEnd::is_tui_thread());
   if (!edge_autoscroll_running_)
     return;
   // Returns false only when called from the callback itself; then the timer becomes idle when that returns.

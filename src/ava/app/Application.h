@@ -103,7 +103,7 @@ class Application final : public core::Application
 
  private:
   // Implementation of core::Application::tui_frontend().
-  tui::TuiFrontEnd& get_tui_frontend() override;
+  tui::TuiFrontEnd& get_tui_frontend() override final;
 
   void dispatch_immediate(ImmediateInvocation const& command);
   // Run the `ava connect` invocation command, storing the credential below paths.

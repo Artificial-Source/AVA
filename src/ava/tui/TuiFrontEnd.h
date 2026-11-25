@@ -57,6 +57,9 @@ class TuiFrontEnd : public frontend::FrontEnd,
   TuiNotificationHandler notification_handler_;
   TuiTimeoutHandler timeout_handler_;
 
+  // Set once by TuiFrontEnd::run.
+  static std::thread::id s_tui_thread_;
+
  private:
   //FIXME: setting a TuiSession* is a hack. This function should be removed.
   void set_tui_session(TuiSession* session);
@@ -66,6 +69,9 @@ class TuiFrontEnd : public frontend::FrontEnd,
   TuiTerminalInputHandler const& terminal_input_handler() const { return terminal_input_handler_; }
   TuiNotificationHandler const& notification_handler() const { return notification_handler_; }
   TuiTimeoutHandler const& timeout_handler() const { return timeout_handler_; }
+
+  // Return true when called by the TUI thread: the thread that called `run`.
+  static bool is_tui_thread() { return s_tui_thread_ == std::this_thread::get_id(); }
 
  private:
   // The event loop of the TUI thread. Created with the frontend so that it exists before run() first waits on it

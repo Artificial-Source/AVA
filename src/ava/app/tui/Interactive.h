@@ -35,7 +35,12 @@ class Interactive
               tui::TuiRuntimeOptions&& options);
 
   // Accessors.
-  TuiFrontEnd& tui_frontend() { return tui_frontend_; }
+  TuiFrontEnd& tui_frontend()
+  {
+    // Non-const access is only allowed by the TUI thread.
+    ASSERT(tui::TuiFrontEnd::is_tui_thread());
+    return tui_frontend_;
+  }
   BranchSummary& branch_summary() { return branch_summary_; }
   ApplicationCatalogCoordinator& application_catalog() { return application_catalog_; }
 

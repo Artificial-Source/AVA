@@ -45,7 +45,6 @@ class TuiRunningTimers
   bool stopped_ = false;
   // Set by attach; created from timer_started_event in TuiFrontEnd::run.
   TuiWakeup wakeup_;
-  static std::thread::id s_tui_thread_;
 
   // Return the time point that lies interval after now, without overflowing.
   //
@@ -58,9 +57,6 @@ class TuiRunningTimers
 
  public:
   TuiRunningTimers() = default;
-
-  // Return true when called by the TUI thread: the thread that called `attach`.
-  static bool is_tui_thread() { return s_tui_thread_ == std::this_thread::get_id(); }
 
   // Record the calling thread as the TUI thread, and wakeup as the way to wake it up when another thread adds a timer that expires earlier.
   void attach(TuiWakeup wakeup);
