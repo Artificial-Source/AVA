@@ -54,7 +54,7 @@ using Key = terminal::Key;
 // TUI thread: construct owners in header declaration order, then create their
 // timers. No callback may run until every borrowed target exists.
 TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_context, std::string const& initial_status_line, TuiTimeoutHandler& timeout_handler,
-                       TuiWakeup notify_wakeup)
+                       TuiWakeup&& notify_wakeup)
     : frontend_(frontend),
       terminal_context_(terminal_context),
       timeout_handler_(timeout_handler),
@@ -72,7 +72,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       branch_summary_(frontend, presentation_state_, selectors_, renderer_, terminal_context),
       prompt_stash_(presentation_state_, draft_state_, renderer_, selectors_, frontend.key_bindings(), attachments_),
       transcript_search_(presentation_state_, renderer_, navigation_, selectors_),
-      prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, timeout_handler_, notify_wakeup_, &selectors_),
+      prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, notify_wakeup_, &selectors_),
       mermaid_presentation_(presentation_state_, renderer_, transcript_search_, frontend_.mermaid_bridge()),
       action_controller_(frontend, presentation_state_, draft_state_, renderer_, selectors_, session_selector_, attachments_),
       subagent_workspace_(presentation_state_, selectors_),

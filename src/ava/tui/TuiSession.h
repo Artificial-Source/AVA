@@ -57,7 +57,7 @@ class TuiSession final
   // Frontend, Context and timeout_handler outlive the session; status text is copied during initialization.
   // Producers wake the TUI thread through copies of notify_wakeup.
   TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_context, std::string const& initial_status_line, TuiTimeoutHandler& timeout_handler,
-             TuiWakeup notify_wakeup);
+             TuiWakeup&& notify_wakeup);
   // TUI thread: stop new worker requests and join active work while all feature
   // owners are still alive. This also covers exceptions.
   ~TuiSession();

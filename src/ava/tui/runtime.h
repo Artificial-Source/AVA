@@ -217,6 +217,8 @@ struct TuiSubmitContext
   std::string request_id;
   ava::permissions::PermissionResolver permission_resolver;
   ava::agent::QuestionResolver question_resolver;
+  // Triggers the AutoResolvingQuestion of the prompt coordinator; callable from any thread. Becomes CommandRequest::wake_frontend.
+  std::function<void()> wake_frontend;
   ava::event::RuntimeEventSink event_sink;
   std::function<bool()> cancel_requested;
   std::function<ava::core::Result<std::vector<std::string>>()> take_steering_messages;

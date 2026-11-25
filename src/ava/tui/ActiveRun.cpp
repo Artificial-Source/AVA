@@ -208,6 +208,7 @@ bool ActiveRun::start(std::string submitted)
         .request_id = std::move(request_id),
         .permission_resolver = prompt_coordinator_.permission_resolver(),
         .question_resolver = prompt_coordinator_.question_resolver(),
+        .wake_frontend = [&client = prompt_coordinator_.auto_resolving_question()]() { client.trigger(); },
         .event_sink = operation_->inbox->event_sink(),
         .cancel_requested = std::move(cancel_requested),
         .take_steering_messages =

@@ -4,7 +4,7 @@
 
 #include "PendingPermissionRequest.h"
 #include "PendingQuestionRequest.h"
-#include "TuiTimerHandle.h"
+#include "AutoResolvingQuestion.h"
 #include "TuiWakeup.h"
 #include "runtime_render_internal.h"
 #include "ava/debug/print_members_on.h"
@@ -14,7 +14,6 @@
 #include "ava/permissions/permission.h"
 #include "ava/core/result.h"
 
-#include <chrono>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -32,8 +31,6 @@ class TuiFrontEnd;
 class SelectorHost;
 class RuntimeRenderer;
 class TuiSessionGrantRegistry;
-
-class TuiTimeoutHandler;
 
 namespace runtime_input {
 struct RuntimeInput;
@@ -79,16 +76,16 @@ enum class SearchInputPromptDispatchResult
 class RuntimePromptCoordinator final
 {
  public:
-  // TUI thread: bind session collaborators and member timers before accepting requests.
-  // The optional selector and timer registry must outlive this stable callback target.
+  // TUI thread: bind session collaborators before accepting requests.
+  // The optional selector must outlive this stable callback target.
   // Prompt requests from workers wake the TUI thread through copies of wakeup.
   RuntimePromptCoordinator(RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants, RuntimeRenderer& renderer,
-                           TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, SelectorHost* selectors = nullptr);
-  // Not copyable: one owner releases active requests, and resolver/timer callbacks retain its address.
+                           TuiWakeup wakeup, SelectorHost* selectors = nullptr);
+  // Not copyable: one owner releases active requests, and resolver callbacks and auto_resolving_question_ retain its address.
   RuntimePromptCoordinator(RuntimePromptCoordinator const&) = delete;
   RuntimePromptCoordinator& operator=(RuntimePromptCoordinator const&) = delete;
 
-  // TUI thread after resolver workers join: shut down residual UI state and timers.
+  // TUI thread after resolver workers join: shut down residual UI state.
   // The destructor alone cannot make outstanding raw-this resolver calls safe.
   ~RuntimePromptCoordinator();
 
@@ -97,7 +94,7 @@ class RuntimePromptCoordinator final
   // Reopen only after prior submission workers and active TUI prompts are gone.
   void open_admission();
   // TUI teardown stops new requests, releases the active request with prepared
-  // cancellation, clears audit/screen data and cancels timers before destruction.
+  // cancellation, and clears audit/screen data before destruction.
   void shutdown();
   // TUI setup: return a raw-this callback for workers. Its callers must finish before
   // coordinator destruction; a closed queue returns Deny without waiting.
@@ -113,10 +110,10 @@ class RuntimePromptCoordinator final
   // claim is serviced first. Retained stop callbacks must bind stable owners that
   // outlive the claim; the before hook runs synchronously after the queue unlocks.
   [[nodiscard]] PromptServiceOutcome start_pending(std::function<bool()> stop_requested = {}, std::function<void()> before_prompt = {});
-  // TUI thread: check automatic question completion before stop/signal cancellation.
-  // Timers mark work due; this method invokes callbacks while the claim is held.
+  // TUI thread: on stop/signal, check automatic question completion before cancelling.
+  // This method invokes callbacks while the claim is held.
   [[nodiscard]] PromptServiceOutcome service();
-  // TUI thread: recheck automatic completion before a retained key, then route only
+  // TUI thread: check stop/signal cancellation before a retained key, then route only
   // to the current prompt. Permission Escape returns with its claim still held.
   [[nodiscard]] PromptServiceOutcome handle_input(runtime_input::RuntimeInput const& input);
   // TUI input stage, only after the real decoder reports Empty: flush remaining
@@ -128,6 +125,10 @@ class RuntimePromptCoordinator final
   // TUI thread: normal cancellation checks a ready automatic answer first. Shutdown
   // uses the prepared result and retires callbacks before releasing the worker.
   [[nodiscard]] PromptServiceOutcome cancel_active(PromptCancelReason reason);
+  // The client that answers the active question once its auto_resolve check is true.
+  //
+  // Its /*threadsafe-*/ const trigger() may be called from any thread while this coordinator exists.
+  AutoResolvingQuestion const& auto_resolving_question() const { return auto_resolving_question_; }
   // TUI thread only, after a failed batch paint and before shutdown. Retire any
   // borrowed prompt callbacks before waking its worker with the original Io error.
   // A failure must not run automatic question resolution and turn into success.
@@ -151,6 +152,9 @@ class RuntimePromptCoordinator final
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
+  // Calls auto_resolve_question() and complete_question().
+  friend class AutoResolvingQuestion;
+
   // Shared ownership keeps a request alive independently for its waiting worker,
   // queue and active TUI prompt. Only the request owns result synchronization.
   using ClaimedPromptRequest = std::variant<std::monostate, std::shared_ptr<PendingPermissionRequest>, std::shared_ptr<PendingQuestionRequest>>;
@@ -182,8 +186,8 @@ class RuntimePromptCoordinator final
   // TUI thread with a permission claim: audit and reuse an eligible session grant,
   // otherwise prepare a default-deny view. A returned result completes immediately.
   [[nodiscard]] std::optional<PermissionResult> start_permission_prompt(ava::permissions::PermissionPrompt const& prompt);
-  // TUI thread with a question claim: paint the view before arming automatic polling.
-  // A render error is returned for completion; absence leaves the claim active.
+  // TUI thread with a question claim: paint the view, then start auto_resolving_question_ if prompt has an auto_resolve check.
+  // A render error, or an automatic answer that is already available, is returned for completion; absence leaves the claim active.
   [[nodiscard]] std::optional<QuestionResult> start_question_prompt(ava::agent::QuestionPrompt const& prompt);
   // TUI thread with a permission claim: validate/store remembered or session choices
   // before returning an Allow decision. Storage/eligibility failure denies.
@@ -214,7 +218,7 @@ class RuntimePromptCoordinator final
   // TUI thread with claim: apply cancellation policy after the caller checked auto
   // resolution. Shutdown abandons directly and avoids interactive audit allocation.
   [[nodiscard]] PromptServiceOutcome cancel_active_after_auto(PromptCancelReason reason);
-  // TUI thread: cancel timers and clear retained stop callback before transferring
+  // TUI thread: stop auto_resolving_question_ and clear retained stop callback before transferring
   // the claim to a local value. The caller must then complete or abandon that request.
   [[nodiscard]] ClaimedPromptRequest retire_active_callbacks();
   // TUI thread: remove both prompt surfaces without deciding or releasing a request.
@@ -222,9 +226,6 @@ class RuntimePromptCoordinator final
   // TUI thread on teardown/unwind: retire callbacks, release with prepared cancellation,
   // then clear screen data so UI failure cannot strand the waiter.
   void abandon_active_request();
-  // TUI timer callback: request a later service check; never invoke borrowed prompt callbacks
-  // from timer dispatch itself.
-  void mark_auto_resolution_due(TuiTimerHandle::Clock::time_point now);
   // TUI thread on prompt acquisition: close overview/stash presentation so it cannot
   // hide under the prompt and later reclaim input unexpectedly.
   void close_competing_selector();
@@ -275,17 +276,15 @@ class RuntimePromptCoordinator final
   bool allow_remember_available_ = false;
   // TUI caches whether Deny persistence is offered independently of Allow eligibility.
   bool deny_remember_available_ = false;
-  // TUI timer/input marks discovery due; auto_resolve_question consumes the flag.
-  bool auto_resolution_due_ = false;
   // TUI-only burst filter, so that one wheel flick moves the prompt selection only one step; prompt retirement
   // resets it.
   WheelBurstGovernor wheel_governor_;
   // Weak wake handle; notify after enqueueing, cancellation, or completion so the
   // next application turn can acquire prompts or resume features they had held.
   TuiWakeup notify_wakeup_;     // A copy of TuiSession::notify_wakeup_.
-  // TUI timer marks automatic discovery due every 100 ms while a question
-  // offers it. The borrowed registry and stable target outlive both timers.
-  TuiTimerHandle auto_resolution_timer_;
+  // Registered with the TuiNotificationHandler while the active question has an auto_resolve check.
+  // Workers trigger it through TuiSubmitContext::wake_frontend once that check is true.
+  AutoResolvingQuestion auto_resolving_question_{notify_wakeup_, *this};
 };
 
 }  // namespace ava::tui

@@ -24,6 +24,11 @@ struct CommandRequest
   ava::event::RuntimeEventSink event_sink = nullptr;
   ava::permissions::PermissionResolver permission_resolver = nullptr;
   ava::agent::QuestionResolver question_resolver = nullptr;
+  // Wakes the frontend's thread; empty when the frontend has nothing to wake.
+  //
+  // A command calls this from any thread after it made a QuestionPrompt::auto_resolve check true,
+  // so that the frontend runs that check without polling.
+  std::function<void()> wake_frontend = nullptr;
   CompactionSummaryGenerator compaction_summary_generator = nullptr;
   std::function<bool()> cancel_requested = nullptr;
   std::shared_ptr<PluginUiInvocationCapability> plugin_ui_capability = nullptr;

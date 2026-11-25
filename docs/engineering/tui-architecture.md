@@ -110,7 +110,7 @@ owner prepares a frame.
 | `RuntimeRenderer` | Frame scheduling, completion/layout caches and `TranscriptView`. It prepares layout around viewport changes. |
 | `TranscriptView` | Live versus detached scrolling, frozen sidebar, selection, deferred updates and position indicator. |
 | `SelectorHost` | The one visible selector projection and its kind. Settings, session and generic selector owners decide its behavior. |
-| `RuntimePromptCoordinator` | Permission/question queues, the single active claim, modal input callbacks and automatic-answer timers. |
+| `RuntimePromptCoordinator` | Permission/question queues, the single active claim, modal input callbacks and the `AutoResolvingQuestion` that answers a question once its worker triggers it. |
 | `RuntimePluginUiCoordinator` | A private synchronized transport for plugin requests and the current submission's UI binding. |
 | `ActiveRun` | One optional `Operation`: inbox, reducer, worker future, backend queue capabilities and completion flags. |
 | `ActiveRunInput` | Ordered ordinary input policy while a run is active. It requests queue operations without borrowing mutable queue storage. |

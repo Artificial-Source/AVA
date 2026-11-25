@@ -3,7 +3,6 @@
 #include "PendingPermissionRequest.h"
 #include "PendingQuestionRequest.h"
 #include "SelectorHost.h"
-#include "TuiTimeoutHandler.h"
 #include "ava/event/events.h"
 #include "ava/tui/TuiFrontEnd.h"
 #include "ava/tui/composer.h"
@@ -18,7 +17,6 @@
 #include "ava/tui/terminal.h"
 #include "ava/core/Application.h"
 
-#include <chrono>
 #include <utility>
 
 namespace ava::tui {
@@ -33,15 +31,12 @@ using runtime_views::question_answer_from_view;
 using runtime_views::question_prompt_view;
 
 RuntimePromptCoordinator::RuntimePromptCoordinator(RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants, RuntimeRenderer& renderer,
-                                                   TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup wakeup, SelectorHost* selectors)
+                                                   TuiWakeup wakeup, SelectorHost* selectors)
     : presentation_(presentation),
       session_grants_(session_grants),
       renderer_(renderer),
       selectors_(selectors),
-      notify_wakeup_(std::move(wakeup)) //,
-#if 0
-      auto_resolution_timer_(tui_timeout_handler.create_timer(*this, &RuntimePromptCoordinator::mark_auto_resolution_due))
-#endif
+      notify_wakeup_(std::move(wakeup))
 {
 }
 
@@ -345,14 +340,13 @@ std::optional<RuntimePromptCoordinator::QuestionResult> RuntimePromptCoordinator
   if (!renderer_.paint_for_handoff())
     return QuestionResult{std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to render question prompt"))};
 
-  // Arm automatic-answer polling only after paint succeeds. The TUI hold keeps the
-  // worker's stack alive while service can invoke its borrowed prompt callback.
+  // Start automatic answering only after paint succeeds. The TUI hold keeps the
+  // worker's stack alive while auto_resolving_question_ can invoke its borrowed prompt callback.
+  // Check once right away too: the worker's trigger() may have come before this question was shown.
   if (prompt.auto_resolve)
   {
-    auto_resolution_due_ = true;
-#if 0
-    auto_resolution_timer_.arm_every(std::chrono::milliseconds{100});
-#endif
+    auto_resolving_question_.start();
+    return auto_resolve_question();
   }
   return std::nullopt;
 }
@@ -371,7 +365,6 @@ RuntimePromptCoordinator::QuestionResult RuntimePromptCoordinator::cancel_questi
 
 std::optional<RuntimePromptCoordinator::QuestionResult> RuntimePromptCoordinator::auto_resolve_question()
 {
-  auto_resolution_due_ = false;
   auto const* request = std::get_if<std::shared_ptr<PendingQuestionRequest>>(&active_request_);
   if (!request)
     return std::nullopt;
@@ -562,18 +555,10 @@ bool RuntimePromptCoordinator::has_pending_requests() /*threadsafe-*/ const
   return !pending_permission_requests_.empty() || !pending_question_requests_.empty();
 }
 
-void RuntimePromptCoordinator::mark_auto_resolution_due(TuiTimerHandle::Clock::time_point)
-{
-  auto_resolution_due_ = true;
-}
-
 RuntimePromptCoordinator::ClaimedPromptRequest RuntimePromptCoordinator::retire_active_callbacks()
 {
   input_quarantined_ = false;
-#if 0
-  auto_resolution_timer_.disarm();
-#endif
-  auto_resolution_due_ = false;
+  auto_resolving_question_.stop();
   wheel_governor_.reset();
   stop_requested_ = {};
   return std::exchange(active_request_, ClaimedPromptRequest{});
@@ -692,9 +677,10 @@ PromptServiceOutcome RuntimePromptCoordinator::service()
     }
     // Read cancellation under its mutex, then invoke predicates after unlock. Check
     // a ready question answer first so cancellation does not overwrite a real result.
+    // Without stop or signal, AutoResolvingQuestion answers the question when the worker triggers it.
     bool const stopped = cancellation_pending || (stop_requested_ && stop_requested_());
     bool const interrupted = Signals::received(terminal_signals);
-    if (auto_resolution_due_ || stopped || interrupted)
+    if (stopped || interrupted)
     {
       if (auto answer = auto_resolve_question())
         return complete_question(std::move(*answer));
@@ -718,9 +704,6 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_input(RuntimeInput const& 
     return PromptServiceOutcome::None;
   try
   {
-    // A question can resolve while input was decoded. Check before consuming the
-    // retained event, even if its periodic discovery callback is not due yet.
-    auto_resolution_due_ = true;
     auto const serviced = service();
     if (serviced != PromptServiceOutcome::Active)
       return serviced;

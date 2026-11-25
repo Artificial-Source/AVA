@@ -70,6 +70,7 @@ add_library(ava_tui
   "SessionSelector.cpp"
   "SessionTransitionCoordinator.cpp"
   "BranchSummaryOperation.cpp"
+  "AutoResolvingQuestion.cpp"
 )
 
 target_link_libraries(ava_tui

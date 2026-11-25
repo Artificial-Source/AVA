@@ -358,8 +358,24 @@ ava::core::Result<std::string> run_openai_browser_oauth(runtime::session_ts cons
   ava::http::CurlCliTransport transport(*process_scope);
   std::atomic_bool prompt_cancelled{false};
   auto cancel_requested = [&]() { return prompt_cancelled.load() || (request.cancel_requested && request.cancel_requested()); };
-  auto credential_future = ava::core::make_async(
-      "openai_browser_oauth", [&]() { return complete_openai_browser_oauth(*oauth_session, transport, unix_time_seconds(), cancel_requested); });
+  // The OAuth thread fills credential_promise itself, instead of std::async filling a future after the thread function returned,
+  // so that the auto_resolve check of the question below is guaranteed to see the result once the frontend is woken.
+  std::promise<ava::core::Result<ava::config::OpenAICredential>> credential_promise;
+  auto credential_future = credential_promise.get_future();
+  // Destroying oauth_thread waits for the OAuth thread to finish, so everything it borrows here outlives it.
+  auto oauth_thread = ava::core::make_async("openai_browser_oauth", [&]() {
+    try
+    {
+      credential_promise.set_value(complete_openai_browser_oauth(*oauth_session, transport, unix_time_seconds(), cancel_requested));
+    }
+    catch (...)
+    {
+      // Without this, credential_future.get() below would block forever.
+      credential_promise.set_exception(std::current_exception());
+    }
+    if (request.wake_frontend)
+      request.wake_frontend();
+  });
 
   auto const browser_opened = open_url_in_browser(oauth_session->authorization_url);
   auto prompt = prompt_oauth_wait(request, "ChatGPT Pro/Plus (browser)",
@@ -393,8 +409,24 @@ ava::core::Result<std::string> run_openai_headless_oauth(runtime::session_ts con
 
   std::atomic_bool prompt_cancelled{false};
   auto cancel_requested = [&]() { return prompt_cancelled.load() || (request.cancel_requested && request.cancel_requested()); };
-  auto credential_future = ava::core::make_async(
-      "openai_device_oauth", [&]() { return wait_for_openai_device_oauth(*authorization, transport, unix_time_seconds(), cancel_requested); });
+  // The OAuth thread fills credential_promise itself, instead of std::async filling a future after the thread function returned,
+  // so that the auto_resolve check of the question below is guaranteed to see the result once the frontend is woken.
+  std::promise<ava::core::Result<ava::config::OpenAICredential>> credential_promise;
+  auto credential_future = credential_promise.get_future();
+  // Destroying oauth_thread waits for the OAuth thread to finish, so everything it borrows here outlives it.
+  auto oauth_thread = ava::core::make_async("openai_device_oauth", [&]() {
+    try
+    {
+      credential_promise.set_value(wait_for_openai_device_oauth(*authorization, transport, unix_time_seconds(), cancel_requested));
+    }
+    catch (...)
+    {
+      // Without this, credential_future.get() below would block forever.
+      credential_promise.set_exception(std::current_exception());
+    }
+    if (request.wake_frontend)
+      request.wake_frontend();
+  });
 
   auto prompt = prompt_oauth_wait(request, "ChatGPT Pro/Plus (headless)",
                                   authorization->verification_url + "\n\nEnter code: " + authorization->user_code + "\n\nWaiting for authorization...",

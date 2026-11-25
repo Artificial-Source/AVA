@@ -63,6 +63,7 @@ void add_output(InteractiveResult& result, std::string text);
     ava::agent::QuestionResolver question_resolver = nullptr, std::vector<CommandHotkey> const& hotkeys = {}, ava::event::RuntimeEventSink event_sink = nullptr,
     std::function<bool()> cancel_requested = nullptr, std::function<ava::core::Result<std::vector<std::string>>()> take_steering_messages = nullptr,
     std::vector<ava::session::ImageAttachmentRef> image_attachments = {}, std::string request_id = {},
-    ava::agent::SubagentLaunchSink on_subagent_launch = nullptr, std::shared_ptr<PluginUiInvocationCapability> plugin_ui_capability = nullptr);
+    ava::agent::SubagentLaunchSink on_subagent_launch = nullptr, std::shared_ptr<PluginUiInvocationCapability> plugin_ui_capability = nullptr,
+    std::function<void()> wake_frontend = nullptr);
 
 }  // namespace ava::app::interactive_internal

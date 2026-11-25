@@ -480,7 +480,8 @@ interactive_internal::InteractiveResult TuiFrontEnd::run_queued_follow_up(Queued
   interactive_internal::InteractiveState interactive_state{state.unlocked_session};
   auto result = interactive_internal::handle_interactive_submission(
       interactive_state, follow_up.message, state.permission_resolver, state.context.question_resolver, state.request_hotkeys, state.context.event_sink,
-      state.context.cancel_requested, state.context.take_steering_messages, {}, follow_up.request_id, state.context.on_subagent_launch, nullptr);
+      state.context.cancel_requested, state.context.take_steering_messages, {}, follow_up.request_id, state.context.on_subagent_launch, nullptr,
+      state.context.wake_frontend);
   interactive_internal::capture_tui_request_presentation(state.presentation, state.initial_is_local_command, follow_up.message, follow_up.request_id, result);
   return result;
 }
@@ -525,7 +526,8 @@ tui::TuiSubmitResult TuiFrontEnd::on_submit(std::string const& submitted, tui::T
     interactive_internal::InteractiveState state{unlocked_session_};
     line_result = interactive_internal::handle_interactive_submission(
         state, submitted, permission_resolver, context.question_resolver, request_hotkeys, context.event_sink, context.cancel_requested,
-        context.take_steering_messages, std::move(context.image_attachments), context.request_id, context.on_subagent_launch, std::move(plugin_ui_capability));
+        context.take_steering_messages, std::move(context.image_attachments), context.request_id, context.on_subagent_launch, std::move(plugin_ui_capability),
+        context.wake_frontend);
   }
 
   interactive_internal::TuiRequestPresentation request_presentation;

@@ -99,7 +99,7 @@ InteractiveResult handle_interactive_submission(InteractiveState& state, std::st
                                                 std::function<ava::core::Result<std::vector<std::string>>()> take_steering_messages,
                                                 std::vector<ava::session::ImageAttachmentRef> image_attachments, std::string request_id,
                                                 ava::agent::SubagentLaunchSink on_subagent_launch,
-                                                std::shared_ptr<PluginUiInvocationCapability> plugin_ui_capability)
+                                                std::shared_ptr<PluginUiInvocationCapability> plugin_ui_capability, std::function<void()> wake_frontend)
 {
   runtime::session_ts& unlocked_session = state.unlocked_session;
 
@@ -184,6 +184,7 @@ InteractiveResult handle_interactive_submission(InteractiveState& state, std::st
                                          .event_sink = event_sink,
                                          .permission_resolver = permission_resolver,
                                          .question_resolver = question_resolver,
+                                         .wake_frontend = wake_frontend,
                                          .compaction_summary_generator =
                                              [&](std::vector<ava::session::SessionEntry> const& entries, ava::session::CompactionConfig const& config,
                                                  std::string_view instructions, std::size_t estimated_tokens) {
@@ -208,6 +209,7 @@ InteractiveResult handle_interactive_submission(InteractiveState& state, std::st
     return apply_command_result(ava::app::run_command(unlocked_session, ava::app::CommandRequest{.command = line,
                                                                                                  .permission_resolver = permission_resolver,
                                                                                                  .question_resolver = question_resolver,
+                                                                                                 .wake_frontend = wake_frontend,
                                                                                                  .cancel_requested = cancel_requested,
                                                                                                  .plugin_ui_capability = std::move(plugin_ui_capability),
                                                                                                  .hotkeys = hotkeys}));
@@ -234,6 +236,7 @@ InteractiveResult handle_interactive_submission(InteractiveState& state, std::st
                                                                ava::app::CommandRequest{.command = line,
                                                                                         .permission_resolver = permission_resolver,
                                                                                         .question_resolver = question_resolver,
+                                                                                        .wake_frontend = wake_frontend,
                                                                                         .cancel_requested = cancel_requested,
                                                                                         .plugin_ui_capability = std::move(plugin_ui_capability),
                                                                                         .hotkeys = hotkeys},
