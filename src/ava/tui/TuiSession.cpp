@@ -31,14 +31,6 @@
 
 namespace ava::tui {
 
-namespace {
-// Signals only set atomic bits, and the OS wait retries EINTR. control_timer_
-// supplies a nominal 100 ms observation cadence (ten idle wakes/second).
-// Decode, callbacks and synchronous work can delay the next control turn.
-// The timer deadline wakes the loop so the next control stage can observe those bits.
-constexpr auto kControlObservationInterval = std::chrono::milliseconds(100);
-} // namespace
-
 bool TuiSession::is_action(TuiAction action, InputEvent const& event) const
 {
   return key_matches_action(frontend_.key_bindings(), action, event.key);
@@ -100,18 +92,6 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
            std::bind_front(&TuiSession::handle_composer_input, this, ComposerInputPhase::Navigation), std::bind_front(&TuiSession::handle_tail_input, this)})
 {
   mermaid_presentation_.register_completion_notifier(notify_wakeup_);
-#if 0
-  TuiTimeoutHandler const& tui_timeout_handler = timeout_handler_;
-  auto const control_epoch = TuiTimerHandle::Clock::now();
-  control_timer_ = tui_timeout_handler.create_timer(*this, &TuiSession::wake_for_control);
-  control_timer_.arm_every(kControlObservationInterval, control_epoch);
-#endif
-}
-
-void TuiSession::wake_for_control(TuiTimerHandle::Clock::time_point)
-{
-  // The timer deadline already wakes the event loop. Control actions belong to the
-  // next control stage (service_control), never to a due-timer callback.
 }
 
 // TUI thread: keep all members alive during explicit shutdown; reverse member
@@ -162,8 +142,8 @@ bool TuiSession::synchronize_committed_session()
   return session_transitions_.apply(std::move(committed_session_id));
 }
 
-// Both control observation sites use this policy, so a signal arriving during
-// decoding has the same draft/exit semantics as one observed before timers.
+// Both signal observation sites use this policy, so a signal that is observed after decoding
+// has the same draft/exit semantics as one handled directly by terminal_signal_received.
 TuiInputOutcome TuiSession::handle_signals()
 {
   using Signals = core::Signals;
@@ -706,8 +686,6 @@ void TuiSession::request_stop()
 // and request cancellation. Terminal closure starts a drain, not another wait.
 void TuiSession::service_control()
 {
-  apply_input_outcome(handle_signals());
-
   if (renderer_.render_failed())
     apply_input_outcome(TuiInputOutcome::Failure);
   if (stopping_ || terminal_closing_ || (!terminal_hangup_ && !terminal_error_))
@@ -826,6 +804,22 @@ void TuiSession::terminal_input_ready(utils::threading::EventLoop::ReadyEvents r
   // observes it and starts draining the final buffered input.
   terminal_hangup_ = terminal_hangup_ || has_event(ready, ReadyEvents::hangup);
   terminal_error_ = terminal_error_ || has_event(ready, ReadyEvents::error);
+}
+
+// The event loop calls this before flush(), so the queued KEY_RESIZE is decoded and painted by that flush().
+void TuiSession::terminal_resized()
+{
+  if (stopping_)
+    return;
+  refresh_geometry_from_kernel();
+}
+
+// The event loop calls this before flush(), so that flush() already sees the outcome (for example a stopped session).
+void TuiSession::terminal_signal_received()
+{
+  if (stopping_)
+    return;
+  apply_input_outcome(handle_signals());
 }
 
 void TuiSession::notified()

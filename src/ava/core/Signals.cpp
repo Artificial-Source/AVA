@@ -40,7 +40,9 @@ void Signals::signal_handler(int signal_number) noexcept
 // Reserve AVA's process signals while construction is still single-threaded.
 // SIGPIPE remains blocked and ignored; command parsing later selects dispositions for the foreground control signals.
 // When a debugger is already attached, SIGINT is not reserved so that it stays with the debugger.
-Signals::Signals(utils::Badge<Application>) : signals_(CWDEBUG_ONLY(NAMESPACE_DEBUG::being_traced() ? used_signums_gdb :) used_signums)
+Signals::Signals(utils::Badge<Application>) :
+  sigint_left_to_debugger_(CWDEBUG_ONLY(NAMESPACE_DEBUG::being_traced() ||) false),
+  signals_(CWDEBUG_ONLY(sigint_left_to_debugger_ ? used_signums_gdb :) used_signums)
 {
   DoutEntering(dc::signals, "core::Signals::Signals()");
 }
@@ -58,6 +60,14 @@ void Signals::activate_handlers(std::initializer_list<int> signums)
 #endif
     utils::Signal::unblock(signal_number, signal_handler);
   }
+}
+
+// Use the decision of the constructor: a debugger that attaches later does not change what was reserved.
+utils::SignalSet Signals::reserved(utils::SignalSet signals) const
+{
+  if (sigint_left_to_debugger_)
+    signals.delset(SIGINT);
+  return signals;
 }
 
 void Signals::default_handlers(std::initializer_list<int> signums)

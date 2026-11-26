@@ -7,6 +7,7 @@
 #include "ava/core/fd_io.h"
 
 #include <cerrno>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 #include <fcntl.h>
+#include <spawn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -31,6 +33,56 @@ ava::core::Error errno_io_error(ava::core::ErrorCategory category, std::string m
   auto error = ava::core::Error(category, std::move(message));
   error.with_context("cause", std::strerror(errno));
   return error;
+}
+
+// Run command with /bin/sh -c in the foreground and wait for it, like std::system, but with the default signal state.
+//
+// The TUI thread, which opens the editor, keeps SIGINT, SIGTERM and SIGWINCH blocked because its event loop reads them,
+// and SIGINT and SIGTERM are also ignored; a program started with std::system would inherit that, so that for example
+// an editor never sees a resize.
+// Here the shell starts with no blocked signals and every signal at its default disposition.
+// Returns the wait status of the shell, or -1 with errno set when it could not be started or waited for.
+int run_shell_command(std::string const& command)
+{
+  posix_spawnattr_t attributes;
+  if (int const error = ::posix_spawnattr_init(&attributes); error != 0)
+  {
+    errno = error;
+    return -1;
+  }
+  sigset_t no_signals;
+  ::sigemptyset(&no_signals);
+  sigset_t all_signals;
+  ::sigfillset(&all_signals);
+  ::sigdelset(&all_signals, SIGKILL);
+  ::sigdelset(&all_signals, SIGSTOP);
+  int error = ::posix_spawnattr_setsigmask(&attributes, &no_signals);
+  if (error == 0)
+    error = ::posix_spawnattr_setsigdefault(&attributes, &all_signals);
+  if (error == 0)
+    error = ::posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+  pid_t pid = -1;
+  if (error == 0)
+  {
+    std::string shell_name = "sh";
+    std::string option = "-c";
+    std::string argument = command;
+    std::vector<char*> argv{shell_name.data(), option.data(), argument.data(), nullptr};
+    error = ::posix_spawn(&pid, "/bin/sh", nullptr, &attributes, argv.data(), environ);
+  }
+  ::posix_spawnattr_destroy(&attributes);
+  if (error != 0)
+  {
+    errno = error;
+    return -1;
+  }
+  int status = 0;
+  while (::waitpid(pid, &status, 0) == -1)
+  {
+    if (errno != EINTR)
+      return -1;
+  }
+  return status;
 }
 
 class ScopedEnvVar
@@ -148,7 +200,7 @@ ava::core::Result<std::optional<std::string>> edit_text_with_external_editor(std
     return std::unexpected(errno_io_error(ava::core::ErrorCategory::Io, "failed to prepare external editor file environment"));
 
   auto const command = std::string("exec ") + *editor + " \"$AVA_EXTERNAL_EDITOR_FILE\"";
-  int const status = std::system(command.c_str());
+  int const status = run_shell_command(command);
   if (status == -1)
     return std::unexpected(errno_io_error(ava::core::ErrorCategory::Io, "failed to launch external editor"));
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)

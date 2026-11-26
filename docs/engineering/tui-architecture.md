@@ -40,9 +40,12 @@ some APIs and explain the boundaries between features:
 ## Ownership and destruction
 
 The application owns the concrete `TuiFrontEnd` and `terminal::Context`.
-`TuiFrontEnd::run` initializes terminal presentation, installs its existing
-signal policy, performs the startup background-color probe, and constructs a
-`TuiSession`. The frontend and context outlive that session.
+`TuiFrontEnd::run` initializes terminal presentation, sets the default disposition of
+SIGTSTP and SIGHUP, performs the startup background-color probe, and constructs a
+`TuiSession`. SIGINT, SIGTERM and SIGWINCH stay blocked in every thread, as
+`core::Signals` reserved them: the TUI reads them through its event loop instead of
+running a signal handler, so a signal always wakes the TUI thread, whichever thread is running.
+(ncurses installs a SIGWINCH handler anyway, but since the signal is blocked everywhere it never runs.) The frontend and context outlive that session.
 
 The frontend is part of `app::Interactive`, which `app::Application` owns from just
 before the TUI thread starts until right after it was joined. During that period any
@@ -194,8 +197,9 @@ this distinction. A debug marker alone does not sanitize content.
 
 ## One wakeup of the loop
 
-`TuiFrontEnd::run` registers the terminal input descriptor, one notification
-event and one event for timers started on other threads (see `TuiTimeoutHandler::attach`).
+`TuiFrontEnd::run` registers the terminal input descriptor, one signals event
+(`EventLoop::watch_signals`: a `signalfd` on Linux) for SIGINT, SIGTERM and SIGWINCH,
+one notification event and one event for timers started on other threads (see `TuiTimeoutHandler::attach`).
 The constructor of `TuiFrontEnd` already registered a dedicated branch-summary event and a dedicated
 subagents event, so that the application can give their wakeups to the summary worker and the
 subagent coordinator before `run` starts. Then `run` repeats:
@@ -207,7 +211,7 @@ subagent coordinator before `run` starts. Then `run` repeats:
    expired it only looks at the first running timer.
 2. **Flush.** `TuiSession::flush` does the remaining work, for now still by
    checking every mailbox:
-   1. **Control.** Observe signals, terminal closure, descriptor errors and recorded
+   1. **Control.** Observe terminal closure, descriptor errors and recorded
       rendering failures. Cancellation may release a waiting worker.
    2. **Application updates.** Consume up to 256 active-run events, handle completion,
       and update feature presentation. An open host prompt holds provider events,
@@ -215,13 +219,13 @@ subagent coordinator before `run` starts. Then `run` repeats:
       Their pending work stays queued.
    3. **Input.** Poll up to 32 input results. A discarded control reply consumed input
       and counts toward that budget; it does not mean the input buffer is empty.
-      Check signals again after decoding before dispatching a retained key.
+      Check the signal bits again after decoding before dispatching a retained key.
    4. **Paint.** Paint a ready frame. The renderer checks the clock here, so a frame
       deadline crossed during input decoding can be honored in this wakeup.
    5. **Left-over work.** When work remains (a full input batch, keys buffered inside
       ncurses that do not make the descriptor readable, or a bounded event backlog),
       notify the session's own wakeup so that the next wait returns immediately.
-3. **Wait.** Sleep until terminal input is ready, a producer notifies, or the
+3. **Wait.** Sleep until terminal input is ready, a signal arrives, a producer notifies, or the
    first running timer expires. `expire` returns that deadline; for as long as
    the flush above exists, which may start timers, `run` asks `TuiTimeoutHandler::next_deadline`
    again instead. Both record the deadline, so that a timer that another thread starts, to expire
@@ -231,7 +235,10 @@ subagent coordinator before `run` starts. Then `run` repeats:
 4. **Dispatch.** Pass input readiness, including hangup and error, to
    `TuiTerminalInputHandler::input_ready` and notifications to
    `TuiNotificationHandler::notified`. For now these two handlers only forward
-   to `TuiSession`. The branch-summary event calls `TuiSession::branch_summary_changed`,
+   to `TuiSession`. The signals event calls `TuiSession::terminal_resized` for SIGWINCH, which
+   resizes the ncurses screen to the kernel's size and so queues `KEY_RESIZE` for the next flush;
+   for SIGINT and SIGTERM it sets their bits (`core::Signals::mark_received`) and calls
+   `TuiSession::terminal_signal_received`, which handles them at once. The branch-summary event calls `TuiSession::branch_summary_changed`,
    which reads the latest summary state once and updates its modal before the next flush.
    The subagents event calls `TuiSession::subagents_changed`, which refreshes the subagents
    modal dialog if it is open and requests a frame when what it shows changed.
@@ -251,10 +258,9 @@ publishes completion, `complete()` joins it and freezes further publication,
 then drains the finite final backlog in chunks of at most 256 events and settles
 in that same call. A large final backlog can therefore lengthen that turn.
 
-The control timer of `TuiSession` is a plain wake-up every 100 ms. Its callback does not claim
-signals or perform cancellation. This is a nominal observation cadence, not a
-100 ms response guarantee: synchronous callbacks and long flushes can delay the
-next control stage. The underlying waiter retries interrupted system calls.
+A signal that arrives while the TUI thread is busy waits in its signalfd until the next wait,
+which then returns at once; a long flush delays it, but it is never lost. Signals do not
+interrupt the TUI thread, so the waiter never sees `EINTR` for them.
 Escape decoding has a separate default of 100 ms in `config.h`; ncurses uses
 `ESCDELAY` when configured. Neither mechanism promises a 50 ms Escape response.
 Native reads have their own timeout: Escape continuation uses 100 ms and paste

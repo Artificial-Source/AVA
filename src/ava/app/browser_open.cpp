@@ -1,5 +1,6 @@
 #include "sys.h"
 #include "ava/app/browser_open.h"
+#include "ava/core/Signals.h"
 #include "ava/core/UniqueFd.h"
 #include "ava/core/close_descriptors.h"
 
@@ -160,6 +161,9 @@ bool spawn_detached(std::vector<std::string> const& arguments)
     if (grandchild > 0)
       _exit(0);
     if (::setsid() < 0)
+      browser_child_failed(status_write.get(), errno);
+    // Do not pass on the signals that AVA blocks or ignores (for example those that the TUI thread reads itself).
+    if (!ava::core::Signals::reset_child_signal_state())
       browser_child_failed(status_write.get(), errno);
     for (int target : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO})
     {

@@ -2,6 +2,7 @@
 #include "ava/lsp/lsp_client.h"
 #include "ava/lsp/lsp_client_internal.h"
 #include "ava/core/AnchorOpen.h"
+#include "ava/core/Signals.h"
 #include "ava/core/close_descriptors.h"
 #include "ava/core/fd_io.h"
 
@@ -310,6 +311,9 @@ ava::core::VoidResult SubprocessLspClient::launch()
     close((*stdout_pipe)[0]);
     close((*gate_pipe)[1]);
     if (setpgid(0, 0) != 0)
+      _exit(127);
+    // Do not pass on the signals that AVA blocks or ignores (for example those that the TUI thread reads itself).
+    if (!ava::core::Signals::reset_child_signal_state())
       _exit(127);
     char release = '\0';
     if (read_retry((*gate_pipe)[0], &release, 1) != 1)

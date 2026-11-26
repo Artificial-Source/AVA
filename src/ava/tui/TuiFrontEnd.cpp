@@ -183,8 +183,9 @@ app::ExitCode TuiFrontEnd::run()
     application.initialize_terminal_context();
     terminal::Context& terminal_context = application.terminal_context();
 
-    // Activate signal handlers for the TUI (SIGINT is skipped when running inside gdb).
-    signals_manager.activate_handlers({SIGINT, SIGTERM});           // Signals for which we want to call Signals::signal_handler.
+    // SIGINT, SIGTERM and SIGWINCH stay blocked in every thread: the event loop reads them below.
+    // ncurses (initialized above) left SIGINT and SIGTERM ignored, but replaced SIG_IGN of SIGWINCH with its own handler;
+    // because SIGWINCH is blocked everywhere, that handler never runs.
     signals_manager.default_handlers({SIGHUP});
 
     // Kitty images that were placed by the composer stay visible in the terminal until they are explicitly deleted.
@@ -211,14 +212,18 @@ app::ExitCode TuiFrontEnd::run()
     TerminalBackgroundDetectionGuard terminal_background_detection;
     maybe_probe_terminal_background_appearance(terminal_context);
 
-    // Register every event before the first wait: the terminal input fd, one notification Event that all producers share for now,
-    // and one Event with which another thread that starts a timer makes this thread recalculate until when it may sleep.
+    // Register every event before the first wait: the terminal input fd, the arrival of a terminal signal or a terminal resize,
+    // one notification Event that all producers share for now, and one Event with which another thread that starts a timer
+    // makes this thread recalculate until when it may sleep.
     // The branch-summary Event (branch_summary_event_) and the subagents Event (subagents_event_) were already registered by the constructor.
     [[maybe_unused]] EventLoop::Event const input_event = event_loop.watch_fd(::fileno(terminal_context.input_stream()), EventLoop::PollEvents::read);
+    // SIGINT is missing from the reserved signals when a debugger was attached at startup; it then stays with the debugger.
+    EventLoop::Event const signals_event = event_loop.watch_signals(signals_manager.reserved({SIGINT, SIGTERM, SIGWINCH}));
     EventLoop::Event const notify_event = event_loop.watch_event();
     EventLoop::Event const timer_started_event = event_loop.watch_event();
 
     Dout(dc::tuievents, "Terminal input event has index " << EventLoop::index(input_event));
+    Dout(dc::tuievents, "Signals event has index " << EventLoop::index(signals_event));
     Dout(dc::tuievents, "Notify event has index " << EventLoop::index(notify_event));
     Dout(dc::tuievents, "Timer started event has index " << EventLoop::index(timer_started_event));
     Dout(dc::tuievents, "Branch summary event has index " << EventLoop::index(branch_summary_event_));
@@ -265,6 +270,24 @@ app::ExitCode TuiFrontEnd::run()
             int const fd = wait_result.fd(index);
             EventLoop::ReadyEvents const ready_events = wait_result.ready_events(index);
             terminal_input_handler_.input_ready(fd, ready_events);
+          }
+          else if ((event & signals_event).any())
+          {
+            // Resize first: a terminal signal may stop the session.
+            if (wait_result.signal_received(SIGWINCH))
+              session.terminal_resized();
+            // Set the bits that TuiSession::handle_signals claims, then let the session handle them.
+            bool terminal_signal = false;
+            for (int const signum : {SIGINT, SIGTERM})
+            {
+              if (wait_result.signal_received(signum))
+              {
+                core::Signals::mark_received(signum);
+                terminal_signal = true;
+              }
+            }
+            if (terminal_signal)
+              session.terminal_signal_received();
           }
           else if ((event & timer_started_event).any())
           {

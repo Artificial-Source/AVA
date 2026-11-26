@@ -43,8 +43,9 @@ class TuiSessionActions;
 //
 // TuiFrontEnd::run owns the event loop and drives this session through its public members,
 // partly via the handlers TuiTerminalInputHandler and TuiNotificationHandler:
-// it calls start() once, then for every wakeup terminal_input_ready(), branch_summary_changed(), subagents_changed()
-// and/or notified(), followed by flush(), until the application terminates the loop; and finally shutdown().
+// it calls start() once, then for every wakeup terminal_input_ready(), terminal_resized(), terminal_signal_received(),
+// branch_summary_changed(), subagents_changed() and/or notified(), followed by flush(), until the application terminates
+// the loop; and finally shutdown().
 // Timers do not go through this object: TuiTimeoutHandler owns them and runs them just before flush().
 // For now flush() still services every mailbox and polls the terminal input itself;
 // those parts will move into the handlers.
@@ -75,6 +76,16 @@ class TuiSession final
   //
   // Only records hangup and error; the input itself is read by flush().
   void terminal_input_ready(utils::threading::EventLoop::ReadyEvents ready);
+  // TUI thread: the terminal was resized (SIGWINCH).
+  //
+  // Resizes the ncurses screen to the kernel's terminal size, which queues KEY_RESIZE;
+  // the following flush() decodes that and paints the resized frame.
+  void terminal_resized();
+  // TUI thread: SIGINT and/or SIGTERM arrived and their bits were set (core::Signals::mark_received).
+  //
+  // Claims and handles them (see handle_signals): depending on the state this cancels the active run or branch summary,
+  // clears a non-empty draft, or stops the session.
+  void terminal_signal_received();
   // TUI thread: a producer notified the wakeup token of this session.
   //
   // Does nothing for now: flush() checks every producer mailbox.
@@ -91,7 +102,7 @@ class TuiSession final
   void subagents_changed();
   // TUI thread, once after all events of one wakeup were dispatched: process the pending work and paint once.
   //
-  // This handles signals and terminal closure, consumes application updates, services presentations,
+  // This handles terminal closure, consumes application updates, services presentations,
   // decodes at most one batch of terminal input and paints a ready frame. Work that is left behind
   // notifies the session's own wakeup, so that the next wait returns immediately.
   void flush();
@@ -126,11 +137,9 @@ class TuiSession final
   // TUI thread after a backend action: reset UI state only if committed identity
   // changed. The coordinator owns the ordered cross-feature reset.
   bool synchronize_committed_session();
-  // TUI thread, before due timers. Handle signals and observe terminal failures;
+  // TUI thread, at the start of flush(). Observe paint and terminal failures;
   // cancellation may release workers, so it must run outside timer callbacks.
   void service_control();
-  // Callback of control_timer_; the work is in the wake-up that its deadline causes.
-  void wake_for_control(TuiTimerHandle::Clock::time_point now);
   // TUI thread after due timers: consume at most 256 events, then attempt final
   // settlement. Return whether another turn can process accepted application work.
   [[nodiscard]] bool service_application_updates();
@@ -148,7 +157,7 @@ class TuiSession final
   //
   // The session then stays inert until TuiFrontEnd::run leaves its loop and calls shutdown().
   void request_stop();
-  // TUI thread before timers and again after decode. Automatic question resolution
+  // TUI thread, from terminal_signal_received and again after decoding input. Automatic question resolution
   // precedes signal claiming; a claimed signal consumes any retained input key.
   TuiInputOutcome handle_signals();
   // TUI input stage: retire wheel cadence and refresh search geometry before
@@ -266,9 +275,6 @@ class TuiSession final
   // TUI-thread idle handlers in precedence order. Their targets above outlive this
   // dispatcher and stay at stable addresses for the session.
   TuiInputDispatcher input_dispatcher_;
-  // Wakes the event loop every 100 ms so that service_control observes the signal bits.
-  // Declared last, so that it is removed first.
-  TuiTimerHandle control_timer_;
 };
 
 } // namespace ava::tui
