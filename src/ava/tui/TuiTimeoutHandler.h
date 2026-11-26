@@ -1,7 +1,6 @@
 #pragma once
 
 #include "TuiTimer.h"
-#include "TuiTimerHandle.h"                     // Only needed by users that were not ported to TuiTimer yet.
 #include "TuiWakeup.h"
 #include "TuiRunningTimers.h"
 #include "threadsafe/threadsafe.h"
@@ -121,7 +120,8 @@ class TuiTimeoutHandler
   // May not be called recursively, from a callback. The callbacks are called one at a time, without holding
   // the lock on the running timers, and may start, stop and destroy timers; a timer that was stopped in time is not called.
   // A periodic timer is moved to its next period, interval after now, before its callback is called.
-  // Callbacks may not throw: the timer would be left in its callback state, which this function can not recover from.
+  // A callback may throw: the timer is then left as after a normal return, and the exception propagates out of this
+  // function. Timers that expired too but were not called yet are called by the next call.
   std::optional<Clock::time_point> expire(Clock::time_point now);
 
   // Return the earliest expiration point of the running timers, or nothing when no timer is running, without calling anything.

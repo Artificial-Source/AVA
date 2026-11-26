@@ -61,7 +61,7 @@ using runtime_commands::shell_helper_submission;
 using runtime_transcript::apply_assistant_turn_meta;
 using runtime_transcript::assistant_meta_for_snapshot;
 
-ActiveRun::ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
+ActiveRun::ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
                      RuntimeRenderer& renderer, RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui,
                      TranscriptSearchController& transcript_search, SubagentsDialog& subagents_dialog,
                      SessionTransitionCoordinator& transitions, RuntimeMermaidPresentationController& mermaid, PendingAttachments& attachments,

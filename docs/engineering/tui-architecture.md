@@ -164,12 +164,12 @@ view it will restore. `TuiSession::handle_selector_input` applies that result
 after selector cleanup and before requesting paint. Session success and error
 both reconcile the backend's committed identity before displaying feedback.
 
-`RuntimeRenderer` and `RuntimePluginUiCoordinator` require the timer
-registry of `TuiTimeoutHandler` in their constructors. Their timers are ready before input or
-worker endpoints can use them. Tests also supply a real loop, whose pipe and
-registry outlive the feature. `render()` requests a batch paint;
-`paint_ready_frame()` performs eligible work, and `paint_for_handoff()` supplies
-synchronous output when a prompt or terminal handoff requires it. Plugin expiry
+`RuntimePluginUiCoordinator` requires the timer registry of `TuiTimeoutHandler` in its
+constructor; `RuntimeRenderer` uses `TuiTimer`s, which need a `TuiTimeoutHandler` to exist.
+Tests also supply a real loop, whose pipe and registry outlive the feature.
+`request_render()` requests a frame and `render()` an urgent one; the frame timer of
+`FrameScheduler` calls `TuiSession::paint_due_frame`, which calls `paint_ready_frame()`,
+and `paint_for_handoff()` supplies synchronous output when a prompt or terminal handoff requires it. Plugin expiry
 comes from its timer; polling only consumes the resulting transport updates.
 
 Pointer navigation returns owned editor feedback to `TuiSession`. A clicked
@@ -206,7 +206,14 @@ subagent coordinator before `run` starts. Then `run` repeats:
 
 1. **Expired timers.** `TuiTimeoutHandler::expire` calls the callbacks of the timers that
    expired, earliest first. After the session called `TuiTimeoutHandler::stop` no timer is
-   running anymore. Timer callbacks update their feature or request a frame. Running this before the wait
+   running anymore. Timer callbacks update their feature or request a frame. The frame timer paints:
+   it runs while a frame is pending and expires when that frame is due (16 ms after the previous
+   paint, or in the next turn for an urgent `render()`); its callback `TuiSession::paint_due_frame`
+   calls `RuntimeRenderer::paint_ready_frame`. A callback can not stop the session, because that
+   stops every timer, including the one whose callback is running. Therefore a failed paint throws
+   `TuiPaintFailure`, which `expire` passes on (leaving the timer as after a normal return) and
+   `run` catches right there, to stop the session with `TuiSession::frame_paint_failed`.
+   Running this before the wait
    also catches timers that expired while the previous events were handled. When nothing
    expired it only looks at the first running timer.
 2. **Flush.** `TuiSession::flush` does the remaining work, for now still by
@@ -220,9 +227,7 @@ subagent coordinator before `run` starts. Then `run` repeats:
    3. **Input.** Poll up to 32 input results. A discarded control reply consumed input
       and counts toward that budget; it does not mean the input buffer is empty.
       Check the signal bits again after decoding before dispatching a retained key.
-   4. **Paint.** Paint a ready frame. The renderer checks the clock here, so a frame
-      deadline crossed during input decoding can be honored in this wakeup.
-   5. **Left-over work.** When work remains (a full input batch, keys buffered inside
+   4. **Left-over work.** When work remains (a full input batch, keys buffered inside
       ncurses that do not make the descriptor readable, or a bounded event backlog),
       notify the session's own wakeup so that the next wait returns immediately.
 3. **Wait.** Sleep until terminal input is ready, a signal arrives, a producer notifies, or the
@@ -245,10 +250,10 @@ subagent coordinator before `run` starts. Then `run` repeats:
    The event of a timer started on another thread needs no handling:
    step 1 of the next turn takes the new deadline into account.
 
-There is no second timer/application pass after painting. A timer that expires
-during input or paint is called at the start of the next turn, after a wait that does not sleep.
+Flush does not paint. A timer that expires during flush, the frame timer included, is called at
+the start of the next turn, after a wait that does not sleep.
 Scheduled frames normally use a 16 ms interval from the previous completed paint;
-explicit urgent redraws and terminal handoffs have their own immediate paths.
+urgent redraws are painted in the next turn and terminal handoffs paint synchronously.
 Once the session stopped it does no more work; it waits for the termination.
 
 Two exceptions are deliberate. After hangup or descriptor error, the session

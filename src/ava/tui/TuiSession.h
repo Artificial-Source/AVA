@@ -35,6 +35,17 @@
 namespace ava::tui {
 class TuiSessionActions;
 
+// TuiPaintFailure
+//
+// Thrown by the callback of the frame timer (TuiSession::paint_due_frame) when painting the frame that became due failed.
+//
+// TuiFrontEnd::run catches it around TuiTimeoutHandler::expire and calls TuiSession::frame_paint_failed there.
+// The callback can not stop the session itself: that stops every timer, including the one whose callback is running,
+// which would deadlock.
+struct TuiPaintFailure {
+  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+};
+
 // TuiFrontEnd::run owns this object for one interactive session on the TUI thread.
 // The application-owned frontend and initialized terminal Context outlive it.
 // Feature owners keep their own state; this object performs transitions between owners.
@@ -47,6 +58,7 @@ class TuiSessionActions;
 // branch_summary_changed(), subagents_changed() and/or notified(), followed by flush(), until the application terminates
 // the loop; and finally shutdown().
 // Timers do not go through this object: TuiTimeoutHandler owns them and runs them just before flush().
+// The one exception is the frame timer of the renderer, which paints through paint_due_frame() when a frame becomes due.
 // For now flush() still services every mailbox and polls the terminal input itself;
 // those parts will move into the handlers.
 // Read docs/engineering/tui-architecture.md before adding a feature or timer.
@@ -100,12 +112,17 @@ class TuiSession final
   // Refreshes the subagents modal dialog if it is open and requests a frame when what it shows changed;
   // the following flush() paints it.
   void subagents_changed();
-  // TUI thread, once after all events of one wakeup were dispatched: process the pending work and paint once.
+  // TUI thread, once after all events of one wakeup were dispatched: process the pending work.
   //
-  // This handles terminal closure, consumes application updates, services presentations,
-  // decodes at most one batch of terminal input and paints a ready frame. Work that is left behind
+  // This handles terminal closure, consumes application updates, services presentations
+  // and decodes at most one batch of terminal input. It does not paint: changes request a frame,
+  // which the frame timer paints when it becomes due (paint_due_frame). Work that is left behind
   // notifies the session's own wakeup, so that the next wait returns immediately.
   void flush();
+  // TUI thread, outside any timer callback: the frame timer failed to paint (it threw TuiPaintFailure).
+  //
+  // Stops the session; shutdown() then reports ExitCode::terminal_io_failed.
+  void frame_paint_failed();
   // TUI thread, once after the event loop terminated: retire work before invoking before_shutdown.
   //
   // The callback is borrowed only for this call. Returns ExitCode::interrupted after a signal,
@@ -137,6 +154,10 @@ class TuiSession final
   // TUI thread after a backend action: reset UI state only if committed identity
   // changed. The coordinator owns the ordered cross-feature reset.
   bool synchronize_committed_session();
+  // TUI thread: paint the frame that became due; the callback of the frame timer of renderer_.
+  //
+  // Throws TuiPaintFailure when painting failed.
+  void paint_due_frame();
   // TUI thread, at the start of flush(). Observe paint and terminal failures;
   // cancellation may release workers, so it must run outside timer callbacks.
   void service_control();

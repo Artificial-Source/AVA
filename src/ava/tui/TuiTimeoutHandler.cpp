@@ -5,10 +5,8 @@
 #include <optional>
 #include <thread>
 #include <utility>
-#include "debug.h"
-#if CW_DEBUG
 #include "utils/at_scope_end.h"
-#endif
+#include "debug.h"
 
 namespace ava::tui {
 
@@ -68,34 +66,36 @@ std::optional<TuiTimeoutHandler::Clock::time_point> TuiTimeoutHandler::expire(Cl
     }
     if (opt_callback_w != std::nullopt)
     {
-      // Do the callback with timer->callback_ locked, but without holding a lock on running_timers_.
-      {
-#if CW_DEBUG
-        // Let the destructor, wait_until_idle and start(interval, callback) of timer assert instead of deadlocking when called from fn.
-        TuiTimer::set_calling_callback_of({}, timer);
-        auto&& reset_calling_callback_of = at_scope_end([]() { TuiTimer::set_calling_callback_of({}, nullptr); });
-#endif
-        (*opt_callback_w)->fn();
-      }
-      // `not_running` writes the current state, that was used to determine if we're running, into this variable.
-      timer::State state;
-      bool removed = false;
-      do
-      {
-        if (timer->not_running({}, state).is_true() &&              // Definitely not running.
-            !removed)
+      // Leave the callback state after the callback returned, also when it throws: the exception then propagates
+      // out of `expire`, with timer in the same state as after a normal return.
+      auto&& leave_callback = at_scope_end([this, timer, &opt_callback_w]() {
+        // `not_running` writes the current state, that was used to determine if we're running, into this variable.
+        timer::State state;
+        bool removed = false;
+        do
         {
-          running_timers_ts::wat{running_timers_}->remove(timer);
-          removed = true;
+          if (timer->not_running({}, state).is_true() &&              // Definitely not running.
+              !removed)
+          {
+            running_timers_ts::wat{running_timers_}->remove(timer);
+            removed = true;
+          }
+          // We're now leaving the `inside_callback` state and must return to either `idle`, `running_oneshot` or `running_periodic`.
         }
-        // We're now leaving the `inside_callback` state and must return to either `idle`, `running_oneshot` or `running_periodic`.
-      }
-      while (!timer->leave({}, state)); // Note: this fails at most once: when the owner thread called `stop` and the state
-                                        // suddenly became callback_must_idle. Then the timer went from running to
-                                        // (definitely) not running, and `removed` is still false.
-      // Unlock the callback. This must be the last access to timer: the owner thread may destroy it as soon as it obtained this lock.
-      timer->reset_callback_w_ptr({});
-      opt_callback_w.reset();
+        while (!timer->leave({}, state)); // Note: this fails at most once: when the owner thread called `stop` and the state
+                                          // suddenly became callback_must_idle. Then the timer went from running to
+                                          // (definitely) not running, and `removed` is still false.
+        // Unlock the callback. This must be the last access to timer: the owner thread may destroy it as soon as it obtained this lock.
+        timer->reset_callback_w_ptr({});
+        opt_callback_w.reset();
+      });
+      // Do the callback with timer->callback_ locked, but without holding a lock on running_timers_.
+#if CW_DEBUG
+      // Let the destructor, wait_until_idle and start(interval, callback) of timer assert instead of deadlocking when called from fn.
+      TuiTimer::set_calling_callback_of({}, timer);
+      auto&& reset_calling_callback_of = at_scope_end([]() { TuiTimer::set_calling_callback_of({}, nullptr); });
+#endif
+      (*opt_callback_w)->fn();
     }
   }
 }

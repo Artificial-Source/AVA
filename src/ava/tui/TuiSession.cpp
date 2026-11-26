@@ -55,7 +55,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       command_output_(presentation_state_),
       attachments_(presentation_state_),
       plugin_ui_(notify_wakeup_, presentation_state_),
-      renderer_(timeout_handler_, presentation_state_, draft_state_, &terminal_context),
+      renderer_([this]() { paint_due_frame(); }, presentation_state_, draft_state_, &terminal_context),
       navigation_(presentation_state_, draft_state_, renderer_),
       selectors_(presentation_state_),
       selector_input_(frontend, presentation_state_, selectors_, renderer_, terminal_context),
@@ -70,7 +70,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       subagents_dialog_(presentation_state_, selectors_),
       session_transitions_(presentation_state_, draft_state_, renderer_, transcript_search_, subagents_dialog_, selectors_, attachments_,
                            command_session_grants_),
-      active_run_controller_(timeout_handler_, notify_wakeup_, frontend, presentation_state_, renderer_, prompt_coordinator_, plugin_ui_, transcript_search_,
+      active_run_controller_(notify_wakeup_, frontend, presentation_state_, renderer_, prompt_coordinator_, plugin_ui_, transcript_search_,
                              subagents_dialog_, session_transitions_, mermaid_presentation_, attachments_, terminal_context),
       active_run_input_(presentation_state_, draft_state_, renderer_, prompt_stash_, navigation_, action_controller_, transcript_search_, subagents_dialog_,
                         active_run_controller_, command_output_, terminal_context),
@@ -850,7 +850,22 @@ void TuiSession::subagents_changed()
     apply_input_outcome(TuiInputOutcome::Failure);
 }
 
-// Keep the phases together: timer or feature helpers must not secretly perform a second turn after painting.
+// Runs inside TuiTimeoutHandler::expire, as the callback of the frame timer: see TuiPaintFailure for why a failure is thrown.
+void TuiSession::paint_due_frame()
+{
+  // A stopping session paints nothing anymore; a closing one only drains its final input.
+  if (stopping_ || terminal_closing_)
+    return;
+  if (!renderer_.paint_ready_frame())
+    throw TuiPaintFailure{};
+}
+
+void TuiSession::frame_paint_failed()
+{
+  apply_input_outcome(TuiInputOutcome::Failure);
+}
+
+// Keep the phases together: feature helpers must not secretly perform a second turn.
 void TuiSession::flush()
 {
   if (stopping_)
@@ -878,12 +893,6 @@ void TuiSession::flush()
     return;
   }
 
-  // Painting checks its own deadline, including time spent decoding input.
-  if (!renderer_.paint_ready_frame())
-  {
-    apply_input_outcome(TuiInputOutcome::Failure);
-    return;
-  }
   // Work that was left behind (bounded batches, keys buffered inside ncurses that do not
   // make the fd readable) gets another flush without sleeping.
   if (application_pending || input_pending || active_run_controller_.has_pending_updates())

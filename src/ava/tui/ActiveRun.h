@@ -55,7 +55,7 @@ class ActiveRun final
   // TUI thread: bind session owners and a spinner callback to this stable address.
   // All collaborators and the timer registry must survive shutdown and destruction.
   // Worker publications wake the TUI thread through copies of wakeup.
-  ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
+  ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
             RuntimeRenderer& renderer, RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui,
             TranscriptSearchController& transcript_search, SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions,
             RuntimeMermaidPresentationController& mermaid, PendingAttachments& attachments, terminal::Context& terminal_context);

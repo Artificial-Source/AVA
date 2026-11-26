@@ -1904,7 +1904,7 @@ bool test_display_reload_shares_control_deadlines()
   struct TickCounter
   {
     // Timer stage only: record one delivered callback, without application work.
-    void tick(ava::tui::TuiTimerHandle::Clock::time_point) { ++count; }
+    void tick(ava::tui::TuiTimer::Clock::time_point) { ++count; }
     // Test thread reads this after `expire`; only tick increments it.
     int count = 0;
     AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
@@ -1927,7 +1927,7 @@ bool test_display_reload_shares_control_deadlines()
     ava::tui::SelectorHost selectors(presentation);
     ava::tui::SessionSelector sessions(*frontend.frontend(), presentation, selectors, renderer, ava::core::Application::instance().terminal_context());
     ava::tui::RuntimeActionController actions(*frontend.frontend(), presentation, draft, renderer, selectors, sessions, attachments);
-    auto const epoch = ava::tui::TuiTimerHandle::Clock::time_point{};
+    auto const epoch = ava::tui::TuiTimer::Clock::time_point{};
     actions.create_timers(event_loop.tui_timeout_handler(), epoch);
     TickCounter ticks;
     auto control = event_loop.tui_timeout_handler().create_timer(ticks, &TickCounter::tick);
@@ -2496,15 +2496,16 @@ void run_tui_composer_rendering_tests_part_1()
       scheduler.request(ava::tui::FrameRenderKind::Full, started_at + std::chrono::milliseconds(1));
     auto const before_deadline = scheduler.take_due(started_at + std::chrono::milliseconds(15));
     auto const at_deadline = scheduler.take_due(started_at + std::chrono::milliseconds(16));
-    auto paint_count = at_deadline ? std::size_t{1} : std::size_t{0};
-    if (scheduler.take_due(started_at + std::chrono::milliseconds(16)))
+    auto paint_count = at_deadline != ava::tui::FrameRenderKind::None ? std::size_t{1} : std::size_t{0};
+    if (scheduler.take_due(started_at + std::chrono::milliseconds(16)) != ava::tui::FrameRenderKind::None)
       ++paint_count;
     scheduler.paint_completed(started_at + std::chrono::milliseconds(40), true);
     scheduler.request(ava::tui::FrameRenderKind::Footer, started_at + std::chrono::milliseconds(41));
     scheduler.request(ava::tui::FrameRenderKind::Full, started_at + std::chrono::milliseconds(42));
     auto const slow_paint_did_not_make_due = scheduler.take_due(started_at + std::chrono::milliseconds(55));
     auto const merged_after_slow_paint = scheduler.take_due(started_at + std::chrono::milliseconds(56));
-    expect(!before_deadline && at_deadline == ava::tui::FrameRenderKind::Full && paint_count == 1 && !slow_paint_did_not_make_due &&
+    expect(before_deadline == ava::tui::FrameRenderKind::None && at_deadline == ava::tui::FrameRenderKind::Full && paint_count == 1 &&
+               slow_paint_did_not_make_due == ava::tui::FrameRenderKind::None &&
                merged_after_slow_paint == ava::tui::FrameRenderKind::Full,
            "frame scheduler coalesces 100 requests, lets full supersede footer, and bases the next deadline on slow paint completion");
   }
@@ -2519,8 +2520,8 @@ void run_tui_composer_rendering_tests_part_1()
     auto const provider_and_input = scheduler.take_due(started_at + std::chrono::milliseconds(16));
     scheduler.paint_completed(started_at + std::chrono::milliseconds(17), false);
     scheduler.request(ava::tui::FrameRenderKind::Full, started_at + std::chrono::milliseconds(18));
-    expect(lone_deadline && *lone_deadline - (started_at + std::chrono::milliseconds(1)) > Clock::duration::zero() &&
-               *lone_deadline - (started_at + std::chrono::milliseconds(1)) <= ava::tui::FrameScheduler::kFrameInterval &&
+    expect(lone_deadline - (started_at + std::chrono::milliseconds(1)) > Clock::duration::zero() &&
+               lone_deadline - (started_at + std::chrono::milliseconds(1)) <= ava::tui::FrameScheduler::kFrameInterval &&
                provider_and_input == ava::tui::FrameRenderKind::Full && scheduler.failed() && !scheduler.pending(),
            "frame scheduler gives lone input a deadline within 16ms, merges provider/footer and input into one full paint, and latches draw failure");
   }

@@ -55,43 +55,68 @@ bool WheelBurstGovernor::accept_input(terminal::Key key, Clock::time_point now)
   return true;
 }
 
+FrameScheduler::FrameScheduler(std::function<void()> frame_due) :
+  frame_due_(std::move(frame_due)), frame_timer_([this]() { frame_timer_expired(); })
+{
+}
+
+void FrameScheduler::start_frame_timer(Clock::duration interval)
+{
+  frame_timer_started_ = true;
+  frame_timer_.start(interval);
+}
+
+void FrameScheduler::stop_frame_timer()
+{
+  // Nothing to do when the timer was not started, or when it expired: then its callback cleared frame_timer_started_.
+  if (!std::exchange(frame_timer_started_, false))
+    return;
+  frame_timer_.force_idle();
+}
+
+void FrameScheduler::frame_timer_expired()
+{
+  // The one-shot timer is not running anymore (see frame_timer_started_).
+  frame_timer_started_ = false;
+  frame_due_();
+}
+
 void FrameScheduler::request(FrameRenderKind kind, Clock::time_point now)
 {
+  // Don't pass None here: request a Footer or a Full frame.
+  ASSERT(kind != FrameRenderKind::None);
   if (failed_)
     return;
-  if (!pending_kind_)
+  if (!pending())
   {
-    pending_kind_ = kind;
+    // A frame becomes pending: let frame_due_ be called when it becomes due. Later requests keep this deadline.
     deadline_ = last_paint_completed_.value_or(now) + kFrameInterval;
-    return;
+    start_frame_timer(deadline_ > now ? deadline_ - now : Clock::duration::zero());
   }
-  if (kind == FrameRenderKind::Full)
-    pending_kind_ = FrameRenderKind::Full;
+  // FrameRenderKind is ordered from weak to strong.
+  pending_kind_ = std::max(pending_kind_, kind);
 }
 
-bool FrameScheduler::pending() const
+FrameRenderKind FrameScheduler::take_due(Clock::time_point now)
 {
-  return pending_kind_.has_value();
-}
-
-std::optional<FrameScheduler::Clock::time_point> FrameScheduler::deadline() const noexcept
-{
-  return deadline_;
-}
-
-std::optional<FrameRenderKind> FrameScheduler::take_due(Clock::time_point now)
-{
-  if (!pending_kind_ || (deadline_ && now < *deadline_))
-    return std::nullopt;
+  if (!pending() || now < deadline_)
+    return FrameRenderKind::None;
   return take_pending();
 }
 
-std::optional<FrameRenderKind> FrameScheduler::take_pending()
+FrameRenderKind FrameScheduler::take_pending()
 {
-  auto kind = pending_kind_;
-  pending_kind_.reset();
-  deadline_.reset();
-  return kind;
+  // No frame is pending anymore, so frame_due_ does not need to be called for it.
+  stop_frame_timer();
+  return std::exchange(pending_kind_, FrameRenderKind::None);
+}
+
+void FrameScheduler::expedite()
+{
+  if (!pending())
+    return;
+  stop_frame_timer();
+  start_frame_timer(Clock::duration::zero());
 }
 
 void FrameScheduler::paint_completed(Clock::time_point completed_at, bool succeeded)
@@ -103,8 +128,8 @@ void FrameScheduler::paint_completed(Clock::time_point completed_at, bool succee
 
 void FrameScheduler::discard_pending()
 {
-  pending_kind_.reset();
-  deadline_.reset();
+  stop_frame_timer();
+  pending_kind_ = FrameRenderKind::None;
 }
 
 bool FrameScheduler::failed() const
@@ -112,54 +137,18 @@ bool FrameScheduler::failed() const
   return failed_;
 }
 
-RuntimeRenderer::RuntimeRenderer(TuiTimeoutHandler const& tui_timeout_handler, RuntimePresentationState& presentation, Composer& composer,
+RuntimeRenderer::RuntimeRenderer(std::function<void()> frame_due, RuntimePresentationState& presentation, Composer& composer,
                                  terminal::Context* terminal_context)
     : presentation_(presentation),
       draft_state_(composer),
       terminal_context_(terminal_context),
       // Only the address of autoscroll_timer_ is stored here; it is constructed before anything can start it.
       transcript_(presentation, composer, autoscroll_timer_),
+      frame_scheduler_(std::move(frame_due)),
       scrollbar_(presentation, frame_scheduler_),
       scrollbar_timer_([this]() { scrollbar_timed_out(); }),
       autoscroll_timer_([this]() { autoscroll_due(); })
 {
-#if 0
-  // Register while all callback targets are alive. The caller services the registry
-  // only after construction; partially constructed handles retire on failure.
-  frame_timer_ = tui_timeout_handler.create_timer(*this, &RuntimeRenderer::frame_due);
-  synchronize_timers();
-#endif
-}
-
-void RuntimeRenderer::synchronize_timers()
-{
-#if 0
-  // A failed terminal write retires every render-related callback; deadlines must not keep waking a closing
-  // session.
-  if (frame_scheduler_.failed())
-  {
-    frame_timer_.disarm();
-    armed_frame_deadline_.reset();
-    return;
-  }
-  // Mirror semantic deadlines only when changed. Urgent thaw work is painted at the batch boundary without
-  // waiting for the ordinary frame cadence.
-  auto const frame = pending_thaw_ ? std::nullopt : frame_scheduler_.deadline();
-  if (frame != armed_frame_deadline_)
-  {
-    armed_frame_deadline_ = frame;
-    if (frame)
-      frame_timer_.arm_at(*frame);
-    else
-      frame_timer_.disarm();
-  }
-#endif
-}
-
-void RuntimeRenderer::frame_due(std::chrono::steady_clock::time_point)
-{
-  // Waking the loop is sufficient. Keep the registered deadline until paint
-  // consumes it, so intervening invalidations do not re-arm an expired timer.
 }
 
 void RuntimeRenderer::scrollbar_timed_out()
@@ -183,7 +172,6 @@ void RuntimeRenderer::autoscroll_due()
     frame_scheduler_.request(FrameRenderKind::Full, FrameScheduler::Clock::now());
   if (transcript_.scroll_offset() != before)
     transcript_scrolled();
-  synchronize_timers();
 }
 
 void RuntimeRenderer::stop_after_paint_failure()
@@ -207,13 +195,11 @@ void RuntimeRenderer::scroll_transcript(std::ptrdiff_t rows)
     transcript_.scroll_down(static_cast<std::size_t>(-(rows + 1)) + 1, maximum);
   frame_scheduler_.request(FrameRenderKind::Full, std::chrono::steady_clock::now());
   transcript_scrolled();
-  synchronize_timers();
 }
 
 void RuntimeRenderer::navigate_transcript(std::size_t offset)
 {
   transcript_.navigate_to_offset(offset, prepare_transcript_layout());
-  synchronize_timers();
 }
 
 void RuntimeRenderer::show_live_tail(LiveTailReason reason)
@@ -230,7 +216,6 @@ void RuntimeRenderer::show_live_tail(LiveTailReason reason)
       transcript_.return_to_live_tail();
       break;
   }
-  synchronize_timers();
 }
 
 void RuntimeRenderer::complete_transcript_update(TranscriptUpdate const& update, std::ptrdiff_t shift, std::size_t event_count, TranscriptUpdateMode mode)
@@ -245,13 +230,11 @@ void RuntimeRenderer::complete_transcript_update(TranscriptUpdate const& update,
   }
   else
     transcript_.complete_transcript_update(update, shift, event_count);
-  synchronize_timers();
 }
 
 void RuntimeRenderer::note_transcript_eviction(std::ptrdiff_t shift)
 {
   transcript_.note_live_selection_item_shift(shift);
-  synchronize_timers();
 }
 
 bool RuntimeRenderer::accept_wheel_input(terminal::Key key, WheelBurstGovernor::Clock::time_point now)
@@ -371,7 +354,6 @@ TranscriptSelectionMouseResult RuntimeRenderer::handle_transcript_selection_mous
     frame_scheduler_.request(FrameRenderKind::Full, std::chrono::steady_clock::now());
     transcript_scrolled();
   }
-  synchronize_timers();
   return result;
 }
 
@@ -399,20 +381,17 @@ void RuntimeRenderer::transcript_scrolled()
 bool RuntimeRenderer::copy_transcript_selection()
 {
   auto const copied = transcript_.copy_selection(transcript_layout_cache_);
-  synchronize_timers();
   return copied;
 }
 
 void RuntimeRenderer::clear_transcript_selection()
 {
   transcript_.clear_selection();
-  synchronize_timers();
 }
 
 void RuntimeRenderer::cancel_pointer_interaction()
 {
   transcript_.cancel_pointer_interaction();
-  synchronize_timers();
 }
 
 void RuntimeRenderer::reset_for_session_transition()
@@ -431,7 +410,6 @@ void RuntimeRenderer::reset_for_session_transition()
   transcript_layout_cache_ = {};
   screen_row_cache_.valid = false;
   wheel_governor_.reset();
-  synchronize_timers();
 }
 
 bool RuntimeRenderer::render()
@@ -440,7 +418,8 @@ bool RuntimeRenderer::render()
     return false;
   frame_scheduler_.request(FrameRenderKind::Full, std::chrono::steady_clock::now());
   pending_thaw_ = true;
-  synchronize_timers();
+  // Paint in the next turn of the event loop, without waiting for the frame deadline.
+  frame_scheduler_.expedite();
   return true;
 }
 
@@ -449,16 +428,11 @@ bool RuntimeRenderer::paint_for_handoff()
   if (frame_scheduler_.failed())
     return false;
   frame_scheduler_.discard_pending();
-#if 0
-  frame_timer_.disarm();
-#endif
-  armed_frame_deadline_.reset();
   pending_thaw_ = false;
   auto const succeeded = render_full(false);
   frame_scheduler_.paint_completed(std::chrono::steady_clock::now(), succeeded);
   if (!succeeded)
     stop_after_paint_failure();
-  synchronize_timers();
   return succeeded;
 }
 
@@ -535,34 +509,25 @@ bool RuntimeRenderer::render_full(bool freeze_transcript_layout)
 bool RuntimeRenderer::request_render(FrameRenderKind kind)
 {
   frame_scheduler_.request(kind, std::chrono::steady_clock::now());
-  synchronize_timers();
   return !frame_scheduler_.failed();
 }
 
 bool RuntimeRenderer::paint_ready_frame()
 {
-  // View operations are deliberately independent of the renderer. Reconcile
-  // their absolute deadlines here even when this batch needs no actual paint.
-  synchronize_timers();
   if (frame_scheduler_.failed())
     return false;
   // An urgent render keeps its existing end-of-batch priority. Ordinary
   // requests become paintable by time, without another timer-dispatch turn.
   auto const kind = pending_thaw_ ? frame_scheduler_.take_pending() : frame_scheduler_.take_due(std::chrono::steady_clock::now());
-  if (!kind)
+  if (kind == FrameRenderKind::None)
     return true;
   auto const freeze_transcript_layout = !std::exchange(pending_thaw_, false);
-#if 0
-  frame_timer_.disarm();
-#endif
-  armed_frame_deadline_.reset();
-  // Consume timer/deadline state before terminal output so a later invalidation starts a fresh pending frame;
-  // then latch failure and reconcile remaining timers.
-  auto const succeeded = paint(*kind, freeze_transcript_layout);
+  // The frame was consumed (stopping its timer) before terminal output, so a later invalidation starts a fresh
+  // pending frame; then latch failure.
+  auto const succeeded = paint(kind, freeze_transcript_layout);
   frame_scheduler_.paint_completed(std::chrono::steady_clock::now(), succeeded);
   if (!succeeded)
     stop_after_paint_failure();
-  synchronize_timers();
   return succeeded;
 }
 

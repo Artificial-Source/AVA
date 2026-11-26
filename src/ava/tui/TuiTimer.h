@@ -116,7 +116,8 @@ class TuiTimeoutHandler;
 //
 // * The callback is never called before the interval has passed, but it can be late. The next period of a periodic
 //   timer starts at the turn of the event loop in which it expired, so a periodic timer accumulates that lateness.
-//   The callback must be short, must not wait for anything, must not throw and must not call TuiTimeoutHandler::expire.
+//   The callback must be short, must not wait for anything and must not call TuiTimeoutHandler::expire.
+//   It may throw: the exception propagates out of TuiTimeoutHandler::expire, with the timer as after a normal return.
 //   The callback of a timer may
 //     - restart that timer with `start(interval, periodic)`, whether or not it is running, which replaces its
 //       interval, periodic flag and expiration point; unless that timer was stopped since the callback was entered,

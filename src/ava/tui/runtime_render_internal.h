@@ -6,7 +6,6 @@
 #include "ava/tui/TranscriptScrollbar.h"
 #include "ava/tui/TranscriptView.h"
 #include "ava/tui/TuiTimer.h"
-#include "ava/tui/TuiTimerHandle.h"
 #include "ava/tui/composer_internal.h"
 
 #include <chrono>
@@ -20,7 +19,6 @@ namespace ava::tui {
 class RuntimePresentationState;
 
 class TuiFrontEnd;
-class TuiTimeoutHandler;
 
 namespace terminal {
 class Context;
@@ -83,17 +81,20 @@ class WheelBurstGovernor final
   std::optional<WheelDirection> last_accepted_direction_ = std::nullopt;
 };
 
-// TUI-thread invalidation strength; Full supersedes Footer when requests coalesce.
+// TUI-thread invalidation strength, ordered from weak to strong: coalescing requests keeps the strongest.
 enum class FrameRenderKind
 {
+  // Nothing needs to be painted.
+  None,
   // Only the processing footer needs updating when no competing surface requires a complete frame.
   Footer,
   // Rebuild the visible frame, including transcript, editor, and modal surfaces.
   Full,
 };
 
-// Renderer-owned TUI-thread value that coalesces invalidations and latches paint failure. It owns no timer:
-// RuntimeRenderer mirrors its deadline into the timer registry and consumes work only at paint/handoff.
+// Renderer-owned TUI-thread object that coalesces invalidations and latches paint failure.
+// While a frame is pending its frame_timer_ runs; when the frame becomes due, the timer calls frame_due,
+// which paints it (see RuntimeRenderer::paint_ready_frame).
 class FrameScheduler final
 {
  public:
@@ -102,17 +103,31 @@ class FrameScheduler final
   // A 16 ms cadence measured from the last completed paint bounds ordinary repaint frequency.
   static constexpr auto kFrameInterval = std::chrono::milliseconds(16);
 
-  // TUI thread: create a deadline from the last paint or strengthen pending work to Full; failure rejects new
-  // work.
+  // Construct a scheduler without a pending frame that calls frame_due, on the TUI thread, when a pending frame becomes due.
+  //
+  // frame_due is called from a TuiTimer callback (inside TuiTimeoutHandler::expire): see TuiTimer for what it may do.
+  explicit FrameScheduler(std::function<void()> frame_due);
+
+  // TUI thread: request a frame of kind (Footer or Full) at now; failure rejects new work.
+  //
+  // The first request after a paint sets the deadline, kFrameInterval after that paint completed, and starts frame_timer_;
+  // later requests keep that deadline and only strengthen the pending kind.
   void request(FrameRenderKind kind, Clock::time_point now);
   // TUI thread: indicate queued invalidation, independent of whether its deadline has arrived.
-  [[nodiscard]] bool pending() const;
-  // TUI thread: copy the pending wake deadline for arming a timer; no pending request has no deadline.
-  [[nodiscard]] std::optional<Clock::time_point> deadline() const noexcept;
-  // TUI thread paint stage: consume pending strength only when due; caller records the eventual paint result.
-  [[nodiscard]] std::optional<FrameRenderKind> take_due(Clock::time_point now);
-  // TUI thread urgent handoff: consume work regardless of cadence and retire its deadline.
-  [[nodiscard]] std::optional<FrameRenderKind> take_pending();
+  [[nodiscard]] bool pending() const { return pending_kind_ != FrameRenderKind::None; }
+  // TUI thread: return the time point at which the pending frame becomes due.
+  //
+  // Only meaningful while pending(); it does not change until the frame is taken or discarded.
+  [[nodiscard]] Clock::time_point deadline() const noexcept { return deadline_; }
+  // TUI thread paint stage: consume the pending kind only when due (as take_pending), otherwise return None.
+  // The caller records the eventual paint result.
+  [[nodiscard]] FrameRenderKind take_due(Clock::time_point now);
+  // TUI thread urgent handoff: consume the pending kind (None if nothing is pending) regardless of cadence,
+  // and stop frame_timer_.
+  [[nodiscard]] FrameRenderKind take_pending();
+  // TUI thread: let the pending frame become due right away, so that frame_due is called in the next turn
+  // of the event loop instead of at the deadline. Does nothing when no frame is pending.
+  void expedite();
   // TUI thread: record cadence origin and latch terminal failure before further requests or timer
   // synchronization.
   void paint_completed(Clock::time_point completed_at, bool succeeded);
@@ -124,14 +139,31 @@ class FrameScheduler final
   AVA_DEBUG_PRINT_MEMBERS_ON
 
  private:
-  // TUI-thread coalesced invalidation; Full wins until take/discard consumes it.
-  std::optional<FrameRenderKind> pending_kind_ = std::nullopt;
-  // TUI-thread eligibility time created with the first pending request and cleared on consumption.
-  std::optional<Clock::time_point> deadline_ = std::nullopt;
+  // TUI thread: start frame_timer_, which must be idle, to expire after interval.
+  void start_frame_timer(Clock::duration interval);
+  // TUI thread: stop frame_timer_ if it was started and did not expire yet.
+  void stop_frame_timer();
+  // Callback of frame_timer_, called by the TUI thread: the pending frame became due.
+  void frame_timer_expired();
+
+  // TUI-thread coalesced invalidation; None until a request, the strongest kind wins until take/discard consumes it.
+  FrameRenderKind pending_kind_ = FrameRenderKind::None;
+  // TUI-thread eligibility time, set by the first request while nothing is pending; only meaningful while pending().
+  Clock::time_point deadline_{};
   // TUI-thread cadence origin set after each actual paint; unset until the first attempt.
   std::optional<Clock::time_point> last_paint_completed_ = std::nullopt;
   // TUI-thread terminal-write failure latch; no operation resets it or resumes painting.
   bool failed_ = false;
+  // Called by frame_timer_expired when the pending frame became due; set by the constructor.
+  std::function<void()> const frame_due_;
+  // True from starting frame_timer_ until it expires or is stopped.
+  // frame_timer_expired clears it first, so that taking the frame from within that callback (frame_due_ paints it)
+  // does not stop the timer from inside its own callback: that would also stop a restart by a request made while painting.
+  bool frame_timer_started_ = false;
+  // One-shot timer that runs while a frame is pending: started by request when a frame becomes pending (or by expedite),
+  // stopped by take_pending and discard_pending. Declared last, so that it is destroyed (and stopped) before the members
+  // that its callback uses.
+  TuiTimer frame_timer_;
 };
 
 // TUI thread: callers choose the existing live-tail transition they intend.
@@ -154,7 +186,7 @@ enum class TranscriptUpdateMode
 
 // Session-owned TUI-thread coordinator for layout caches, TranscriptView, and painting. Feature
 // owners mutate viewport only through its named operations and read const views. The session serializes all
-// access; there is no UI mutex. Borrowed projection, Composer, Context, and timer registry outlive it;
+// access; there is no UI mutex. Borrowed projection, Composer, Context, and TuiTimeoutHandler outlive it;
 // member timers retire before callback targets are destroyed.
 class RuntimeRenderer final
 {
@@ -162,10 +194,11 @@ class RuntimeRenderer final
   // How long the scrollbar of the transcript stays visible after the transcript was last scrolled.
   static constexpr auto kScrollbarVisibleDuration = std::chrono::milliseconds(1000);
 
-  // TUI thread: register timers in the earlier-lived registry, then borrow presentation,
-  // Composer and optional Context. Registration never dispatches callbacks.
-  // A supplied Context applies cursor settings.
-  RuntimeRenderer(TuiTimeoutHandler const& tui_timeout_handler, RuntimePresentationState& presentation, Composer& draft_state,
+  // TUI thread: borrow presentation, Composer and optional Context. A supplied Context applies cursor settings.
+  //
+  // frame_due is called, on the TUI thread from a timer callback, when a requested frame becomes due;
+  // it should call paint_ready_frame.
+  RuntimeRenderer(std::function<void()> frame_due, RuntimePresentationState& presentation, Composer& draft_state,
                   terminal::Context* terminal_context = nullptr);
   // Not copyable or movable: timer callbacks hold this address, and one owner manages caches and frames.
   RuntimeRenderer(RuntimeRenderer const&) = delete;
@@ -173,14 +206,15 @@ class RuntimeRenderer final
   RuntimeRenderer(RuntimeRenderer&&) = delete;
   RuntimeRenderer& operator=(RuntimeRenderer&&) = delete;
 
-  // TUI thread: request an urgent full paint that thaws detached layout at the
-  // batch boundary. Use paint_for_handoff only when synchronous output is required.
+  // TUI thread: request an urgent full paint that thaws detached layout, in the next turn of the event loop
+  // instead of at the frame deadline. Use paint_for_handoff only when synchronous output is required.
   [[nodiscard]] bool render();
-  // TUI thread: coalesce invalidation and synchronize deadlines without painting.
+  // TUI thread: coalesce invalidation without painting.
   // Return false only for an already latched paint failure.
   [[nodiscard]] bool request_render(FrameRenderKind kind = FrameRenderKind::Full);
-  // Composition calls this after each application/input batch and before wait.
-  // It also registers any changed view-owned absolute deadlines.
+  // TUI thread, from the frame_due callback: paint the pending frame if it is due, or urgent (render).
+  //
+  // Returns false only for a latched paint failure, including one caused by this paint.
   [[nodiscard]] bool paint_ready_frame();
   // Paint synchronously when a prompt or terminal handoff needs completed output; never call from a timer.
   [[nodiscard]] bool paint_for_handoff();
@@ -190,7 +224,7 @@ class RuntimeRenderer final
   // selection from the same deferred anchor.
   void synchronize_detached_transcript_layout();
 
-  // TUI thread: prepare selection layout before synchronous selection/header callbacks, then reconcile timers;
+  // TUI thread: prepare selection layout before synchronous selection/header callbacks;
   // callbacks must keep renderer and view alive.
   [[nodiscard]] TranscriptSelectionMouseResult handle_transcript_selection_mouse(InputEvent const& event, std::function<bool(std::size_t)> const& toggle_tool,
                                                                                  std::function<bool(std::size_t)> const& toggle_thinking);
@@ -199,10 +233,10 @@ class RuntimeRenderer final
   // Moves the scrollbar and shows it until kScrollbarVisibleDuration after the last call.
   // Must be called by the TUI thread: see scrollbar_shown_.
   void transcript_scrolled();
-  // TUI thread: copy from the retained layout cache and reconcile interaction deadlines. Copy does not
+  // TUI thread: copy from the retained layout cache. Copy does not
   // rebuild it, but earlier layout preparation may have changed it since the last paint.
   [[nodiscard]] bool copy_transcript_selection();
-  // TUI thread: clear the range and pending item-index adjustments, then cancel obsolete selection deadlines.
+  // TUI thread: clear the range and pending item-index adjustments.
   void clear_transcript_selection();
   // Ends Selecting/HeaderArmed and draft mouse-select without discarding a committed
   // transcript range. Used on Shift cancel, suspend/editor handoff, and mouse rearm.
@@ -212,19 +246,18 @@ class RuntimeRenderer final
   void reset_for_session_transition();
 
   // TUI thread: synchronize deferred updates and prepare the scroll limit before scrolling; positive rows
-  // move toward older history. Reconcile view timers after the move.
+  // move toward older history.
   void scroll_transcript(std::ptrdiff_t rows);
-  // TUI thread: clamp explicit offset against prepared layout and discard deferred viewport updates before
-  // synchronizing timers.
+  // TUI thread: clamp explicit offset against prepared layout and discard deferred viewport updates.
   void navigate_transcript(std::size_t offset);
-  // TUI thread: choose when to clear the detached count/sidebar and saved anchor, then reconcile deadlines without painting.
+  // TUI thread: choose when to clear the detached count/sidebar and saved anchor, without painting.
   void show_live_tail(LiveTailReason reason);
   // TUI thread after transcript/search mutation: consume the matching begin token using immediate anchor
   // restoration or deferred output preservation.
   void complete_transcript_update(TranscriptUpdate const& update, std::ptrdiff_t shift, std::size_t event_count,
                                   TranscriptUpdateMode mode = TranscriptUpdateMode::Deferred);
   // TUI thread after fallback cap eviction, with no deferred viewport: queue live selection index
-  // adjustments for its next layout preparation and synchronize deadlines.
+  // adjustments for its next layout preparation.
   void note_transcript_eviction(std::ptrdiff_t shift);
   // TUI thread: borrow read-only viewport facts until this renderer dies; mutate through named renderer
   // transitions.
@@ -276,12 +309,6 @@ class RuntimeRenderer final
   [[nodiscard]] bool paint(FrameRenderKind kind, bool freeze_transcript_layout);
   // TUI thread: refresh only live layout; deferred detached selection must remain bound to rows actually drawn.
   [[nodiscard]] bool prepare_transcript_selection_authority();
-  // TUI thread after mutations: mirror the frame deadline into frame_timer_; latched paint failure cancels it.
-  // scrollbar_timer_ and autoscroll_timer_ are started and stopped directly, not mirrored here.
-  void synchronize_timers();
-  // TUI timer callback: supplies the wake deadline only. The paint stage checks
-  // the scheduler clock itself, including deadlines crossed during input decode.
-  void frame_due(std::chrono::steady_clock::time_point now);
   // Callback of scrollbar_timer_, hence called by the TUI thread: hide the scrollbar,
   // kScrollbarVisibleDuration after the transcript was last scrolled.
   void scrollbar_timed_out();
@@ -310,18 +337,11 @@ class RuntimeRenderer final
   detail::ScreenRowCache screen_row_cache_;
   // TUI-thread wheel history shared by all navigation paths, cleared on session reset.
   WheelBurstGovernor wheel_governor_;
-  // TUI-thread pending frame kind and deadline; timer callbacks wake the loop while the paint stage consumes
-  // work.
+  // TUI-thread pending frame kind and deadline; its timer calls the frame_due callback when the pending frame becomes due.
   FrameScheduler frame_scheduler_;
-  // TUI-thread urgent full-frame request set by render(); the next batch paint synchronizes detached layout.
+  // TUI-thread urgent full-frame request set by render(); the next paint synchronizes detached layout.
   // Ordinary scheduled paints preserve compatible frozen rows; footer requests never force synchronization.
   bool pending_thaw_ = false;
-  // TUI-thread copy of the registered frame deadline; prevents rearming an expired wake before paint consumes
-  // it.
-  std::optional<FrameScheduler::Clock::time_point> armed_frame_deadline_;
-  // TUI-thread wake timer; destroyed before its scheduler/view callback dependencies and the
-  // earlier-lived registry.
-  TuiTimerHandle frame_timer_;
   // The scrollbar of the transcript; publishes into presentation_ and requests frames from frame_scheduler_.
   TranscriptScrollbar scrollbar_;
   // Whether `show` (true) or `hide` (false) was called last on scrollbar_. While true, scrollbar_timer_ is running.
