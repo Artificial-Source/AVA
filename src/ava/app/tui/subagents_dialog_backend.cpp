@@ -1,6 +1,6 @@
 #include "sys.h"
 #include "ava/app/command_format.h"
-#include "ava/app/tui/subagent_workspace.h"
+#include "ava/app/tui/subagents_dialog_backend.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -122,18 +122,18 @@ bool background_or_promoted(ava::agent::SubagentJobSnapshot const& job) noexcept
   return job.mode == ava::agent::SubagentJobMode::Background || job.was_promoted;
 }
 
-std::optional<ava::tui::SubagentWorkspacePromoteOutcome> classify_promote_snapshot(ava::agent::SubagentCoordinatorJobSnapshot const& snapshot)
+std::optional<ava::tui::SubagentPromoteOutcome> classify_promote_snapshot(ava::agent::SubagentCoordinatorJobSnapshot const& snapshot)
 {
   if (terminal_execution(snapshot.job.execution))
-    return ava::tui::SubagentWorkspacePromoteOutcome::AlreadyFinished;
+    return ava::tui::SubagentPromoteOutcome::AlreadyFinished;
   if (background_or_promoted(snapshot.job))
-    return ava::tui::SubagentWorkspacePromoteOutcome::CurrentlyBackground;
+    return ava::tui::SubagentPromoteOutcome::CurrentlyBackground;
   return std::nullopt;
 }
 
 }  // namespace
 
-ava::tui::SelectListView subagent_selector_view(std::vector<ava::agent::SubagentCoordinatorJobSnapshot> const& snapshots)
+ava::tui::SelectListView subagent_job_list_view(std::vector<ava::agent::SubagentCoordinatorJobSnapshot> const& snapshots)
 {
   ava::tui::SelectListView view;
   view.title = "Subagents";
@@ -192,55 +192,55 @@ ava::tui::SelectListView subagent_selector_view(std::vector<ava::agent::Subagent
   return view;
 }
 
-ava::core::Result<ava::tui::SelectListView> subagent_selector_view(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
+ava::core::Result<ava::tui::SelectListView> subagent_job_list_view(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
                                                                    std::string_view parent_session_id)
 {
   if (!coordinator)
-    return std::unexpected(ava::core::Error(ava::core::ErrorCategory::NotFound, "subagent workspace is unavailable"));
-  return subagent_selector_view(coordinator->list(parent_session_id));
+    return std::unexpected(ava::core::Error(ava::core::ErrorCategory::NotFound, "subagents are unavailable"));
+  return subagent_job_list_view(coordinator->list(parent_session_id));
 }
 
-ava::tui::SubagentWorkspaceCancelOutcome map_subagent_cancel_outcome(ava::core::Result<ava::agent::SubagentCoordinatorJobSnapshot> const& result)
+ava::tui::SubagentCancelOutcome map_subagent_cancel_outcome(ava::core::Result<ava::agent::SubagentCoordinatorJobSnapshot> const& result)
 {
   if (!result)
-    return ava::tui::SubagentWorkspaceCancelOutcome::CancelUnavailable;
+    return ava::tui::SubagentCancelOutcome::CancelUnavailable;
   if (terminal_execution(result->job.execution))
-    return ava::tui::SubagentWorkspaceCancelOutcome::AlreadyFinished;
+    return ava::tui::SubagentCancelOutcome::AlreadyFinished;
   if (result->job.cancel_requested)
-    return ava::tui::SubagentWorkspaceCancelOutcome::CancellationRequested;
-  return ava::tui::SubagentWorkspaceCancelOutcome::CancelUnavailable;
+    return ava::tui::SubagentCancelOutcome::CancellationRequested;
+  return ava::tui::SubagentCancelOutcome::CancelUnavailable;
 }
 
-ava::tui::SubagentWorkspacePromoteOutcome map_subagent_promote_outcome(ava::core::Result<ava::agent::SubagentCoordinatorJobSnapshot> const& promote_result,
+ava::tui::SubagentPromoteOutcome map_subagent_promote_outcome(ava::core::Result<ava::agent::SubagentCoordinatorJobSnapshot> const& promote_result,
                                                                        std::optional<ava::agent::SubagentCoordinatorJobSnapshot> const& owner_bound_status)
 {
   if (promote_result)
   {
     if (auto classified = classify_promote_snapshot(*promote_result))
       return *classified;
-    return ava::tui::SubagentWorkspacePromoteOutcome::PromotionUnavailable;
+    return ava::tui::SubagentPromoteOutcome::PromotionUnavailable;
   }
   if (owner_bound_status)
   {
     if (auto classified = classify_promote_snapshot(*owner_bound_status))
       return *classified;
   }
-  return ava::tui::SubagentWorkspacePromoteOutcome::PromotionUnavailable;
+  return ava::tui::SubagentPromoteOutcome::PromotionUnavailable;
 }
 
-ava::tui::SubagentWorkspaceCancelOutcome cancel_subagent_for_workspace(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
+ava::tui::SubagentCancelOutcome cancel_subagent_job(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
                                                                        std::string_view parent_session_id, std::string_view job_id)
 {
   if (!coordinator)
-    return ava::tui::SubagentWorkspaceCancelOutcome::CancelUnavailable;
+    return ava::tui::SubagentCancelOutcome::CancelUnavailable;
   return map_subagent_cancel_outcome(coordinator->cancel(parent_session_id, job_id));
 }
 
-ava::tui::SubagentWorkspacePromoteOutcome promote_subagent_for_workspace(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
+ava::tui::SubagentPromoteOutcome promote_subagent_job(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
                                                                          std::string_view parent_session_id, std::string_view job_id)
 {
   if (!coordinator)
-    return ava::tui::SubagentWorkspacePromoteOutcome::PromotionUnavailable;
+    return ava::tui::SubagentPromoteOutcome::PromotionUnavailable;
   auto promoted = coordinator->promote(parent_session_id, job_id);
   std::optional<ava::agent::SubagentCoordinatorJobSnapshot> owner_bound_status;
   if (!promoted)

@@ -97,7 +97,7 @@ target_sources(ava_app
     "signal_policy.cpp"
     "runtime.cpp"
     "runtime_catalog.cpp"
-    "tui/subagent_workspace.cpp"
+    "tui/subagents_dialog_backend.cpp"
     "runtime_compaction.cpp"
     "runtime_credentials.cpp"
     "runtime_json.cpp"

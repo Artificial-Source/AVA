@@ -549,7 +549,8 @@ struct SelectListView
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
 
-struct SubagentWorkspaceView
+// What the inspector of the subagents modal dialog shows: one subagent job's header, transcript and scroll position.
+struct SubagentInspectorView
 {
   ava::core::NoLogString title;
   ava::core::NoLogString status;
@@ -627,7 +628,7 @@ struct ComposerSnapshot
   std::optional<TuiPluginUiDockView> plugin_ui_dock = std::nullopt;
   std::optional<TuiPluginUiModalView> plugin_ui_modal = std::nullopt;
   std::optional<SelectListView> select_list = std::nullopt;
-  std::optional<SubagentWorkspaceView> subagent_workspace = std::nullopt;
+  std::optional<SubagentInspectorView> subagent_inspector = std::nullopt;
   std::size_t selected_slash_command_index = 0;
   bool slash_palette_suppressed = false;
   bool path_completion_force_active = false;
@@ -767,8 +768,8 @@ struct ComposerPaletteScreenLayout
 // Test rendering entry points require a running interactive TUI, see core::Application::tui_frontend().
 [[nodiscard]] ComposerFrame render_composer_frame(ComposerSnapshot const& snapshot);
 [[nodiscard]] std::vector<std::string> render_composer(ComposerSnapshot const& snapshot);
-[[nodiscard]] std::vector<std::string> render_subagent_workspace(SubagentWorkspaceView const& view, std::size_t width, std::size_t height);
-[[nodiscard]] std::size_t subagent_workspace_max_scroll_offset(SubagentWorkspaceView const& view, std::size_t width, std::size_t height);
+[[nodiscard]] std::vector<std::string> render_subagent_inspector(SubagentInspectorView const& view, std::size_t width, std::size_t height);
+[[nodiscard]] std::size_t subagent_inspector_max_scroll_offset(SubagentInspectorView const& view, std::size_t width, std::size_t height);
 [[nodiscard]] std::size_t composer_main_width(ComposerSnapshot const& snapshot);
 
 struct PluginUiSurfaceGeometry

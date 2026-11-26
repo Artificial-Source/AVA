@@ -72,9 +72,9 @@ struct TuiFrontEndTestHooks
   // TUI thread: provide a generation-aware inspector result without sharing backend message storage.
   std::function<ava::core::Result<std::shared_ptr<ava::agent::SubagentInspectorFrame const>>(std::string_view, std::optional<std::uint64_t>)> inspect_subagent;
   // TUI thread: observe the selected job cancellation request and return its narrow presentation outcome.
-  std::function<ava::tui::SubagentWorkspaceCancelOutcome(std::string_view)> cancel_subagent;
+  std::function<ava::tui::SubagentCancelOutcome(std::string_view)> cancel_subagent;
   // TUI thread: observe promotion intent without changing backend session authority.
-  std::function<ava::tui::SubagentWorkspacePromoteOutcome(std::string_view)> promote_subagent;
+  std::function<ava::tui::SubagentPromoteOutcome(std::string_view)> promote_subagent;
   // TUI thread after active cleanup: observe final shutdown while the terminal and fixture still exist.
   std::function<void()> on_before_tui_shutdown;
 };

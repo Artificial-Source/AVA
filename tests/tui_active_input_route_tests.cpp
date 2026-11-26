@@ -24,7 +24,7 @@
 #include "ava/tui/runtime_prompts_internal.h"
 #include "ava/tui/runtime_render_internal.h"
 #include "ava/tui/runtime_state_internal.h"
-#include "ava/tui/runtime_subagent_workspace_internal.h"
+#include "ava/tui/SubagentsDialog.h"
 #include "ava/tui/runtime_transcript_internal.h"
 #include "ava/tui/runtime_transcript_search_internal.h"
 #include "ava/tui/session_grants.h"
@@ -286,7 +286,7 @@ void run_tui_active_input_route_tests()
   ava::tui::RuntimePluginUiCoordinator plugin_ui(tui_timeout_handler, event_loop.wakeup(), presentation);
   ava::tui::RuntimeActionController actions(*frontend.frontend(), presentation, composer, renderer, selectors, sessions, attachments);
   actions.create_timers(tui_timeout_handler);
-  ava::tui::RuntimeSubagentWorkspaceController workspace(*frontend.frontend(), presentation, selectors);
+  ava::tui::SubagentsDialog workspace(*frontend.frontend(), presentation, selectors);
   workspace.create_timers(tui_timeout_handler);
   ava::tui::SessionTransitionCoordinator transitions(presentation, composer, renderer, search, workspace, selectors, attachments, grants);
   ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, search, {});

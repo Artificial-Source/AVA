@@ -236,16 +236,16 @@ struct TuiSubmitContext
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
 
-// Narrow TUI outcomes for live subagent workspace controls. Mappers and
+// Narrow TUI outcomes of the subagent job controls in the subagents modal dialog. Mappers and
 // callbacks must never surface Error::format, ids, paths, or backend text.
-enum class SubagentWorkspaceCancelOutcome
+enum class SubagentCancelOutcome
 {
   CancellationRequested,
   AlreadyFinished,
   CancelUnavailable,
 };
 
-enum class SubagentWorkspacePromoteOutcome
+enum class SubagentPromoteOutcome
 {
   CurrentlyBackground,
   AlreadyFinished,

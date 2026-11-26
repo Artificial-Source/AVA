@@ -1415,7 +1415,7 @@ if(Python3_Interpreter_FOUND)
     mermaid
     transcript_search
     transcript_selection
-    subagent_workspace
+    subagents_dialog
     branch_summary
     main_startup_trust_keybinds
     main_models_selectors

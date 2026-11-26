@@ -5,7 +5,7 @@
 #include "interactive_tui_internal.h"
 #include "reasoning_selector.h"
 #include "startup_overview.h"           // build_startup_overview_snapshot
-#include "subagent_workspace.h"
+#include "subagents_dialog_backend.h"
 #include "ava/app/Application.h"
 #include "ava/app/clipboard_image.h"
 #include "ava/app/command_format.h"
@@ -704,7 +704,7 @@ core::Result<tui::SelectListView> TuiFrontEnd::list_subagents() const
     coordinator = session_r->subagent_coordinator();
     session_id = session_r->store.options_r()->session_id;
   }
-  return subagent_selector_view(coordinator, session_id);
+  return subagent_job_list_view(coordinator, session_id);
 }
 
 // Inspect job_id for the committed Session after known_generation.
@@ -719,12 +719,12 @@ core::Result<std::shared_ptr<agent::SubagentInspectorFrame const>> TuiFrontEnd::
     session_id = session_r->store.options_r()->session_id;
   }
   if (!coordinator)
-    return std::unexpected(core::Error(core::ErrorCategory::NotFound, "subagent workspace is unavailable"));
+    return std::unexpected(core::Error(core::ErrorCategory::NotFound, "subagents are unavailable"));
   return coordinator->inspect(session_id, job_id, known_generation);
 }
 
 // Request cancellation for job_id using committed subagent authority.
-tui::SubagentWorkspaceCancelOutcome TuiFrontEnd::cancel_subagent(std::string_view job_id) const
+tui::SubagentCancelOutcome TuiFrontEnd::cancel_subagent(std::string_view job_id) const
 {
   std::shared_ptr<agent::SubagentCoordinator> coordinator;
   std::string session_id;
@@ -733,11 +733,11 @@ tui::SubagentWorkspaceCancelOutcome TuiFrontEnd::cancel_subagent(std::string_vie
     coordinator = session_r->subagent_coordinator();
     session_id = session_r->store.options_r()->session_id;
   }
-  return cancel_subagent_for_workspace(coordinator, session_id, job_id);
+  return cancel_subagent_job(coordinator, session_id, job_id);
 }
 
 // Request promotion for job_id using committed subagent authority.
-tui::SubagentWorkspacePromoteOutcome TuiFrontEnd::promote_subagent(std::string_view job_id) const
+tui::SubagentPromoteOutcome TuiFrontEnd::promote_subagent(std::string_view job_id) const
 {
   std::shared_ptr<agent::SubagentCoordinator> coordinator;
   std::string session_id;
@@ -746,7 +746,7 @@ tui::SubagentWorkspacePromoteOutcome TuiFrontEnd::promote_subagent(std::string_v
     coordinator = session_r->subagent_coordinator();
     session_id = session_r->store.options_r()->session_id;
   }
-  return promote_subagent_for_workspace(coordinator, session_id, job_id);
+  return promote_subagent_job(coordinator, session_id, job_id);
 }
 
 // Validate persistent-session authority and build the fork picker seeded by initial_query.

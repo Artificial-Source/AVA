@@ -255,9 +255,9 @@ class TuiFrontEnd : public frontend::FrontEnd,
   virtual core::Result<std::shared_ptr<agent::SubagentInspectorFrame const>> inspect_subagent(std::string_view job_id,
                                                                                               std::optional<std::uint64_t> known_generation) const = 0;
   // Request cancellation for job_id and return only the narrow TUI outcome.
-  virtual SubagentWorkspaceCancelOutcome cancel_subagent(std::string_view job_id) const = 0;
+  virtual SubagentCancelOutcome cancel_subagent(std::string_view job_id) const = 0;
   // Request promotion for job_id and return only the narrow TUI outcome.
-  virtual SubagentWorkspacePromoteOutcome promote_subagent(std::string_view job_id) const = 0;
+  virtual SubagentPromoteOutcome promote_subagent(std::string_view job_id) const = 0;
   // Open the fork source picker seeded with initial_query or return session/listing errors.
   virtual core::Result<SelectListView> on_open_fork_user_turn_selector(std::string_view initial_query) const = 0;
   // Open the copy source picker seeded with initial_query or return listing errors.

@@ -12,7 +12,7 @@ from .streaming_scroll import scenario_streaming_scroll
 from .mermaid import scenario_mermaid
 from .transcript_search import scenario_transcript_search
 from .transcript_selection import scenario_transcript_selection
-from .subagent_workspace import scenario_subagent_workspace
+from .subagent_inspector import scenario_subagents_dialog
 from .branch_summary import scenario_branch_summary
 from .main_startup_trust_keybinds import scenario_main_startup_trust_keybinds
 from .main_models_selectors import scenario_main_models_selectors
@@ -38,7 +38,7 @@ SCENARIOS = (
     "mermaid",
     "transcript_search",
     "transcript_selection",
-    "subagent_workspace",
+    "subagents_dialog",
     "branch_summary",
     "main_startup_trust_keybinds",
     "main_models_selectors",
@@ -64,7 +64,7 @@ SCENARIO_HANDLERS = {
     "mermaid": scenario_mermaid,
     "transcript_search": scenario_transcript_search,
     "transcript_selection": scenario_transcript_selection,
-    "subagent_workspace": scenario_subagent_workspace,
+    "subagents_dialog": scenario_subagents_dialog,
     "branch_summary": scenario_branch_summary,
     "main_startup_trust_keybinds": scenario_main_startup_trust_keybinds,
     "main_models_selectors": scenario_main_models_selectors,

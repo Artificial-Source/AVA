@@ -28,7 +28,7 @@ class RuntimePromptCoordinator;
 class RuntimePluginUiCoordinator;
 class RuntimeRenderer;
 class RuntimeMermaidPresentationController;
-class RuntimeSubagentWorkspaceController;
+class SubagentsDialog;
 class SessionTransitionCoordinator;
 class TranscriptSearchController;
 class TuiTimeoutHandler;
@@ -57,7 +57,7 @@ class ActiveRun final
   // Worker publications wake the TUI thread through copies of wakeup.
   ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
             RuntimeRenderer& renderer, RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui,
-            TranscriptSearchController& transcript_search, RuntimeSubagentWorkspaceController& subagent_workspace, SessionTransitionCoordinator& transitions,
+            TranscriptSearchController& transcript_search, SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions,
             RuntimeMermaidPresentationController& mermaid, PendingAttachments& attachments, terminal::Context& terminal_context);
   // TUI thread: stop and join any submission before releasing owned resources.
   ~ActiveRun();
@@ -195,7 +195,7 @@ class ActiveRun final
   // owners so opening a plugin modal cannot steal their keys.
   [[nodiscard]] bool plugin_host_modal_conflict() const;
   // TUI timer callback: update the spinner only while processing. If a frame request
-  // reports an earlier paint failure, retain it; workspace views suppress footer requests.
+  // reports an earlier paint failure, retain it; an open subagents dialog suppresses footer requests.
   void publish_spinner_frame(std::size_t frame);
   // TUI thread with an operation: update sidebar and queued-message display even
   // when command events cannot yet enter the conversation transcript.
@@ -236,7 +236,7 @@ class ActiveRun final
   // Session-owned TUI search; close it before showing a worker's prompt.
   TranscriptSearchController& transcript_search_;
   // Session-owned TUI view used to suppress background transcript/footer paints.
-  RuntimeSubagentWorkspaceController& subagent_workspace_;
+  SubagentsDialog& subagents_dialog_;
   // Session-owned TUI coordinator applies committed session changes before final drain.
   SessionTransitionCoordinator& transitions_;
   // Session-owned TUI diagram display refreshed before the final frame.

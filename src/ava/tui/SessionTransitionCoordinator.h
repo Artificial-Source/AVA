@@ -14,7 +14,7 @@ class PendingAttachments;
 class TuiSessionGrantRegistry;
 class RuntimeRenderer;
 class TranscriptSearchController;
-class RuntimeSubagentWorkspaceController;
+class SubagentsDialog;
 class SelectorHost;
 
 // Session owns transition ordering shared by idle selection and active-run completion.
@@ -28,7 +28,7 @@ class SessionTransitionCoordinator final
   // TUI thread: borrow every session-scoped owner before any transition. All references
   // remain valid through the coordinator lifetime and each synchronous cleanup.
   SessionTransitionCoordinator(RuntimePresentationState& presentation, Composer& draft, RuntimeRenderer& renderer, TranscriptSearchController& search,
-                               RuntimeSubagentWorkspaceController& workspace, SelectorHost& selectors, PendingAttachments& attachments,
+                               SubagentsDialog& subagents_dialog, SelectorHost& selectors, PendingAttachments& attachments,
                                TuiSessionGrantRegistry& grants);
   // Not copyable: one coordinator orders cleanup across the same session owners.
   SessionTransitionCoordinator(SessionTransitionCoordinator const&) = delete;
@@ -54,8 +54,8 @@ class SessionTransitionCoordinator final
   RuntimeRenderer& renderer_;
   // Borrowed from Session; search owner; reset matches before replacing transcript identity.
   TranscriptSearchController& search_;
-  // Borrowed from Session; workspace owner; close any inspector tied to the previous session.
-  RuntimeSubagentWorkspaceController& workspace_;
+  // Borrowed from Session; closes the subagents modal dialog, which shows the previous session's jobs.
+  SubagentsDialog& subagents_dialog_;
   // Borrowed from Session; selector owner; retire old rows after display cleanup.
   SelectorHost& selectors_;
   // Borrowed from Session; staged references; clear them before any new-session submission is possible.

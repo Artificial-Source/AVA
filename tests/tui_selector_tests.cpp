@@ -5,7 +5,7 @@
 #include "ava/app/reasoning_controls.h"
 #include "ava/app/tui/command_palette_views.h"
 #include "ava/app/tui/reasoning_selector.h"
-#include "ava/app/tui/subagent_workspace.h"
+#include "ava/app/tui/subagents_dialog_backend.h"
 #include "ava/tui/Composer.h"
 #include "ava/tui/SelectorHost.h"
 #include "ava/tui/TuiFrontEnd.h"
@@ -17,7 +17,7 @@
 #include "ava/tui/runtime_commands_internal.h"
 #include "ava/tui/runtime_render_internal.h"
 #include "ava/tui/runtime_state_internal.h"
-#include "ava/tui/runtime_subagent_workspace_internal.h"
+#include "ava/tui/SubagentsDialog.h"
 #include "ava/tui/runtime_user_turn_selection_internal.h"
 #include "ava/tui/runtime_views_internal.h"
 #include "ava/tui/terminal/Cursor.h"
@@ -1584,12 +1584,12 @@ void run_tui_selector_tests()
   auto terminal_cancel = make_subagent_snapshot("job_done", "owner-a", "Done", "general", ava::agent::SubagentExecutionState::Completed, 0);
   auto unexpected_cancel = make_subagent_snapshot("job_odd", "owner-a", "Odd", "general", ava::agent::SubagentExecutionState::Running, 0,
                                                   ava::agent::SubagentJobMode::Foreground, false);
-  expect(ava::app::map_subagent_cancel_outcome(running_cancel) == ava::tui::SubagentWorkspaceCancelOutcome::CancellationRequested &&
-             ava::app::map_subagent_cancel_outcome(running_cancel) == ava::tui::SubagentWorkspaceCancelOutcome::CancellationRequested &&
-             ava::app::map_subagent_cancel_outcome(terminal_cancel) == ava::tui::SubagentWorkspaceCancelOutcome::AlreadyFinished &&
-             ava::app::map_subagent_cancel_outcome(unexpected_cancel) == ava::tui::SubagentWorkspaceCancelOutcome::CancelUnavailable &&
+  expect(ava::app::map_subagent_cancel_outcome(running_cancel) == ava::tui::SubagentCancelOutcome::CancellationRequested &&
+             ava::app::map_subagent_cancel_outcome(running_cancel) == ava::tui::SubagentCancelOutcome::CancellationRequested &&
+             ava::app::map_subagent_cancel_outcome(terminal_cancel) == ava::tui::SubagentCancelOutcome::AlreadyFinished &&
+             ava::app::map_subagent_cancel_outcome(unexpected_cancel) == ava::tui::SubagentCancelOutcome::CancelUnavailable &&
              ava::app::map_subagent_cancel_outcome(std::unexpected(ava::core::Error(ava::core::ErrorCategory::NotFound, "secret/job_path\\nleak"))) ==
-                 ava::tui::SubagentWorkspaceCancelOutcome::CancelUnavailable,
+                 ava::tui::SubagentCancelOutcome::CancelUnavailable,
          "cancel mapper covers active/repeated, terminal, unexpected, and error states without backend text");
   auto promoted_bg = make_subagent_snapshot("job_promoted", "owner-a", "Promoted", "general", ava::agent::SubagentExecutionState::Running, 1,
                                             ava::agent::SubagentJobMode::Background, false, true);
@@ -1601,14 +1601,14 @@ void run_tui_selector_tests()
                                                    ava::agent::SubagentJobMode::Foreground);
   auto promote_error = ava::core::Result<ava::agent::SubagentCoordinatorJobSnapshot>(
       std::unexpected(ava::core::Error(ava::core::ErrorCategory::PermissionDenied, "secret/path/job-old\nunsafe")));
-  expect(ava::app::map_subagent_promote_outcome(promoted_bg) == ava::tui::SubagentWorkspacePromoteOutcome::CurrentlyBackground &&
-             ava::app::map_subagent_promote_outcome(already_bg) == ava::tui::SubagentWorkspacePromoteOutcome::CurrentlyBackground &&
-             ava::app::map_subagent_promote_outcome(terminal_promote) == ava::tui::SubagentWorkspacePromoteOutcome::AlreadyFinished &&
-             ava::app::map_subagent_promote_outcome(promote_error, already_bg) == ava::tui::SubagentWorkspacePromoteOutcome::CurrentlyBackground &&
-             ava::app::map_subagent_promote_outcome(promote_error, terminal_promote) == ava::tui::SubagentWorkspacePromoteOutcome::AlreadyFinished &&
-             ava::app::map_subagent_promote_outcome(promote_error, foreground_running) == ava::tui::SubagentWorkspacePromoteOutcome::PromotionUnavailable &&
-             ava::app::map_subagent_promote_outcome(promote_error) == ava::tui::SubagentWorkspacePromoteOutcome::PromotionUnavailable &&
-             ava::app::map_subagent_promote_outcome(foreground_running) == ava::tui::SubagentWorkspacePromoteOutcome::PromotionUnavailable,
+  expect(ava::app::map_subagent_promote_outcome(promoted_bg) == ava::tui::SubagentPromoteOutcome::CurrentlyBackground &&
+             ava::app::map_subagent_promote_outcome(already_bg) == ava::tui::SubagentPromoteOutcome::CurrentlyBackground &&
+             ava::app::map_subagent_promote_outcome(terminal_promote) == ava::tui::SubagentPromoteOutcome::AlreadyFinished &&
+             ava::app::map_subagent_promote_outcome(promote_error, already_bg) == ava::tui::SubagentPromoteOutcome::CurrentlyBackground &&
+             ava::app::map_subagent_promote_outcome(promote_error, terminal_promote) == ava::tui::SubagentPromoteOutcome::AlreadyFinished &&
+             ava::app::map_subagent_promote_outcome(promote_error, foreground_running) == ava::tui::SubagentPromoteOutcome::PromotionUnavailable &&
+             ava::app::map_subagent_promote_outcome(promote_error) == ava::tui::SubagentPromoteOutcome::PromotionUnavailable &&
+             ava::app::map_subagent_promote_outcome(foreground_running) == ava::tui::SubagentPromoteOutcome::PromotionUnavailable,
          "promote mapper covers success/already/background, terminal, race-checked background/terminal failures, and plain errors");
   expect(ava::tui::runtime_commands::exact_command("/jobs", "/jobs") && ava::tui::runtime_commands::exact_command(" /jobs ", "/jobs") &&
              ava::tui::runtime_commands::exact_command("\t/jobs\n", "/jobs") && !ava::tui::runtime_commands::exact_command("/jobs promote x", "/jobs") &&
@@ -1618,7 +1618,7 @@ void run_tui_selector_tests()
       make_subagent_snapshot("job_0123456789abcdef_old", "owner-a", {}, "explore", ava::agent::SubagentExecutionState::Completed, 0),
       make_subagent_snapshot("job_0123456789abcdef_new", "owner-a", "Audit parser", "general", ava::agent::SubagentExecutionState::Running, 3)};
   selector_snapshots[1].job.launch_display = ava::agent::SubagentLaunchDisplay::normalized("GPT-5.6 Terra", std::string_view("high"));
-  auto const jobs_selector = ava::app::subagent_selector_view(selector_snapshots);
+  auto const jobs_selector = ava::app::subagent_job_list_view(selector_snapshots);
   expect(jobs_selector.title == "Subagents" && jobs_selector.freeze_underlying_transcript_layout && jobs_selector.items.size() == 2 &&
              jobs_selector.items[0].label == "Audit parser" && jobs_selector.items[0].badge == "Running · Background" &&
              jobs_selector.items[0].priority_suffix.find("Running · Background · ref @") == 0 &&
@@ -1651,7 +1651,7 @@ void run_tui_selector_tests()
       make_subagent_snapshot("job_duplicate_beta_9876543210", "owner-a", "Duplicate audit", "general", ava::agent::SubagentExecutionState::Running, 0)};
   duplicate_snapshots[0].job.launch_display = ava::agent::SubagentLaunchDisplay::normalized("GPT-5.6 Terra", std::string_view("high"));
   duplicate_snapshots[1].job.launch_display = duplicate_snapshots[0].job.launch_display;
-  auto duplicate_selector = ava::app::subagent_selector_view(duplicate_snapshots);
+  auto duplicate_selector = ava::app::subagent_job_list_view(duplicate_snapshots);
   auto duplicate_snapshot = ava::tui::ComposerSnapshot{};
   duplicate_snapshot.select_list = duplicate_selector;
   duplicate_snapshot.width = 88;
@@ -1677,7 +1677,7 @@ void run_tui_selector_tests()
                                                                                      "general", ava::agent::SubagentExecutionState::Running, 999)};
   long_duplicate_snapshots[0].job.launch_display = ava::agent::SubagentLaunchDisplay::normalized("GPT-5.6 Terra", std::string_view("high"));
   long_duplicate_snapshots[1].job.launch_display = long_duplicate_snapshots[0].job.launch_display;
-  auto const long_duplicate_selector = ava::app::subagent_selector_view(long_duplicate_snapshots);
+  auto const long_duplicate_selector = ava::app::subagent_job_list_view(long_duplicate_snapshots);
   auto const long_ref_0 = priority_ref(long_duplicate_selector.items[0].priority_suffix);
   auto const long_ref_1 = priority_ref(long_duplicate_selector.items[1].priority_suffix);
   for (auto const width : {std::size_t{80}, std::size_t{88}, std::size_t{92}})
@@ -1714,7 +1714,7 @@ void run_tui_selector_tests()
              mixed_suffix_screen.find(duplicate_ref_1) != std::string::npos && mixed_suffix_screen.find("Launch: GPT-5.6 Terra") != std::string::npos &&
              mixed_primary_hit == std::size_t{1} && mixed_launch_hit == std::size_t{1},
          "two-row backfill preserves the selected primary and launch span when a preceding logical item has no launch suffix");
-  auto unsafe_jobs_selector = ava::app::subagent_selector_view(
+  auto unsafe_jobs_selector = ava::app::subagent_job_list_view(
       {make_subagent_snapshot("x", "owner-a", "<task> /tmp/session_secret job_secret", "/tmp/private-type", ava::agent::SubagentExecutionState::Running, 0)});
   auto unsafe_selector_snapshot = ava::tui::ComposerSnapshot{};
   unsafe_selector_snapshot.select_list = unsafe_jobs_selector;
@@ -1725,7 +1725,7 @@ void run_tui_selector_tests()
              unsafe_selector_screen.find("session_secret") == std::string::npos && unsafe_selector_screen.find("job_secret") == std::string::npos &&
              unsafe_jobs_selector.items.front().label == "Subagent" && unsafe_jobs_selector.items.front().priority_suffix.find("ref @") != std::string::npos,
          "unsafe title/type metadata falls back safely while even degenerate full ids remain hidden behind reserved short refs");
-  auto const empty_jobs_selector = ava::app::subagent_selector_view({});
+  auto const empty_jobs_selector = ava::app::subagent_job_list_view({});
   expect(empty_jobs_selector.items.size() == 1 && !empty_jobs_selector.items.front().enabled && empty_jobs_selector.items.front().label == "No subagents yet",
          "empty subagent selector stays open with a friendly disabled row");
 
@@ -1749,8 +1749,8 @@ void run_tui_selector_tests()
       return completion;
     });
     expect(started.has_value(), "owner-bound selector fixture publishes one job");
-    auto wrong_owner = ava::app::subagent_selector_view(*owner_coordinator, "owner-b");
-    auto right_owner = ava::app::subagent_selector_view(*owner_coordinator, "owner-a");
+    auto wrong_owner = ava::app::subagent_job_list_view(*owner_coordinator, "owner-b");
+    auto right_owner = ava::app::subagent_job_list_view(*owner_coordinator, "owner-a");
     expect(wrong_owner && wrong_owner->items.size() == 1 && !wrong_owner->items.front().enabled && right_owner && right_owner->items.size() == 1 &&
                right_owner->items.front().enabled,
            "subagent selector callback is strictly owner-bound");
@@ -1768,47 +1768,47 @@ void run_tui_selector_tests()
     }
   }
 
-  ava::tui::SubagentWorkspaceView live_view;
+  ava::tui::SubagentInspectorView live_view;
   live_view.title = "Audit parser";
   live_view.status = "Running · Background";
   live_view.launch_detail = "GPT-5.6 Terra · thinking high";
   live_view.messages = {{.role = ava::agent::SubagentLiveMessageRole::User, .text = "Inspect the parser."},
                         {.role = ava::agent::SubagentLiveMessageRole::Assistant, .text = "Committed result line."}};
-  auto const live_lines = ava::tui::render_subagent_workspace(live_view, 64, 10);
+  auto const live_lines = ava::tui::render_subagent_inspector(live_view, 64, 10);
   auto const live_screen = tui_test_support::join_visible_lines(live_lines);
   expect(live_lines.size() == 10 && live_screen.find("Audit parser") != std::string::npos &&
              live_screen.find("Launch: GPT-5.6 Terra · thinking high") != std::string::npos && live_screen.find("User") != std::string::npos &&
              live_screen.find("Assistant") != std::string::npos && live_screen.find("Committed result line.") != std::string::npos &&
              live_screen.find("C cancel") != std::string::npos && live_screen.find("P promote") != std::string::npos &&
              live_screen.find("Type a message") == std::string::npos,
-         "read-only subagent workspace renders only its header, committed child messages, status, and controls");
+         "read-only subagent inspector renders only its header, committed child messages, status, and controls");
   auto terminal_controls_view = live_view;
   terminal_controls_view.terminal = true;
-  auto const terminal_controls_screen = tui_test_support::join_visible_lines(ava::tui::render_subagent_workspace(terminal_controls_view, 64, 10));
+  auto const terminal_controls_screen = tui_test_support::join_visible_lines(ava::tui::render_subagent_inspector(terminal_controls_view, 64, 10));
   expect(terminal_controls_screen.find("C cancel") == std::string::npos && terminal_controls_screen.find("P promote") == std::string::npos &&
              terminal_controls_screen.find("Esc jobs") != std::string::npos,
          "terminal workspace frames omit C/P controls from the footer");
   auto waiting_view = live_view;
   waiting_view.launch_detail.clear();
   waiting_view.messages.clear();
-  auto waiting_screen = tui_test_support::join_visible_lines(ava::tui::render_subagent_workspace(waiting_view, 20, 8));
+  auto waiting_screen = tui_test_support::join_visible_lines(ava::tui::render_subagent_inspector(waiting_view, 20, 8));
   auto refresh_view = live_view;
   refresh_view.launch_detail.clear();
   refresh_view.refresh_unavailable = true;
-  auto refresh_screen = tui_test_support::join_visible_lines(ava::tui::render_subagent_workspace(refresh_view, 38, 8));
+  auto refresh_screen = tui_test_support::join_visible_lines(ava::tui::render_subagent_inspector(refresh_view, 38, 8));
   auto unavailable_view = live_view;
   unavailable_view.launch_detail.clear();
   unavailable_view.unavailable = true;
-  auto unavailable_screen = tui_test_support::join_visible_lines(ava::tui::render_subagent_workspace(unavailable_view, 38, 8));
+  auto unavailable_screen = tui_test_support::join_visible_lines(ava::tui::render_subagent_inspector(unavailable_view, 38, 8));
   auto evicted_view = unavailable_view;
   evicted_view.evicted = true;
-  auto evicted_screen = tui_test_support::join_visible_lines(ava::tui::render_subagent_workspace(evicted_view, 48, 8));
+  auto evicted_screen = tui_test_support::join_visible_lines(ava::tui::render_subagent_inspector(evicted_view, 48, 8));
   expect(waiting_screen.find("Waiting for comm") != std::string::npos && waiting_screen.find("itted messages") != std::string::npos,
-         "empty running subagent workspace truthfully renders a waiting state at tiny sizes");
+         "empty running subagent inspector truthfully renders a waiting state at tiny sizes");
   expect(refresh_screen.find("Live refresh") != std::string::npos && refresh_screen.find("last committ") != std::string::npos,
-         "subagent workspace truthfully renders refresh-unavailable state at tiny sizes");
+         "subagent inspector truthfully renders refresh-unavailable state at tiny sizes");
   expect(unavailable_screen.find("Subagent unavail") != std::string::npos && unavailable_screen.find("last committed") != std::string::npos,
-         "subagent workspace truthfully renders unavailable state at tiny sizes");
+         "subagent inspector truthfully renders unavailable state at tiny sizes");
   expect(evicted_screen.find("no longer retained") != std::string::npos, "subagent retention eviction has a distinct truthful workspace state");
 
   auto make_selector_item = [](std::string value, std::string label, std::string badge, std::string launch) {
@@ -1877,8 +1877,8 @@ void run_tui_selector_tests()
     }
     return std::shared_ptr<ava::agent::SubagentInspectorFrame const>(std::move(frame));
   };
-  auto cancel_outcome = ava::tui::SubagentWorkspaceCancelOutcome::CancellationRequested;
-  auto promote_outcome = ava::tui::SubagentWorkspacePromoteOutcome::PromotionUnavailable;
+  auto cancel_outcome = ava::tui::SubagentCancelOutcome::CancellationRequested;
+  auto promote_outcome = ava::tui::SubagentPromoteOutcome::PromotionUnavailable;
   controller_frontend.hooks().cancel_subagent = [&](std::string_view id) {
     canceled_id = std::string(id);
     return cancel_outcome;
@@ -1900,145 +1900,145 @@ void run_tui_selector_tests()
   ava::tui::TuiTimeoutHandler discovery_tui_timeout_handler;
   ava::tui::RuntimeRenderer workspace_renderer(discovery_tui_timeout_handler, controller_frontend.frontend(), controller_presentation, controller_composer);
   ava::tui::SelectorHost selectors(controller_presentation);
-  ava::tui::RuntimeSubagentWorkspaceController workspace_controller(*controller_frontend.frontend(), controller_presentation, selectors);
-  workspace_controller.create_timers(discovery_tui_timeout_handler);
-  using WorkspaceClock = ava::tui::RuntimeSubagentWorkspaceController::Clock;
+  ava::tui::SubagentsDialog subagents_dialog(*controller_frontend.frontend(), controller_presentation, selectors);
+  subagents_dialog.create_timers(discovery_tui_timeout_handler);
+  using WorkspaceClock = ava::tui::SubagentsDialog::Clock;
   // Put discovery far beyond real paint time, with room for all offsets and
   // repeat advancement. Even a slow paint cannot hide an erroneous new frame
   // deadline beyond the synthetic no-redraw probe.
   auto const time_zero = WorkspaceClock::time_point::max() - std::chrono::seconds(10);
-  expect(workspace_controller.open_selector(time_zero) && workspace_controller.selector_active() && list_calls == 1,
+  expect(subagents_dialog.open(time_zero) && subagents_dialog.job_list_active() && list_calls == 1,
          "shared subagent controller opens the selector without changing the parent composer state");
   ava::tui::InputEvent type_query;
   type_query.key = ava::tui::terminal::Key::Character;
   type_query.character = 'n';
   type_query.text = "n";
-  auto query_result = workspace_controller.handle_input(type_query, time_zero);
+  auto query_result = subagents_dialog.handle_input(type_query, time_zero);
   expect(query_result.changed && controller_snapshot.select_list && controller_snapshot.select_list->query == "n",
          "subagent controller owns selector filtering");
   ava::tui::InputEvent enter_workspace;
   enter_workspace.key = ava::tui::terminal::Key::Enter;
-  auto opened_workspace = workspace_controller.handle_input(enter_workspace, time_zero);
-  expect(opened_workspace.changed && workspace_controller.workspace_active() && workspace_controller.active_job_id() == "job-new" && inspect_calls == 1 &&
-             !inspected_generations.front() && controller_snapshot.subagent_workspace && controller_snapshot.subagent_workspace->messages.size() == 1 &&
-             controller_snapshot.subagent_workspace->launch_detail == "GPT-5.6 Terra · thinking default",
+  auto opened_workspace = subagents_dialog.handle_input(enter_workspace, time_zero);
+  expect(opened_workspace.changed && subagents_dialog.inspector_active() && subagents_dialog.active_job_id() == "job-new" && inspect_calls == 1 &&
+             !inspected_generations.front() && controller_snapshot.subagent_inspector && controller_snapshot.subagent_inspector->messages.size() == 1 &&
+             controller_snapshot.subagent_inspector->launch_detail == "GPT-5.6 Terra · thinking default",
          "selector Enter opens the owner-bound frozen frame with launch metadata using hidden job identity");
   current_new_launch = "GPT-5.6 Luna · thinking default";
   discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(149));
   expect(inspect_calls == 1 && list_calls == 1, "subagent workspace never polls faster than 150ms");
   discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(150));
   // R7: timer dispatch must leave frontend reads for application servicing.
-  expect(inspect_calls == 1 && list_calls == 1 && workspace_controller.known_generation() == std::optional<std::uint64_t>{1} &&
-             controller_snapshot.subagent_workspace && controller_snapshot.subagent_workspace->messages.size() == 1 &&
-             controller_snapshot.subagent_workspace->launch_detail == "GPT-5.6 Terra · thinking default",
+  expect(inspect_calls == 1 && list_calls == 1 && subagents_dialog.known_generation() == std::optional<std::uint64_t>{1} &&
+             controller_snapshot.subagent_inspector && controller_snapshot.subagent_inspector->messages.size() == 1 &&
+             controller_snapshot.subagent_inspector->launch_detail == "GPT-5.6 Terra · thinking default",
          "workspace timer leaves frontend reads and published content for application servicing");
-  expect(workspace_controller.service_if_due() && workspace_renderer.request_render(),
+  expect(subagents_dialog.service_if_due() && workspace_renderer.request_render(),
          "application servicing refreshes the changed workspace and schedules its frame");
   expect(inspect_calls == 2 && list_calls == 2 && inspected_generations.back() == std::optional<std::uint64_t>{1} &&
-             workspace_controller.known_generation() == std::optional<std::uint64_t>{2} && controller_snapshot.subagent_workspace &&
-             controller_snapshot.subagent_workspace->messages.size() == 2 &&
-             controller_snapshot.subagent_workspace->launch_detail == "GPT-5.6 Luna · thinking default",
+             subagents_dialog.known_generation() == std::optional<std::uint64_t>{2} && controller_snapshot.subagent_inspector &&
+             controller_snapshot.subagent_inspector->messages.size() == 2 &&
+             controller_snapshot.subagent_inspector->launch_detail == "GPT-5.6 Luna · thinking default",
          "subagent polling updates launch metadata while preserving hidden selection and publishes only newly committed messages");
-  auto const bottom_offset = controller_snapshot.subagent_workspace ? controller_snapshot.subagent_workspace->scroll_offset : 0;
+  auto const bottom_offset = controller_snapshot.subagent_inspector ? controller_snapshot.subagent_inspector->scroll_offset : 0;
   ava::tui::InputEvent up_three;
   up_three.key = ava::tui::terminal::Key::ArrowUp;
-  auto scrolled_up = workspace_controller.handle_input(up_three);
-  expect(scrolled_up.changed && controller_snapshot.subagent_workspace && bottom_offset >= controller_snapshot.subagent_workspace->scroll_offset + 3,
+  auto scrolled_up = subagents_dialog.handle_input(up_three);
+  expect(scrolled_up.changed && controller_snapshot.subagent_inspector && bottom_offset >= controller_snapshot.subagent_inspector->scroll_offset + 3,
          "workspace Up scrolls exactly three rendered rows within bounds");
   ava::tui::InputEvent page_up;
   page_up.key = ava::tui::terminal::Key::PageUp;
-  auto const before_page = controller_snapshot.subagent_workspace ? controller_snapshot.subagent_workspace->scroll_offset : 0;
-  auto paged_up = workspace_controller.handle_input(page_up);
-  expect(paged_up.changed && controller_snapshot.subagent_workspace && before_page >= controller_snapshot.subagent_workspace->scroll_offset + 5,
+  auto const before_page = controller_snapshot.subagent_inspector ? controller_snapshot.subagent_inspector->scroll_offset : 0;
+  auto paged_up = subagents_dialog.handle_input(page_up);
+  expect(paged_up.changed && controller_snapshot.subagent_inspector && before_page >= controller_snapshot.subagent_inspector->scroll_offset + 5,
          "workspace PageUp scrolls exactly five rendered rows within bounds");
   // Finish prior invalidation so a not-modified discovery must leave no new
   // frame timer due before the next 150 ms discovery deadline.
   expect(workspace_renderer.paint_for_handoff(), "workspace paints its prior update before checking unchanged discovery");
-  auto const unchanged_generation = workspace_controller.known_generation();
+  auto const unchanged_generation = subagents_dialog.known_generation();
   discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(300));
-  expect(inspect_calls == 2 && list_calls == 2 && workspace_controller.known_generation() == unchanged_generation,
+  expect(inspect_calls == 2 && list_calls == 2 && subagents_dialog.known_generation() == unchanged_generation,
          "unchanged discovery also waits for application servicing");
-  expect(!workspace_controller.service_if_due(), "unchanged workspace servicing does not ask Session for a frame");
+  expect(!subagents_dialog.service_if_due(), "unchanged workspace servicing does not ask Session for a frame");
   expect(!discovery_tui_timeout_handler.has_due_work(time_zero + std::chrono::milliseconds(300)) &&
-             workspace_controller.known_generation() == unchanged_generation && inspect_calls == 3 &&
+             subagents_dialog.known_generation() == unchanged_generation && inspect_calls == 3 &&
              inspected_generations.back() == std::optional<std::uint64_t>{2},
          "not-modified inspector polls retain the frozen frame without requesting redraw");
   list_refresh_failure = true;
   discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(450));
-  expect(workspace_controller.service_if_due() && workspace_renderer.request_render(),
+  expect(subagents_dialog.service_if_due() && workspace_renderer.request_render(),
          "application servicing publishes and schedules a newly unavailable workspace");
-  expect(controller_snapshot.subagent_workspace && controller_snapshot.subagent_workspace->refresh_unavailable &&
-             controller_snapshot.subagent_workspace->messages.size() == 2 && inspect_calls == 3,
+  expect(controller_snapshot.subagent_inspector && controller_snapshot.subagent_inspector->refresh_unavailable &&
+             controller_snapshot.subagent_inspector->messages.size() == 2 && inspect_calls == 3,
          "metadata refresh failures retain the frozen child frame and expose only a fixed unavailable state");
   auto const refresh_failure_screen =
-      controller_snapshot.subagent_workspace
-          ? tui_test_support::join_visible_lines(ava::tui::render_subagent_workspace(*controller_snapshot.subagent_workspace, 40, 8))
+      controller_snapshot.subagent_inspector
+          ? tui_test_support::join_visible_lines(ava::tui::render_subagent_inspector(*controller_snapshot.subagent_inspector, 40, 8))
           : std::string{};
   expect(refresh_failure_screen.find("Live refresh unavail") != std::string::npos && refresh_failure_screen.find("private backend detail") == std::string::npos,
          "poll failure rendering is truthful and sanitized");
   list_refresh_failure = false;
   discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(600));
-  expect(workspace_controller.service_if_due() && workspace_renderer.request_render(), "application servicing publishes and schedules workspace recovery");
-  expect(controller_snapshot.subagent_workspace && !controller_snapshot.subagent_workspace->refresh_unavailable && inspect_calls == 4,
+  expect(subagents_dialog.service_if_due() && workspace_renderer.request_render(), "application servicing publishes and schedules workspace recovery");
+  expect(controller_snapshot.subagent_inspector && !controller_snapshot.subagent_inspector->refresh_unavailable && inspect_calls == 4,
          "a successful metadata and known-generation refresh clears transient unavailable state");
   ava::tui::InputEvent escape_workspace;
   escape_workspace.key = ava::tui::terminal::Key::Escape;
-  auto escaped_to_selector = workspace_controller.handle_input(escape_workspace);
-  expect(escaped_to_selector.changed && workspace_controller.selector_active() && controller_snapshot.select_list &&
+  auto escaped_to_selector = subagents_dialog.handle_input(escape_workspace);
+  expect(escaped_to_selector.changed && subagents_dialog.job_list_active() && controller_snapshot.select_list &&
              controller_snapshot.select_list->query == "n" &&
              controller_snapshot.select_list->items[controller_snapshot.select_list->selected_item_index].value == "job-new",
          "workspace Esc returns to the same selector query and hidden job selection after launch metadata refresh");
-  static_cast<void>(workspace_controller.handle_input(enter_workspace));
+  static_cast<void>(subagents_dialog.handle_input(enter_workspace));
   ava::tui::InputEvent next_job;
   next_job.key = ava::tui::terminal::Key::Tab;
-  auto cycled = workspace_controller.handle_input(next_job);
-  expect(cycled.changed && workspace_controller.active_job_id() == "job-old" && controller_snapshot.subagent_workspace &&
-             controller_snapshot.subagent_workspace->terminal && controller_snapshot.subagent_workspace->launch_detail == "thinking high",
+  auto cycled = subagents_dialog.handle_input(next_job);
+  expect(cycled.changed && subagents_dialog.active_job_id() == "job-old" && controller_snapshot.subagent_inspector &&
+             controller_snapshot.subagent_inspector->terminal && controller_snapshot.subagent_inspector->launch_detail == "thinking high",
          "workspace Tab cycles launch metadata by hidden job identity and opens the terminal frozen frame");
   ava::tui::InputEvent cancel_job;
   cancel_job.key = ava::tui::terminal::Key::Character;
   cancel_job.character = 'C';
   cancel_job.text = "C";
-  cancel_outcome = ava::tui::SubagentWorkspaceCancelOutcome::CancellationRequested;
-  auto canceled = workspace_controller.handle_input(cancel_job);
-  expect(canceled.changed && !canceled.beep && canceled_id == "job-old" && controller_snapshot.subagent_workspace &&
-             controller_snapshot.subagent_workspace->notice == "Cancellation requested",
+  cancel_outcome = ava::tui::SubagentCancelOutcome::CancellationRequested;
+  auto canceled = subagents_dialog.handle_input(cancel_job);
+  expect(canceled.changed && !canceled.beep && canceled_id == "job-old" && controller_snapshot.subagent_inspector &&
+             controller_snapshot.subagent_inspector->notice == "Cancellation requested",
          "active cancel publishes the fixed Cancellation requested notice without a beep");
-  auto canceled_again = workspace_controller.handle_input(cancel_job);
-  expect(canceled_again.changed && !canceled_again.beep && controller_snapshot.subagent_workspace &&
-             controller_snapshot.subagent_workspace->notice == "Cancellation requested",
+  auto canceled_again = subagents_dialog.handle_input(cancel_job);
+  expect(canceled_again.changed && !canceled_again.beep && controller_snapshot.subagent_inspector &&
+             controller_snapshot.subagent_inspector->notice == "Cancellation requested",
          "repeated cancel stays truthfully Cancellation requested");
-  cancel_outcome = ava::tui::SubagentWorkspaceCancelOutcome::AlreadyFinished;
-  auto canceled_terminal = workspace_controller.handle_input(cancel_job);
-  expect(canceled_terminal.changed && !canceled_terminal.beep && controller_snapshot.subagent_workspace &&
-             controller_snapshot.subagent_workspace->notice == "Already finished",
+  cancel_outcome = ava::tui::SubagentCancelOutcome::AlreadyFinished;
+  auto canceled_terminal = subagents_dialog.handle_input(cancel_job);
+  expect(canceled_terminal.changed && !canceled_terminal.beep && controller_snapshot.subagent_inspector &&
+             controller_snapshot.subagent_inspector->notice == "Already finished",
          "terminal cancel publishes the fixed Already finished notice");
-  cancel_outcome = ava::tui::SubagentWorkspaceCancelOutcome::CancelUnavailable;
-  auto canceled_unavailable = workspace_controller.handle_input(cancel_job);
-  expect(canceled_unavailable.changed && canceled_unavailable.beep && controller_snapshot.subagent_workspace &&
-             controller_snapshot.subagent_workspace->notice == "Cancel unavailable",
+  cancel_outcome = ava::tui::SubagentCancelOutcome::CancelUnavailable;
+  auto canceled_unavailable = subagents_dialog.handle_input(cancel_job);
+  expect(canceled_unavailable.changed && canceled_unavailable.beep && controller_snapshot.subagent_inspector &&
+             controller_snapshot.subagent_inspector->notice == "Cancel unavailable",
          "cancel errors map to Cancel unavailable with a beep");
   ava::tui::InputEvent promote_job;
   promote_job.key = ava::tui::terminal::Key::Character;
   promote_job.character = 'P';
   promote_job.text = "P";
-  promote_outcome = ava::tui::SubagentWorkspacePromoteOutcome::CurrentlyBackground;
-  auto promoted = workspace_controller.handle_input(promote_job);
-  expect(promoted.changed && !promoted.beep && promoted_id == "job-old" && controller_snapshot.subagent_workspace &&
-             controller_snapshot.subagent_workspace->notice == "Currently background",
+  promote_outcome = ava::tui::SubagentPromoteOutcome::CurrentlyBackground;
+  auto promoted = subagents_dialog.handle_input(promote_job);
+  expect(promoted.changed && !promoted.beep && promoted_id == "job-old" && controller_snapshot.subagent_inspector &&
+             controller_snapshot.subagent_inspector->notice == "Currently background",
          "successful or already-background promote publishes Currently background without a beep");
-  promote_outcome = ava::tui::SubagentWorkspacePromoteOutcome::AlreadyFinished;
-  auto promoted_terminal = workspace_controller.handle_input(promote_job);
-  expect(promoted_terminal.changed && !promoted_terminal.beep && controller_snapshot.subagent_workspace &&
-             controller_snapshot.subagent_workspace->notice == "Already finished",
+  promote_outcome = ava::tui::SubagentPromoteOutcome::AlreadyFinished;
+  auto promoted_terminal = subagents_dialog.handle_input(promote_job);
+  expect(promoted_terminal.changed && !promoted_terminal.beep && controller_snapshot.subagent_inspector &&
+             controller_snapshot.subagent_inspector->notice == "Already finished",
          "terminal promote publishes Already finished");
-  promote_outcome = ava::tui::SubagentWorkspacePromoteOutcome::PromotionUnavailable;
-  auto promoted_unavailable = workspace_controller.handle_input(promote_job);
-  auto const control_screen = controller_snapshot.subagent_workspace
-                                  ? tui_test_support::join_visible_lines(ava::tui::render_subagent_workspace(*controller_snapshot.subagent_workspace, 40, 8))
+  promote_outcome = ava::tui::SubagentPromoteOutcome::PromotionUnavailable;
+  auto promoted_unavailable = subagents_dialog.handle_input(promote_job);
+  auto const control_screen = controller_snapshot.subagent_inspector
+                                  ? tui_test_support::join_visible_lines(ava::tui::render_subagent_inspector(*controller_snapshot.subagent_inspector, 40, 8))
                                   : std::string{};
-  expect(promoted_unavailable.changed && promoted_unavailable.beep && controller_snapshot.subagent_workspace &&
-             controller_snapshot.subagent_workspace->notice == "Promotion unavailable",
+  expect(promoted_unavailable.changed && promoted_unavailable.beep && controller_snapshot.subagent_inspector &&
+             controller_snapshot.subagent_inspector->notice == "Promotion unavailable",
          "promote errors map to Promotion unavailable with a beep");
   expect(control_screen.find("Promotion") != std::string::npos && control_screen.find("unavaila") != std::string::npos &&
              control_screen.find("secret/path") == std::string::npos && control_screen.find("job-old") == std::string::npos &&
@@ -2049,34 +2049,34 @@ void run_tui_selector_tests()
   auto const reads_before_close = list_calls;
   discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(750));
   expect(list_calls == reads_before_close, "pending workspace discovery does not read before close");
-  static_cast<void>(workspace_controller.handle_input(escape_workspace));
-  static_cast<void>(workspace_controller.handle_input(escape_workspace));
-  expect(!workspace_controller.service_if_due() && list_calls == reads_before_close,
+  static_cast<void>(subagents_dialog.handle_input(escape_workspace));
+  static_cast<void>(subagents_dialog.handle_input(escape_workspace));
+  expect(!subagents_dialog.service_if_due() && list_calls == reads_before_close,
          "closing clears pending workspace discovery without another frontend read");
-  expect(!workspace_controller.active() && controller_snapshot.input == "parent draft" && controller_snapshot.status == "parent status" &&
+  expect(!subagents_dialog.active() && controller_snapshot.input == "parent draft" && controller_snapshot.status == "parent status" &&
              controller_snapshot.transcript_generation == parent_generation && controller_snapshot.transcript.size() == 1,
          "closing the shared workspace restores the exact parent draft, status, transcript, and generation");
 
   // Several elapsed ticks represent one pending refresh. Reopening starts a new
   // cadence and must not inherit work from the retired inspector.
-  expect(workspace_controller.open_selector(time_zero + std::chrono::milliseconds(800)), "workspace selector reopens after pending discovery was cleared");
+  expect(subagents_dialog.open(time_zero + std::chrono::milliseconds(800)), "workspace selector reopens after pending discovery was cleared");
   auto const reads_after_reopen = list_calls;
-  expect(!workspace_controller.service_if_due() && list_calls == reads_after_reopen, "reopening does not replay the prior pending read");
+  expect(!subagents_dialog.service_if_due() && list_calls == reads_after_reopen, "reopening does not replay the prior pending read");
   discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(950));
   discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(1100));
   expect(list_calls == reads_after_reopen, "multiple timer ticks only mark one workspace refresh due");
-  expect(!workspace_controller.service_if_due() && list_calls == reads_after_reopen + 1,
+  expect(!subagents_dialog.service_if_due() && list_calls == reads_after_reopen + 1,
          "one application pass coalesces pending ticks and preserves the unchanged selector");
-  expect(!workspace_controller.service_if_due() && list_calls == reads_after_reopen + 1, "consumed workspace discovery cannot run twice without another tick");
+  expect(!subagents_dialog.service_if_due() && list_calls == reads_after_reopen + 1, "consumed workspace discovery cannot run twice without another tick");
   // Reopening an already open selector must clear a pending tick as well.
   discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(1250));
-  expect(workspace_controller.open_selector(time_zero + std::chrono::milliseconds(1300)), "workspace can replace its selector while discovery is pending");
+  expect(subagents_dialog.open(time_zero + std::chrono::milliseconds(1300)), "workspace can replace its selector while discovery is pending");
   auto const reads_after_replace = list_calls;
-  expect(!workspace_controller.service_if_due() && list_calls == reads_after_replace, "new selector ownership discards the older due tick");
-  workspace_controller.close();
+  expect(!subagents_dialog.service_if_due() && list_calls == reads_after_replace, "new selector ownership discards the older due tick");
+  subagents_dialog.close();
 
   auto prompt_precedence_snapshot = ava::tui::ComposerSnapshot{};
-  prompt_precedence_snapshot.subagent_workspace = live_view;
+  prompt_precedence_snapshot.subagent_inspector = live_view;
   ava::tui::QuestionPromptView prompt_view;
   prompt_view.header = "Permission first";
   prompt_view.question = "Continue parent prompt?";
@@ -2093,7 +2093,7 @@ void run_tui_selector_tests()
              prompt_precedence_screen.find("Committed result line.") == std::string::npos,
          "question prompts render ahead of the jobs workspace");
   auto permission_precedence_snapshot = ava::tui::ComposerSnapshot{};
-  permission_precedence_snapshot.subagent_workspace = live_view;
+  permission_precedence_snapshot.subagent_inspector = live_view;
   ava::tui::PermissionPromptView permission_view;
   permission_view.tool_name = "write_file";
   permission_view.operation = "write";

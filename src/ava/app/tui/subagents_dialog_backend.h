@@ -15,21 +15,21 @@ namespace ava::app {
 
 // Builds the interactive, path-free /jobs selector. Exact job ids remain only
 // in SelectListItemView::value as control authority and are never rendered.
-[[nodiscard]] ava::tui::SelectListView subagent_selector_view(std::vector<ava::agent::SubagentCoordinatorJobSnapshot> const& snapshots);
-[[nodiscard]] ava::core::Result<ava::tui::SelectListView> subagent_selector_view(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
+[[nodiscard]] ava::tui::SelectListView subagent_job_list_view(std::vector<ava::agent::SubagentCoordinatorJobSnapshot> const& snapshots);
+[[nodiscard]] ava::core::Result<ava::tui::SelectListView> subagent_job_list_view(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
                                                                                  std::string_view parent_session_id);
 
 // Pure control-truthfulness mappers. Accept coordinator Result/snapshot state
 // only and return narrow TUI enums — never Error::format or backend text.
-[[nodiscard]] ava::tui::SubagentWorkspaceCancelOutcome map_subagent_cancel_outcome(ava::core::Result<ava::agent::SubagentCoordinatorJobSnapshot> const& result);
-[[nodiscard]] ava::tui::SubagentWorkspacePromoteOutcome map_subagent_promote_outcome(
+[[nodiscard]] ava::tui::SubagentCancelOutcome map_subagent_cancel_outcome(ava::core::Result<ava::agent::SubagentCoordinatorJobSnapshot> const& result);
+[[nodiscard]] ava::tui::SubagentPromoteOutcome map_subagent_promote_outcome(
     ava::core::Result<ava::agent::SubagentCoordinatorJobSnapshot> const& promote_result,
     std::optional<ava::agent::SubagentCoordinatorJobSnapshot> const& owner_bound_status = std::nullopt);
 
-// Owner-bound workspace control seams used by the interactive TUI callbacks.
-[[nodiscard]] ava::tui::SubagentWorkspaceCancelOutcome cancel_subagent_for_workspace(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
+// Owner-bound subagent job controls used by the subagents modal dialog.
+[[nodiscard]] ava::tui::SubagentCancelOutcome cancel_subagent_job(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
                                                                                      std::string_view parent_session_id, std::string_view job_id);
-[[nodiscard]] ava::tui::SubagentWorkspacePromoteOutcome promote_subagent_for_workspace(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
+[[nodiscard]] ava::tui::SubagentPromoteOutcome promote_subagent_job(std::shared_ptr<ava::agent::SubagentCoordinator> const& coordinator,
                                                                                        std::string_view parent_session_id, std::string_view job_id);
 
 }  // namespace ava::app

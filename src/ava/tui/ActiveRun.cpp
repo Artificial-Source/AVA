@@ -17,7 +17,7 @@
 #include "ava/tui/runtime_plugin_ui_internal.h"
 #include "ava/tui/runtime_prompts_internal.h"
 #include "ava/tui/runtime_render_internal.h"
-#include "ava/tui/runtime_subagent_workspace_internal.h"
+#include "ava/tui/SubagentsDialog.h"
 #include "ava/tui/runtime_transcript_internal.h"
 #include "ava/tui/runtime_transcript_search_internal.h"
 #include "ava/tui/terminal.h"
@@ -63,7 +63,7 @@ using runtime_transcript::assistant_meta_for_snapshot;
 
 ActiveRun::ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
                      RuntimeRenderer& renderer, RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui,
-                     TranscriptSearchController& transcript_search, RuntimeSubagentWorkspaceController& subagent_workspace,
+                     TranscriptSearchController& transcript_search, SubagentsDialog& subagents_dialog,
                      SessionTransitionCoordinator& transitions, RuntimeMermaidPresentationController& mermaid, PendingAttachments& attachments,
                      terminal::Context& terminal_context)
     : frontend_(frontend),
@@ -72,7 +72,7 @@ ActiveRun::ActiveRun(TuiTimeoutHandler const& tui_timeout_handler, TuiWakeup not
       prompt_coordinator_(prompt_coordinator),
       plugin_ui_(plugin_ui),
       transcript_search_(transcript_search),
-      subagent_workspace_(subagent_workspace),
+      subagents_dialog_(subagents_dialog),
       transitions_(transitions),
       mermaid_(mermaid),
       attachments_(attachments),
@@ -354,7 +354,7 @@ bool ActiveRun::apply_prompt_outcome(PromptServiceOutcome outcome)
 bool ActiveRun::plugin_host_modal_conflict() const
 {
   auto const& snapshot = presentation_state_.screen();
-  return snapshot.permission_prompt || snapshot.question_prompt || snapshot.command_output || snapshot.select_list || snapshot.subagent_workspace ||
+  return snapshot.permission_prompt || snapshot.question_prompt || snapshot.command_output || snapshot.select_list || snapshot.subagent_inspector ||
          snapshot.sidebar_drawer_visible || transcript_search_.is_open() ||
          slash_palette_visible(snapshot.input, snapshot.input_cursor, snapshot.slash_commands) ||
          file_reference_palette_visible(snapshot.input, snapshot.input_cursor, snapshot.file_references) ||
@@ -379,7 +379,7 @@ void ActiveRun::publish_spinner_frame(std::size_t frame)
   {
     presentation_state_.publish_run_frame(true, frame);
   }
-  if (!subagent_workspace_.active() && !renderer_.request_render(FrameRenderKind::Footer))
+  if (!subagents_dialog_.active() && !renderer_.request_render(FrameRenderKind::Footer))
     operation_->terminal_write_failed = true;
 }
 
@@ -696,7 +696,7 @@ RuntimeEventDrainResult ActiveRun::drain_events(std::size_t max_events)
     apply_non_transcript_event_authority();
     renderer_.complete_transcript_update(update, capped.item_index_shift, batch.size());
   }
-  if (subagent_workspace_.active() && !snapshot.permission_prompt && !snapshot.question_prompt)
+  if (subagents_dialog_.active() && !snapshot.permission_prompt && !snapshot.question_prompt)
     return RuntimeEventDrainResult::UpdatedNoRender;
   if (renderer_.transcript().scroll_offset() > 0 && !snapshot.permission_prompt && !snapshot.question_prompt && !snapshot.select_list)
     return RuntimeEventDrainResult::UpdatedNoRender;

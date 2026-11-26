@@ -200,9 +200,9 @@ class TuiFrontEnd : public tui::TuiFrontEnd
   core::Result<std::shared_ptr<agent::SubagentInspectorFrame const>> inspect_subagent(std::string_view job_id,
                                                                                       std::optional<std::uint64_t> known_generation) const override;
   // Request cancellation for job_id against committed subagent authority.
-  tui::SubagentWorkspaceCancelOutcome cancel_subagent(std::string_view job_id) const override;
+  tui::SubagentCancelOutcome cancel_subagent(std::string_view job_id) const override;
   // Request promotion for job_id against committed subagent authority.
-  tui::SubagentWorkspacePromoteOutcome promote_subagent(std::string_view job_id) const override;
+  tui::SubagentPromoteOutcome promote_subagent(std::string_view job_id) const override;
   // Validate persistent-session authority and build the fork source picker.
   core::Result<tui::SelectListView> on_open_fork_user_turn_selector(std::string_view initial_query) const override;
   // Build the copy source picker seeded by initial_query.

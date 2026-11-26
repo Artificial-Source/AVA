@@ -24,7 +24,7 @@
 #include "runtime_prompts_internal.h"
 #include "runtime_render_internal.h"
 #include "runtime_state_internal.h"
-#include "runtime_subagent_workspace_internal.h"
+#include "SubagentsDialog.h"
 #include "runtime_submit_internal.h"
 #include "runtime_transcript_search_internal.h"
 #include "runtime_views_internal.h"
@@ -131,7 +131,7 @@ class TuiSession final
   [[nodiscard]] bool service_application_updates();
   // TUI thread after run updates: consume feature failure/outcome flags and diagram
   // readiness before decoding input. Never waits.
-  // Host prompts hold diagram work; workspace failure is checked first.
+  // Host prompts hold diagram work; subagents dialog failure is checked first.
   void service_presentations();
   // TUI thread after updates: poll at most 32 input results, including discarded
   // replies. True keeps the next wait nonblocking; closing input is drained only.
@@ -153,11 +153,11 @@ class TuiSession final
   // so rejected reports cannot reach a second scroll owner.
   TuiInputOutcome handle_wheel_input(runtime_input::RuntimeInput const& input);
   // TUI input stage: honor output-modal capture or typing pass-through before
-  // workspace/editor policy. Request a frame only for a published modal change.
+  // subagents-dialog/editor policy. Request a frame only for a published modal change.
   TuiInputOutcome handle_command_output_input(runtime_input::RuntimeInput const& input);
-  // TUI input stage: a visible workspace owns the key and its feedback. Leave
+  // TUI input stage: an open subagents modal dialog owns the key and its feedback. Leave
   // backend subagent ownership unchanged while requesting any changed frame.
-  TuiInputOutcome handle_workspace_input(runtime_input::RuntimeInput const& input);
+  TuiInputOutcome handle_subagents_dialog_input(runtime_input::RuntimeInput const& input);
   // TUI input stage: let the summary owner interpret its modal, then preserve
   // any eventual-exit or rendering-failure decision in the session outcome.
   TuiInputOutcome handle_branch_summary_input(runtime_input::RuntimeInput const& input);
@@ -247,9 +247,9 @@ class TuiSession final
   RuntimeMermaidPresentationController mermaid_presentation_;
   // TUI-thread frontend action policy and display-discovery timer; backend decisions remain in frontend callbacks.
   RuntimeActionController action_controller_;
-  // TUI-thread child-workspace view/discovery; closing it never destroys the backend job.
-  RuntimeSubagentWorkspaceController subagent_workspace_;
-  // TUI-thread ordered reset across editor, viewport, search, workspace, selectors, attachments and grants.
+  // TUI-thread subagents modal dialog; closing it never destroys the backend jobs.
+  SubagentsDialog subagents_dialog_;
+  // TUI-thread ordered reset across editor, viewport, search, subagents dialog, selectors, attachments and grants.
   SessionTransitionCoordinator session_transitions_;
   // TUI-thread submission lifetime; shutdown joins its worker before any borrowed feature is destroyed.
   ActiveRun active_run_controller_;

@@ -171,12 +171,12 @@ class TestTuiFrontEnd final : public ava::app::TuiFrontEnd
     return hooks_.inspect_subagent ? hooks_.inspect_subagent(job_id, generation) : ava::app::TuiFrontEnd::inspect_subagent(job_id, generation);
   }
   // TUI thread: observe the selected job cancellation request and return its narrow presentation outcome.
-  ava::tui::SubagentWorkspaceCancelOutcome cancel_subagent(std::string_view job_id) const override
+  ava::tui::SubagentCancelOutcome cancel_subagent(std::string_view job_id) const override
   {
     return hooks_.cancel_subagent ? hooks_.cancel_subagent(job_id) : ava::app::TuiFrontEnd::cancel_subagent(job_id);
   }
   // TUI thread: observe promotion intent without changing backend session authority.
-  ava::tui::SubagentWorkspacePromoteOutcome promote_subagent(std::string_view job_id) const override
+  ava::tui::SubagentPromoteOutcome promote_subagent(std::string_view job_id) const override
   {
     return hooks_.promote_subagent ? hooks_.promote_subagent(job_id) : ava::app::TuiFrontEnd::promote_subagent(job_id);
   }

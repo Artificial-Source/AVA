@@ -1180,7 +1180,7 @@ TranscriptSelectionMouseResult RuntimeTranscriptSelectionState::tick_edge_autosc
   // Paranoia check: the timer is stopped together with this flag, so the callback only runs while it is set.
   ASSERT(edge_autoscroll_running_);
   if (drag_ != DragKind::Selecting || snapshot.permission_prompt || snapshot.question_prompt || snapshot.plugin_ui_modal || snapshot.select_list ||
-      snapshot.subagent_workspace || snapshot.sidebar_drawer_visible || !ensure_authority(layout_cache, &snapshot))
+      snapshot.subagent_inspector || snapshot.sidebar_drawer_visible || !ensure_authority(layout_cache, &snapshot))
   {
     cancel_pointer_interaction();
     return TranscriptSelectionMouseResult::HandledNeedsRender;
@@ -1250,7 +1250,7 @@ TranscriptSelectionMouseResult RuntimeTranscriptSelectionState::handle_mouse(Inp
     return TranscriptSelectionMouseResult::Ignored;
 
   // Prompts/questions/permissions/select lists/palettes own the pointer first.
-  if (snapshot.permission_prompt || snapshot.question_prompt || snapshot.plugin_ui_modal || snapshot.select_list || snapshot.subagent_workspace ||
+  if (snapshot.permission_prompt || snapshot.question_prompt || snapshot.plugin_ui_modal || snapshot.select_list || snapshot.subagent_inspector ||
       snapshot.sidebar_drawer_visible)
   {
     if (dragging() || click_chain_)

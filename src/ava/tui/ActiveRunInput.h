@@ -12,7 +12,7 @@ class RuntimeRenderer;
 class RuntimePromptStashController;
 class RuntimeNavigationController;
 class RuntimeActionController;
-class RuntimeSubagentWorkspaceController;
+class SubagentsDialog;
 class TranscriptSearchController;
 class TuiFrontEnd;
 
@@ -39,7 +39,7 @@ class ActiveRunInput final
   // Borrow stable session owners; each must outlive this dispatcher and its callbacks.
   ActiveRunInput(RuntimePresentationState& presentation, Composer& composer, RuntimeRenderer& renderer, RuntimePromptStashController& stash,
                  RuntimeNavigationController& navigation, RuntimeActionController& actions, TranscriptSearchController& search,
-                 RuntimeSubagentWorkspaceController& workspace, ActiveRun& run, CommandOutput& output, terminal::Context& terminal_context);
+                 SubagentsDialog& subagents_dialog, ActiveRun& run, CommandOutput& output, terminal::Context& terminal_context);
   // Not copyable: dispatch callbacks retain this address and its session bindings.
   ActiveRunInput(ActiveRunInput const&) = delete;
   ActiveRunInput& operator=(ActiveRunInput const&) = delete;
@@ -73,7 +73,7 @@ class ActiveRunInput final
   [[nodiscard]] bool queue_active_draft(bool follow_up_only);
   // Active worker prompts and queued prompt checks precede ordinary feature input.
   TuiInputOutcome handle_modal_input(runtime_input::RuntimeInput const& input);
-  // Resize/wheel filtering precedes output, workspace and prompt-stash capture.
+  // Resize/wheel filtering precedes output, subagents dialog and prompt-stash capture.
   TuiInputOutcome handle_surface_input(runtime_input::RuntimeInput const& input);
   // Selection/cancel/copy/interrupt and direct typing precede completion and commands.
   TuiInputOutcome handle_preemptive_input(runtime_input::RuntimeInput const& input);
@@ -98,7 +98,7 @@ class ActiveRunInput final
   RuntimeNavigationController& navigation_; // Owns transcript/sidebar navigation policy.
   RuntimeActionController& action_controller_; // Executes permitted display/editor handoffs.
   TranscriptSearchController& transcript_search_; // Opens the search view for active local commands.
-  RuntimeSubagentWorkspaceController& subagent_workspace_; // Captures workspace keys without changing backend job ownership.
+  SubagentsDialog& subagents_dialog_; // Captures the subagents dialog's keys without changing backend job ownership.
   ActiveRun& run_; // Owns cancellation and queue capabilities; returns values, never mutable borrows.
   CommandOutput& command_output_; // Shares modal input policy with idle dispatch.
   terminal::Context& terminal_context_; // TUI-thread feedback only; workers never borrow it.

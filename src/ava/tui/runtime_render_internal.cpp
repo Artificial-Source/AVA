@@ -480,7 +480,7 @@ bool RuntimeRenderer::render_full(bool freeze_transcript_layout)
     auto const frozen_cache_compatible = presentation_settings_compatible && transcript_layout_cache_.width == composer_canvas_layout(snapshot).content_width;
     auto const freeze_modal_transcript_layout =
         (snapshot.command_output.has_value() || (snapshot.select_list.has_value() && snapshot.select_list->freeze_underlying_transcript_layout) ||
-         snapshot.subagent_workspace.has_value()) &&
+         snapshot.subagent_inspector.has_value()) &&
         presentation_settings_compatible;
     // Detached freeze keeps a width-compatible cache across scheduled paints. Modal freeze keeps the
     // pre-modal underlying layout even when the active selector canvas width differs, and freezes the
@@ -511,7 +511,7 @@ bool RuntimeRenderer::render_full(bool freeze_transcript_layout)
     auto const slash_palette_is_visible =
         !snapshot.slash_palette_suppressed && slash_palette_visible(snapshot.input, snapshot.input_cursor, snapshot.slash_commands);
     auto const selection_blocked = snapshot.permission_prompt || snapshot.question_prompt || snapshot.command_output || snapshot.plugin_ui_modal ||
-                                   snapshot.select_list || snapshot.subagent_workspace || snapshot.sidebar_drawer_visible || slash_palette_is_visible ||
+                                   snapshot.select_list || snapshot.subagent_inspector || snapshot.sidebar_drawer_visible || slash_palette_is_visible ||
                                    completion_palette_visible;
     if (!selection_blocked && transcript_.has_selection() && !freeze_detached_viewport)
     {
@@ -581,7 +581,7 @@ bool RuntimeRenderer::paint(FrameRenderKind kind, bool freeze_transcript_layout)
   auto const& snapshot = presentation_.screen();
   bool wrote = false;
   {
-    if (snapshot.permission_prompt || snapshot.question_prompt || snapshot.command_output || snapshot.select_list || snapshot.subagent_workspace ||
+    if (snapshot.permission_prompt || snapshot.question_prompt || snapshot.command_output || snapshot.select_list || snapshot.subagent_inspector ||
         snapshot.sidebar_drawer_visible || !snapshot.processing)
       return true;
     wrote = detail::draw_processing_footer_cached(snapshot, completion_cache_, snapshot.file_references_generation, transcript_layout_cache_,

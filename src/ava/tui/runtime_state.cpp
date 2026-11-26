@@ -417,9 +417,9 @@ void RuntimePresentationState::publish_plugin_selection(std::size_t selected)
   ASSERT(snapshot_.plugin_ui_modal);
   snapshot_.plugin_ui_modal->selected_option = selected;
 }
-void RuntimePresentationState::publish_workspace(std::optional<SubagentWorkspaceView> workspace)
+void RuntimePresentationState::publish_subagent_inspector(std::optional<SubagentInspectorView> inspector)
 {
-  snapshot_.subagent_workspace = std::move(workspace);
+  snapshot_.subagent_inspector = std::move(inspector);
 }
 void RuntimePresentationState::publish_mermaid(std::shared_ptr<detail::MermaidTranscriptProjection const> projection)
 {

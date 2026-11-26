@@ -17,7 +17,7 @@
 #include "runtime_prompts_internal.h"
 #include "runtime_render_internal.h"
 #include "runtime_state_internal.h"
-#include "runtime_subagent_workspace_internal.h"
+#include "SubagentsDialog.h"
 #include "runtime_submit_internal.h"
 #include "runtime_transcript_search_internal.h"
 #include "runtime_user_turn_selection_internal.h"
@@ -75,21 +75,21 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, notify_wakeup_, &selectors_),
       mermaid_presentation_(presentation_state_, renderer_, transcript_search_, frontend_.mermaid_bridge()),
       action_controller_(frontend, presentation_state_, draft_state_, renderer_, selectors_, session_selector_, attachments_),
-      subagent_workspace_(presentation_state_, selectors_),
-      session_transitions_(presentation_state_, draft_state_, renderer_, transcript_search_, subagent_workspace_, selectors_, attachments_,
+      subagents_dialog_(presentation_state_, selectors_),
+      session_transitions_(presentation_state_, draft_state_, renderer_, transcript_search_, subagents_dialog_, selectors_, attachments_,
                            command_session_grants_),
       active_run_controller_(timeout_handler_, notify_wakeup_, frontend, presentation_state_, renderer_, prompt_coordinator_, plugin_ui_, transcript_search_,
-                             subagent_workspace_, session_transitions_, mermaid_presentation_, attachments_, terminal_context),
-      active_run_input_(presentation_state_, draft_state_, renderer_, prompt_stash_, navigation_, action_controller_, transcript_search_, subagent_workspace_,
+                             subagents_dialog_, session_transitions_, mermaid_presentation_, attachments_, terminal_context),
+      active_run_input_(presentation_state_, draft_state_, renderer_, prompt_stash_, navigation_, action_controller_, transcript_search_, subagents_dialog_,
                         active_run_controller_, command_output_, terminal_context),
       submit_controller_(presentation_state_, draft_state_, renderer_, navigation_, action_controller_, active_run_controller_, prompt_stash_,
-                         transcript_search_, subagent_workspace_, selectors_, settings_, session_selector_),
+                         transcript_search_, subagents_dialog_, selectors_, settings_, session_selector_),
       // Host modals precede jump/text input. Editor clearing precedes session
       // Interrupt; transcript bindings precede cursor/history; Tail keeps Submit
       // ahead of Space. Keep these positions when adding a configurable binding.
       input_dispatcher_(
           {std::bind_front(&TuiSession::handle_resize_input, this), std::bind_front(&TuiSession::handle_wheel_input, this),
-           std::bind_front(&TuiSession::handle_command_output_input, this), std::bind_front(&TuiSession::handle_workspace_input, this),
+           std::bind_front(&TuiSession::handle_command_output_input, this), std::bind_front(&TuiSession::handle_subagents_dialog_input, this),
            std::bind_front(&TuiSession::handle_branch_summary_input, this), std::bind_front(&TuiSession::handle_search_input, this),
            TuiInputDispatcher::event_handler(std::bind_front(&RuntimePromptStashController::handle_selector_input, &prompt_stash_)),
            std::bind_front(&TuiSession::handle_selector_input, this),
@@ -103,7 +103,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
   // attach here. Registration never dispatches callbacks. Only TuiTimeoutHandler::expire
   // services due timers, after every member and attachment is ready at a stable address.
   TuiTimeoutHandler const& tui_timeout_handler = timeout_handler_;
-  subagent_workspace_.create_timers(tui_timeout_handler);
+  subagents_dialog_.create_timers(tui_timeout_handler);
   mermaid_presentation_.register_completion_notifier(notify_wakeup_);
 #if 0
   auto const control_epoch = TuiTimerHandle::Clock::now();
@@ -288,11 +288,11 @@ TuiInputOutcome TuiSession::handle_command_output_input(runtime_input::RuntimeIn
   return TuiInputOutcome::Pass;
 }
 
-TuiInputOutcome TuiSession::handle_workspace_input(runtime_input::RuntimeInput const& input)
+TuiInputOutcome TuiSession::handle_subagents_dialog_input(runtime_input::RuntimeInput const& input)
 {
-  if (subagent_workspace_.active())
+  if (subagents_dialog_.active())
   {
-    auto const handled = subagent_workspace_.handle_input(input.event);
+    auto const handled = subagents_dialog_.handle_input(input.event);
     if (handled.beep)
       terminal_context_.beep();
     if (handled.changed && !renderer_.request_render())
@@ -759,7 +759,7 @@ void TuiSession::service_presentations()
     return;
   // Workspace discovery remains eligible during host prompts. Read frontend
   // state in this application phase, then schedule a frame only for a change.
-  if (subagent_workspace_.service_if_due() && !renderer_.request_render())
+  if (subagents_dialog_.service_if_due() && !renderer_.request_render())
   {
     apply_input_outcome(TuiInputOutcome::Failure);
     return;

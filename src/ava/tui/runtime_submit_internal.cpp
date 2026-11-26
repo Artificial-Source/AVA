@@ -16,7 +16,7 @@
 #include "ava/tui/runtime_navigation_internal.h"
 #include "ava/tui/runtime_render_internal.h"
 #include "ava/tui/runtime_state_internal.h"
-#include "ava/tui/runtime_subagent_workspace_internal.h"
+#include "ava/tui/SubagentsDialog.h"
 #include "ava/tui/runtime_submit_internal.h"
 #include "ava/tui/runtime_transcript_internal.h"
 #include "ava/tui/runtime_transcript_search_internal.h"
@@ -49,7 +49,7 @@ using runtime_views::compact_path_leaf;
 RuntimeSubmitController::RuntimeSubmitController(RuntimePresentationState& presentation_state, Composer& draft_state, RuntimeRenderer& renderer,
                                                  RuntimeNavigationController& navigation, RuntimeActionController& action_controller,
                                                  ActiveRun& active_run_controller, RuntimePromptStashController& prompt_stash,
-                                                 TranscriptSearchController& transcript_search, RuntimeSubagentWorkspaceController& subagent_workspace,
+                                                 TranscriptSearchController& transcript_search, SubagentsDialog& subagents_dialog,
                                                  SelectorHost& selectors, SettingsDialog& settings_dialog, SessionSelector& session_selector)
     : presentation_state_(presentation_state),
       draft_state_(draft_state),
@@ -59,7 +59,7 @@ RuntimeSubmitController::RuntimeSubmitController(RuntimePresentationState& prese
       active_run_controller_(active_run_controller),
       prompt_stash_(prompt_stash),
       transcript_search_(transcript_search),
-      subagent_workspace_(subagent_workspace),
+      subagents_dialog_(subagents_dialog),
       selectors_(selectors),
       settings_dialog_(settings_dialog),
       session_selector_(session_selector)
@@ -196,7 +196,7 @@ RuntimeSubmitOutcome RuntimeSubmitController::submit(std::optional<std::string> 
     if (exact_command(submitted, "/jobs"))
     {
       draft_state_.record_submission(submitted);
-      static_cast<void>(subagent_workspace_.open_selector());
+      static_cast<void>(subagents_dialog_.open());
       if (!renderer_.request_render())
       {
         return {.disposition = RuntimeSubmitDisposition::BreakLoop, .terminal_write_failed = true};

@@ -17,7 +17,7 @@
 #include "ava/tui/runtime_internal.h"
 #include "ava/tui/runtime_navigation_internal.h"
 #include "ava/tui/runtime_render_internal.h"
-#include "ava/tui/runtime_subagent_workspace_internal.h"
+#include "ava/tui/SubagentsDialog.h"
 #include "ava/tui/runtime_transcript_internal.h"
 #include "ava/tui/runtime_transcript_search_internal.h"
 #include "ava/tui/terminal.h"
@@ -44,7 +44,7 @@ constexpr std::size_t kKeyboardScrollRows = 3; // TUI keyboard scroll policy sha
 
 ActiveRunInput::ActiveRunInput(RuntimePresentationState& presentation, Composer& composer, RuntimeRenderer& renderer, RuntimePromptStashController& stash,
                                RuntimeNavigationController& navigation, RuntimeActionController& actions, TranscriptSearchController& search,
-                               RuntimeSubagentWorkspaceController& workspace, ActiveRun& run, CommandOutput& output, terminal::Context& terminal_context)
+                               SubagentsDialog& subagents_dialog, ActiveRun& run, CommandOutput& output, terminal::Context& terminal_context)
     : presentation_state_(presentation),
       draft_state_(composer),
       renderer_(renderer),
@@ -52,7 +52,7 @@ ActiveRunInput::ActiveRunInput(RuntimePresentationState& presentation, Composer&
       navigation_(navigation),
       action_controller_(actions),
       transcript_search_(search),
-      subagent_workspace_(workspace),
+      subagents_dialog_(subagents_dialog),
       run_(run),
       command_output_(output),
       terminal_context_(terminal_context),
@@ -83,7 +83,7 @@ TuiInputOutcome ActiveRunInput::handle_surface_input(runtime_input::RuntimeInput
 {
   using Key = terminal::Key;
   // Modal lifecycle arbitration already ran. Filter each wheel only once before
-  // routing output/workspace/stash input, preserving their capture precedence.
+  // routing output/subagents-dialog/stash input, preserving their capture precedence.
   bool const wheel = input.event.key == Key::MouseWheelUp || input.event.key == Key::MouseWheelDown;
   if (input.resize)
     return render_outcome(renderer_.render());
@@ -98,9 +98,9 @@ TuiInputOutcome ActiveRunInput::handle_surface_input(runtime_input::RuntimeInput
     case CommandOutputDisposition::Pass:
       break;
   }
-  if (subagent_workspace_.active())
+  if (subagents_dialog_.active())
   {
-    auto const result = subagent_workspace_.handle_input(input.event);
+    auto const result = subagents_dialog_.handle_input(input.event);
     if (result.beep)
       terminal_context_.beep();
     return render_outcome(!result.changed || renderer_.request_render());
@@ -225,7 +225,7 @@ std::optional<bool> ActiveRunInput::run_active_command()
   {
     draft_state_.record_submission(submitted_command);
     draft_state_.reset_local_command();
-    static_cast<void>(subagent_workspace_.open_selector());
+    static_cast<void>(subagents_dialog_.open());
     return renderer_.request_render();
   }
   if (auto search_query = search_command_argument(submitted_command))

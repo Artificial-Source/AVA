@@ -31,7 +31,7 @@ struct DisplayPreviewTransaction;
 }
 class RuntimeRenderer;
 class SelectorHost;
-class RuntimeSubagentWorkspaceController;
+class SubagentsDialog;
 class TranscriptSearchController;
 
 // Owned FIFO entry pairing a legacy event with its captured envelope context. Producers construct it under
@@ -136,8 +136,8 @@ enum class ActiveSelectList
   PromptStash,
   // TUI thread: Startup overview owns its popup-local facts.
   Overview,
-  // TUI thread: Workspace controller owns chooser/inspector transitions.
-  SubagentWorkspace
+  // TUI thread: The subagents dialog shows its job list.
+  SubagentJobList
 };
 
 // TUI-thread two-key editor jump direction; None means the next character is ordinary input.
@@ -264,8 +264,8 @@ class RuntimePresentationState final
   // TUI thread with a published modal: apply its validated option index while keeping the request identity
   // intact.
   void publish_plugin_selection(std::size_t selected);
-  // TUI thread: publish the workspace's bounded view; the backend alone controls its jobs.
-  void publish_workspace(std::optional<SubagentWorkspaceView> workspace);
+  // TUI thread: publish the bounded view of the subagents modal dialog's inspector; the backend alone controls its jobs.
+  void publish_subagent_inspector(std::optional<SubagentInspectorView> inspector);
   // TUI thread: accepted Mermaid output changes transcript geometry, so publish
   // its immutable shared display data and layout generation together.
   void publish_mermaid(std::shared_ptr<detail::MermaidTranscriptProjection const> projection);

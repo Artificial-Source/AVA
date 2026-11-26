@@ -34,7 +34,7 @@
 #include "ava/tui/runtime_prompts_internal.h"
 #include "ava/tui/runtime_render_internal.h"
 #include "ava/tui/runtime_state_internal.h"
-#include "ava/tui/runtime_subagent_workspace_internal.h"
+#include "ava/tui/SubagentsDialog.h"
 #include "ava/tui/runtime_submit_internal.h"
 #include "ava/tui/runtime_transcript_search_internal.h"
 #include "ava/tui/runtime_views_internal.h"
@@ -387,8 +387,8 @@ bool test_changed_session_snapshot_resets_presentation()
   ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
   ava::tui::SelectorHost active_select_list(presentation);
   ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active_select_list);
-  ava::tui::RuntimeSubagentWorkspaceController subagent_workspace(*frontend.frontend(), presentation, active_select_list);
-  ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagent_workspace, active_select_list,
+  ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active_select_list);
+  ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                             attachments, grants);
 
   navigation.scroll_up(3);
@@ -474,7 +474,7 @@ bool test_changed_session_snapshot_resets_presentation()
                                   presentation.screen().queued_messages.size() == 1 && presentation.sidebar().activity.size() == 1 &&
                                   presentation.sidebar().todos.size() == 1 && presentation.sidebar().todos.front().content == "same-session todo";
 
-  auto const jobs_still_available = subagent_workspace.open_selector() && subagent_workspace.active() && job_list_calls == 1;
+  auto const jobs_still_available = subagents_dialog.open() && subagents_dialog.active() && job_list_calls == 1;
 
   // Two actual replacements occur before either a display refresh or a
   // serialized presentation boundary. Only the final identity is presented.
@@ -680,20 +680,20 @@ bool test_active_run_session_transition_discards_prior_session_events()
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.tui_timeout_handler(), event_loop.wakeup(), presentation);
   ava::tui::RuntimeActionController action_controller(*frontend.frontend(), presentation, draft_state, renderer, active_select_list, session_selector,
                                                       attachments);
-  ava::tui::RuntimeSubagentWorkspaceController subagent_workspace(*frontend.frontend(), presentation, active_select_list);
-  ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagent_workspace, active_select_list,
+  ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active_select_list);
+  ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                             attachments, grants);
   ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, transcript_search, {});
   ava::tui::ActiveRun active_run(event_loop.tui_timeout_handler(), event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
-                                 subagent_workspace, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
+                                 subagents_dialog, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
 
   ava::tui::CommandOutput command_output(presentation);
   ava::tui::ActiveRunInput active_input(*frontend.frontend(), presentation, draft_state, renderer, prompt_stash, navigation, action_controller,
-                                        transcript_search, subagent_workspace, active_run, command_output,
+                                        transcript_search, subagents_dialog, active_run, command_output,
                                         ava::core::Application::instance().terminal_context());
   ava::tui::SettingsDialog settings_dialog(*frontend.frontend(), presentation, active_select_list, ava::core::Application::instance().terminal_context());
   ava::tui::RuntimeSubmitController submit_controller(*frontend.frontend(), presentation, draft_state, renderer, navigation, action_controller, active_run,
-                                                      prompt_stash, transcript_search, subagent_workspace, active_select_list, settings_dialog,
+                                                      prompt_stash, transcript_search, subagents_dialog, active_select_list, settings_dialog,
                                                       session_selector);
   // Exercise the production history boundary now that lifecycle no longer owns the editor.
   auto const submitted = submit_controller.submit(std::string("OLD SUBMITTED PROMPT"));
@@ -805,12 +805,12 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
       ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.tui_timeout_handler(), event_loop.wakeup(), presentation);
       ava::tui::RuntimeActionController action_controller(*frontend.frontend(), presentation, draft_state, renderer, active_select_list, session_selector,
                                                           attachments);
-      ava::tui::RuntimeSubagentWorkspaceController subagent_workspace(*frontend.frontend(), presentation, active_select_list);
-      ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagent_workspace, active_select_list,
+      ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active_select_list);
+      ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                                 attachments, grants);
       ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, transcript_search, {});
       ava::tui::ActiveRun active_run(event_loop.tui_timeout_handler(), event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
-                                     subagent_workspace, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
+                                     subagents_dialog, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
 
       // Declare after ActiveRun so every return or exception opens the worker's
       // gate before ActiveRun destruction can join it. once() prevents duplicate release.
@@ -936,7 +936,7 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
   ava::tui::TranscriptSearchController search(presentation, renderer, navigation, selectors);
   ava::tui::RuntimePromptCoordinator prompts(*frontend.frontend(), presentation, grants, renderer, tui_timeout_handler, event_loop.wakeup());
   ava::tui::RuntimePluginUiCoordinator plugin_ui(tui_timeout_handler, event_loop.wakeup(), presentation);
-  ava::tui::RuntimeSubagentWorkspaceController workspace(*frontend.frontend(), presentation, selectors);
+  ava::tui::SubagentsDialog workspace(*frontend.frontend(), presentation, selectors);
   ava::tui::SessionTransitionCoordinator transitions(presentation, composer, renderer, search, workspace, selectors, attachments, grants);
   ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, search, {});
   ava::tui::ActiveRun active_run(tui_timeout_handler, event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompts, plugin_ui, search, workspace, transitions, mermaid, attachments,
@@ -2207,15 +2207,15 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.tui_timeout_handler(), event_loop.wakeup(), presentation);
   ava::tui::RuntimeActionController action_controller(*frontend.frontend(), presentation, draft_state, renderer, active_select_list, session_selector,
                                                       attachments);
-  ava::tui::RuntimeSubagentWorkspaceController subagent_workspace(*frontend.frontend(), presentation, active_select_list);
-  ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagent_workspace, active_select_list,
+  ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active_select_list);
+  ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                             attachments, grants);
   ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, transcript_search, {});
   ava::tui::ActiveRun active_run(event_loop.tui_timeout_handler(), event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
-                                 subagent_workspace, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
+                                 subagents_dialog, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
   ava::tui::SettingsDialog settings_dialog(*frontend.frontend(), presentation, active_select_list, ava::core::Application::instance().terminal_context());
   ava::tui::RuntimeSubmitController submit_controller(*frontend.frontend(), presentation, draft_state, renderer, navigation, action_controller, active_run,
-                                                      prompt_stash, transcript_search, subagent_workspace, active_select_list, settings_dialog,
+                                                      prompt_stash, transcript_search, subagents_dialog, active_select_list, settings_dialog,
                                                       session_selector);
 
   auto continued = [](ava::tui::RuntimeSubmitOutcome const& outcome) {
@@ -5061,8 +5061,8 @@ void run_tui_composer_rendering_tests_part_4()
       ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
       ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
       ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active);
-      ava::tui::RuntimeSubagentWorkspaceController subagent_workspace(*frontend.frontend(), presentation, active);
-      ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagent_workspace, active, attachments,
+      ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active);
+      ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active, attachments,
                                                                 grants);
       auto const session_changed = session_transition.apply_and_refresh("session_overview_other");
       expect(session_changed && active.kind() == ava::tui::ActiveSelectList::None && !presentation.screen().select_list,

@@ -1,4 +1,4 @@
-"""The tmux TUI smoke scenario for the live read-only subagent workspace."""
+"""The tmux TUI smoke scenario for the live read-only subagents dialog."""
 
 from __future__ import annotations
 
@@ -46,10 +46,10 @@ def _assert_workspace_safe(screen: str, label: str, *, parent_card: bool = False
         raise RuntimeError(f"{label} exposed session identity metadata\nscreen:\n{screen}")
 
 
-def scenario_subagent_workspace(ctx: SmokeContext) -> None:
+def scenario_subagents_dialog(ctx: SmokeContext) -> None:
     tmux_exe = ctx.tmux
-    session = ctx.session_name("subagent-workspace")
-    marker_directory = ctx.root / "subagent-workspace-markers"
+    session = ctx.session_name("subagents-dialog")
+    marker_directory = ctx.root / "subagents-dialog-markers"
     marker_directory.mkdir(mode=0o700)
 
     models_path = ctx.active_ava_config / "models.json"
@@ -58,9 +58,9 @@ def scenario_subagent_workspace(ctx: SmokeContext) -> None:
     models_path.write_text(json.dumps(models) + "\n", encoding="utf-8")
 
     provider = ctx.start_fake_provider(
-        "subagent-workspace",
+        "subagents-dialog",
         delay_ms=0,
-        scenario="subagent-workspace",
+        scenario="subagents-dialog",
         target=marker_directory,
     )
     command = ctx.fake_provider_command(
@@ -71,7 +71,7 @@ def scenario_subagent_workspace(ctx: SmokeContext) -> None:
         data=ctx.active_data,
     )
     ctx.launch_ava(session, workspace=ctx.active_workspace, command=command, width=100, height=24)
-    wait_for(tmux_exe, session, r"Type a message|live session", "subagent workspace initial frame")
+    wait_for(tmux_exe, session, r"Type a message|live session", "subagents dialog initial frame")
 
     send_literal(tmux_exe, session, "start the live delegated workspace fixture")
     send_keys(tmux_exe, session, "Enter")
@@ -95,7 +95,7 @@ def scenario_subagent_workspace(ctx: SmokeContext) -> None:
     if "Running" not in selector or "Background" not in selector or "ref @" not in selector or "Launch: AVA TUI Fake · thinking default" not in selector:
         raise RuntimeError(f"live subagent selector omitted running/background status, duplicate-safe ref, or launch metadata\nscreen:\n{selector}")
     _assert_workspace_safe(selector, "live subagent selector")
-    save_evidence(ctx.root, "subagent-workspace-selector", selector)
+    save_evidence(ctx.root, "subagents-dialog-selector", selector)
 
     send_keys(tmux_exe, session, "Enter")
     live = wait_for(tmux_exe, session, r"Esc jobs.*Tab", "complete live child workspace frame")
@@ -110,7 +110,7 @@ def scenario_subagent_workspace(ctx: SmokeContext) -> None:
     if "Parent continued after background start" in live:
         raise RuntimeError(f"live child workspace rendered parent transcript output\nscreen:\n{live}")
     _assert_workspace_safe(live, "live child workspace")
-    save_evidence(ctx.root, "subagent-workspace-live", live)
+    save_evidence(ctx.root, "subagents-dialog-live", live)
 
     # Active-run Escape is owned by the workspace and must not stop the parent.
     send_keys(tmux_exe, session, "Escape")
@@ -149,7 +149,7 @@ def scenario_subagent_workspace(ctx: SmokeContext) -> None:
     if "Completed" not in terminal or "Parent continued after background start" in terminal:
         raise RuntimeError(f"terminal child workspace was not frozen independently of parent output\nscreen:\n{terminal}")
     _assert_workspace_safe(terminal, "terminal child workspace")
-    save_evidence(ctx.root, "subagent-workspace-terminal", terminal)
+    save_evidence(ctx.root, "subagents-dialog-terminal", terminal)
 
     send_keys(tmux_exe, session, "Escape")
     wait_for(tmux_exe, session, r"Search subagents", "terminal workspace returned to selector")

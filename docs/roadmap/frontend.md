@@ -69,7 +69,7 @@ Current CTest inventory has 23 tmux scenarios:
 `suspend_resume`, `keybind_conflict`, `theme_env`, `theme_persisted`,
 `nested_settings_preview`, `startup_overview`, `mermaid`, `active_run`,
 `restore_followup`, `streaming_scroll`, `transcript_search`,
-`transcript_selection`, `subagent_workspace`, `branch_summary`,
+`transcript_selection`, `subagents_dialog`, `branch_summary`,
 `main_startup_trust_keybinds`, `main_models_selectors`, `main_editor_input`,
 `main_slash_completions`, `main_permission_flow`, `main_question_flow`,
 `main_session_mgmt`, `main_paste_scrollback_attach`, and `plugin_ui`;

@@ -350,13 +350,13 @@ std::string terminal_tool_body()
   return tool_body("call_terminal", "bash", R"({"command":"touch terminal-e2e-marker","timeout_ms":5000,"max_lines":20})");
 }
 
-std::string subagent_workspace_task_body()
+std::string subagents_dialog_task_body()
 {
   return tool_body("call_task_live", "task",
                    R"({"description":"Live workspace audit","prompt":"Inspect delegated fixture.","subagent_type":"general","background":true})");
 }
 
-std::string subagent_workspace_job_list_body()
+std::string subagents_dialog_job_list_body()
 {
   return tool_body("call_job_list_poll", "job", R"({"action":"list"})");
 }
@@ -675,10 +675,10 @@ ProviderResponse response_for(std::string_view scenario, int request_index, std:
   {
     return ProviderResponse{.body = request_index == 0 ? mcp_tool_body() : text_body("after mcp tool")};
   }
-  if (scenario == "subagent-workspace")
+  if (scenario == "subagents-dialog")
   {
     if (request_index == 0)
-      return ProviderResponse{.body = subagent_workspace_task_body()};
+      return ProviderResponse{.body = subagents_dialog_task_body()};
     return ProviderResponse{.body = text_body(request_index == 1 ? "Committed child answer." : "Parent continued after background start.")};
   }
   if (scenario == "end-to-end-workflow")
@@ -751,7 +751,7 @@ int main(int argc, char** argv)
       : scenario == "parallel-read-search"     ? 4
       : scenario == "read-tool-twice"          ? 4
       : scenario == "read-tool-thrice"         ? 6
-      : scenario == "subagent-workspace"       ? 4
+      : scenario == "subagents-dialog"       ? 4
       : (scenario == "read-tool" || scenario == "read-missing-tool" || scenario == "grep-tool" || scenario == "write-tool" || scenario == "bash-timeout-tree" ||
          scenario == "question-tool" || scenario == "question-tool-multi" || scenario == "skill-tool" || scenario == "websearch-tool" ||
          scenario == "webfetch-tool" || scenario == "mcp-tool" || scenario == "terminal-tool" || scenario == "compact" || scenario == "compact-delayed")
@@ -823,14 +823,14 @@ int main(int argc, char** argv)
         return 1;
       continue;
     }
-    if (scenario == "subagent-workspace" && request_index > 0)
+    if (scenario == "subagents-dialog" && request_index > 0)
     {
       if (!process_gates)
       {
-        std::cerr << "subagent-workspace requires a process-gate control descriptor\n";
+        std::cerr << "subagents-dialog requires a process-gate control descriptor\n";
         return 1;
       }
-      if (!wait_for_process_gate(*process_gates, 0, "subagent-workspace release gate failed"))
+      if (!wait_for_process_gate(*process_gates, 0, "subagents-dialog release gate failed"))
         return 1;
     }
     auto const gate_this_request = scenario == "compact-follow-up"          ? request_index == 1 || request_index == 3
@@ -853,12 +853,12 @@ int main(int argc, char** argv)
     auto provider_response = response_for(scenario, request_index, target_path);
     if (scenario == "branch-summary" && request.find("Summarize only the supplied abandoned parent-session branch") != std::string::npos)
       provider_response.body = text_body("BRANCH-SUMMARY-SECRET-PAYLOAD-91A useful abandoned parent context");
-    if (scenario == "subagent-workspace" && request_index > 0)
+    if (scenario == "subagents-dialog" && request_index > 0)
     {
       if (request.find("You are AVA's general subagent") != std::string::npos)
         provider_response.body = text_body("Committed child answer.");
       else if (request.find("Tool call (job): arguments_json=") == std::string::npos)
-        provider_response.body = subagent_workspace_job_list_body();
+        provider_response.body = subagents_dialog_job_list_body();
       else
         provider_response.body = text_body("Parent continued after background start.");
     }

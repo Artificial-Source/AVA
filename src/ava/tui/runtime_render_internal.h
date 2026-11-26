@@ -272,7 +272,7 @@ class RuntimeRenderer final
   // prepare selection highlights; then write the cached full frame.
   [[nodiscard]] bool render_full(bool freeze_transcript_layout);
   // TUI thread: apply cursor settings and dispatch full/footer painting. Footer writes require processing
-  // and no permission/question prompt, output modal, selector, workspace, or drawer.
+  // and no permission/question prompt, output modal, selector, subagent inspector, or drawer.
   [[nodiscard]] bool paint(FrameRenderKind kind, bool freeze_transcript_layout);
   // TUI thread: refresh only live layout; deferred detached selection must remain bound to rows actually drawn.
   [[nodiscard]] bool prepare_transcript_selection_authority();

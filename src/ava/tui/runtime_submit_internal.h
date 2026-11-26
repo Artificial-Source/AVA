@@ -18,7 +18,7 @@ class RuntimeNavigationController;
 class RuntimePresentationState;
 class RuntimePromptStashController;
 class RuntimeRenderer;
-class RuntimeSubagentWorkspaceController;
+class SubagentsDialog;
 class TranscriptSearchController;
 class TuiFrontEnd;
 
@@ -55,7 +55,7 @@ class RuntimeSubmitController final
   RuntimeSubmitController(RuntimePresentationState& presentation_state, Composer& draft_state, RuntimeRenderer& renderer,
                           RuntimeNavigationController& navigation, RuntimeActionController& action_controller, ActiveRun& active_run_controller,
                           RuntimePromptStashController& prompt_stash, TranscriptSearchController& transcript_search,
-                          RuntimeSubagentWorkspaceController& subagent_workspace, SelectorHost& selectors, SettingsDialog& settings_dialog,
+                          SubagentsDialog& subagents_dialog, SelectorHost& selectors, SettingsDialog& settings_dialog,
                           SessionSelector& session_selector);
   // Not copyable: one router consumes drafts and records history using these session owners.
   RuntimeSubmitController(RuntimeSubmitController const&) = delete;
@@ -87,7 +87,7 @@ class RuntimeSubmitController final
   // Session search owner opens a query view for local /search handling.
   TranscriptSearchController& transcript_search_;
   // Session view owner opens jobs while backend job ownership stays elsewhere.
-  RuntimeSubagentWorkspaceController& subagent_workspace_;
+  SubagentsDialog& subagents_dialog_;
   // Session selector host publishes local keybinding lists with one active-list owner.
   SelectorHost& selectors_;
   // Session settings owner retains preview/commit lifetime when its dialog opens.
