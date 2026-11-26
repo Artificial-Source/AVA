@@ -97,6 +97,7 @@ git --no-pager diff --check
 - Prefer small modules, narrow interfaces, and explicit ownership.
 - No raw owning pointers, manual `new`, or manual `delete` in application code.
 - Use RAII and explicit `Result<T>`/`VoidResult` errors for fallible core APIs.
+- In new code, protect data shared between threads with `threadsafe::Unlocked<T, POLICY>` (`threadsafe/threadsafe.h`, for example with `threadsafe::policy::Primitive<std::mutex>`) and its `rat`/`wat` access types, instead of a bare `std::mutex` next to the data it protects.
 - Keep filesystem writes behind the approved file/session/config layers.
 - Keep command execution behind the permissioned process/tool layer. For migrated process families, inject `ProcessScopeV1` and use Supervisor as the sole lifecycle authority; do not add independent signal/wait/reap paths.
 - Keep destructive operations behind explicit policy checks.

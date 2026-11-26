@@ -114,6 +114,7 @@ owner prepares a frame.
 | `RuntimePluginUiCoordinator` | A private synchronized transport for plugin requests and the current submission's UI binding. |
 | `ActiveRun` | One optional `Operation`: inbox, reducer, worker future, backend queue capabilities and completion flags. |
 | `ActiveRunInput` | Ordered ordinary input policy while a run is active. It requests queue operations without borrowing mutable queue storage. |
+| `SubagentsDialog` | The `/subagents` modal dialog: its job list and inspector. While open it is refreshed whenever the subagent coordinator wakes the frontend through its own event. |
 | `BranchSummaryOperation` | TUI presentation of an application-owned summary operation; woken by its own event whenever the worker publishes a new state. |
 | `RuntimeMermaidPresentationController` | Diagram readiness, retry timing and transcript projection; the application owns rendering workers. |
 | `PendingAttachments` | Staged attachment references and their visible badges until submission takes or clears them. |
@@ -195,8 +196,9 @@ this distinction. A debug marker alone does not sanitize content.
 
 `TuiFrontEnd::run` registers the terminal input descriptor, one notification
 event and one event for timers started on other threads (see `TuiTimeoutHandler::attach`).
-The constructor of `TuiFrontEnd` already registered a dedicated branch-summary event, so that
-the application can give its wakeup to the summary worker when it creates that worker. Then `run` repeats:
+The constructor of `TuiFrontEnd` already registered a dedicated branch-summary event and a dedicated
+subagents event, so that the application can give their wakeups to the summary worker and the
+subagent coordinator before `run` starts. Then `run` repeats:
 
 1. **Expired timers.** `TuiTimeoutHandler::expire` calls the callbacks of the timers that
    expired, earliest first. After the session called `TuiTimeoutHandler::stop` no timer is
@@ -210,9 +212,7 @@ the application can give its wakeup to the summary worker when it creates that w
    2. **Application updates.** Consume up to 256 active-run events, handle completion,
       and update feature presentation. An open host prompt holds provider events,
       Mermaid completions and display-settings reloads until the prompt retires.
-      Their pending work stays queued. Workspace discovery still runs here while a
-      host prompt is open; it requests a frame only when its view changes. A failed
-      frame request still stops the session.
+      Their pending work stays queued.
    3. **Input.** Poll up to 32 input results. A discarded control reply consumed input
       and counts toward that budget; it does not mean the input buffer is empty.
       Check signals again after decoding before dispatching a retained key.
@@ -233,6 +233,8 @@ the application can give its wakeup to the summary worker when it creates that w
    `TuiNotificationHandler::notified`. For now these two handlers only forward
    to `TuiSession`. The branch-summary event calls `TuiSession::branch_summary_changed`,
    which reads the latest summary state once and updates its modal before the next flush.
+   The subagents event calls `TuiSession::subagents_changed`, which refreshes the subagents
+   modal dialog if it is open and requests a frame when what it shows changed.
    The event of a timer started on another thread needs no handling:
    step 1 of the next turn takes the new deadline into account.
 

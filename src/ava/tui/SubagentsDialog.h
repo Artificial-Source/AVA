@@ -1,7 +1,6 @@
 // The subagents modal dialog: a job list and an inspector of one job; the backend owns the jobs themselves.
 #pragma once
 
-#include "TuiTimerHandle.h"
 #include "ava/debug/print_members_on.h"
 #include "ava/tui/runtime.h"
 
@@ -15,7 +14,6 @@ namespace ava::tui {
 class RuntimePresentationState;
 
 class SelectorHost;
-class TuiTimeoutHandler;
 
 // Owned TUI-thread dispatch result returned to session routing; no borrowed data survives the synchronous
 // handler.
@@ -38,42 +36,38 @@ struct SubagentsDialogInputResult
 // The jobs themselves are owned by the backend; this dialog only keeps what it currently shows,
 // and everything is cleared again when it closes.
 //
-// Session-owned and TUI-thread only. Frontend, projection, selector host and timer registry outlive it.
-// Discovery runs only while open; close/destruction cancels it before releasing view data and never stops backend jobs.
+// Session-owned and TUI-thread only. Frontend, projection and selector host outlive it.
+// While open, it is refreshed after every subagent change (TuiSession::subagents_changed);
+// closing it releases the view data and never stops backend jobs.
 class SubagentsDialog final
 {
  public:
-  // TUI-thread monotonic clock shared with discovery timer scheduling.
+  // TUI-thread monotonic clock of handle_input.
   using Clock = std::chrono::steady_clock;
-  // Schedule discovery every 150 ms while open; loop work may delay dispatch. Closed mode has no discovery wake.
-  static constexpr auto kPollInterval = std::chrono::milliseconds(150);
 
   // Projection and selector host outlive this TUI-owned presentation.
   // Destruction clears only what the dialog shows; backend jobs keep their owner.
   SubagentsDialog(RuntimePresentationState& presentation, SelectorHost& selectors);
-  // TUI thread: close presentation and timer while borrowed host/projection still live.
+  // TUI thread: close presentation while borrowed host/projection still live.
   ~SubagentsDialog();
-  // Not copyable: one dialog owns its job list, inspector and the discovery callback target.
+  // Not copyable: one dialog owns its job list and inspector.
   SubagentsDialog(SubagentsDialog const&) = delete;
   SubagentsDialog& operator=(SubagentsDialog const&) = delete;
 
-  // TUI setup: register the discovery timer at this stable address. The registry
-  // outlives this owner; callbacks only mark a read due, never call the frontend.
-  void create_timers(TuiTimeoutHandler const& tui_timeout_handler);
-  // TUI application stage: consume pending discovery once, even after several
-  // timer ticks. Return true only when visible state changed and needs a frame.
-  // Service before the host-prompt guard; discovery of the subagents dialog remains eligible.
-  [[nodiscard]] bool service_if_due();
-  // TUI thread: initialize a fresh job list or unavailable placeholder, publish it, and start discovery
-  // cadence.
-  [[nodiscard]] bool open(Clock::time_point now = Clock::now());
+  // TUI thread: open the dialog in job-list mode with a fresh job list (or an unavailable placeholder) and publish it.
+  [[nodiscard]] bool open();
   // TUI thread while open: route job-list/inspector actions and return changed/beep feedback; backend
   // callbacks are synchronous borrowed calls.
   [[nodiscard]] SubagentsDialogInputResult handle_input(InputEvent const& event, Clock::time_point now = Clock::now());
-  // Close the dialog and stop polling while the borrowed host/snapshot live.
+  // Close the dialog while the borrowed host/snapshot live.
   void close();
+  // TUI thread, after a subagent changed: refresh the job list first, inspect only after a successful list read,
+  // then publish once if changed. Does nothing while closed.
+  //
+  // Returns true only when visible state changed and needs a frame.
+  [[nodiscard]] bool refresh();
 
-  // TUI thread: report whether the dialog is open, so that it still uses discovery and its own input routing.
+  // TUI thread: report whether the dialog is open, so that it is refreshed and uses its own input routing.
   [[nodiscard]] bool active() const noexcept;
   // TUI thread: report whether the dialog shows its job list.
   [[nodiscard]] bool job_list_active() const noexcept;
@@ -93,7 +87,7 @@ class SubagentsDialog final
   // TUI-thread mode of the dialog; publish ensures job list and inspector are never displayed together.
   enum class Mode
   {
-    // The dialog is closed: no input routing or periodic discovery is active.
+    // The dialog is closed: no input routing or refreshing is active.
     Closed,
     // The job list is shown; SelectorHost owns the visible list's current query and selection.
     JobList,
@@ -117,24 +111,18 @@ class SubagentsDialog final
   [[nodiscard]] bool scroll_inspector(std::ptrdiff_t delta);
   // TUI thread: clamp against current screen geometry before publishing inspector scroll.
   [[nodiscard]] bool set_inspector_scroll(std::size_t offset);
-  // TUI thread: retire inspected-job state and restore list checkpoint while leaving discovery active.
+  // TUI thread: retire inspected-job state and restore the job-list checkpoint; refreshing continues.
   void close_to_job_list();
   // TUI thread: show the job list or the inspector (never both) and clamp its selection/scroll before
   // updating the screen data.
   void publish();
-  // TUI thread discovery: refresh list first, inspect only after a successful list read, then publish once if
-  // changed.
-  [[nodiscard]] bool refresh();
-  // TUI timer callback: mark one application-stage read due. Several ticks
-  // coalesce; no frontend call, view mutation or rendering happens here.
-  void discover_progress(Clock::time_point now);
 
   // Borrowed projection owner outlives the dialog; close/destruction publishes the retirement here.
   RuntimePresentationState& presentation_;
   // Borrowed session host outlives this dialog; while the job list is shown, it owns the query and
   // current selection.
   SelectorHost& selectors_;
-  // TUI-thread visible mode changed by open/close/cycle transitions and consumed by input/discovery.
+  // TUI-thread visible mode changed by open/close/cycle transitions and consumed by input and refresh.
   Mode mode_ = Mode::Closed;
   // TUI-thread job-list checkpoint for returning from the inspector. Refresh from SelectorHost before leaving
   // the job list or reconciling backend rows; the host owns the visible query and selection.
@@ -151,12 +139,6 @@ class SubagentsDialog final
   bool refresh_unavailable_ = false;
   // TUI-thread guard preventing inspection against an unavailable latest list; reset on fresh open/close.
   bool last_list_refresh_succeeded_ = true;
-  // TUI timer sets this while open; application service consumes it once.
-  // Opening or closing clears stale work so it cannot refresh a different view.
-  bool discovery_due_ = false;
-  // TUI-thread periodic refresh timer; disarmed on close and destroyed before borrowed owners can
-  // retire.
-  TuiTimerHandle discovery_timer_;
 };
 
 }  // namespace ava::tui

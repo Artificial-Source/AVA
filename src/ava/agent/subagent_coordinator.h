@@ -3,6 +3,7 @@
 #include "ava/debug/print_members_on.h"
 #include "ava/agent/background_job_registry.h"
 #include "ava/agent/question.h"
+#include "ava/agent/subagent_inspector.h"
 #include "ava/agent/subagent_job.h"
 #include "ava/session/session_store.h"
 #include "ava/permissions/permission.h"
@@ -250,6 +251,16 @@ class SubagentCoordinator final : public std::enable_shared_from_this<SubagentCo
                                                                                          std::optional<std::uint64_t> known_generation = std::nullopt);
 
   void set_terminal_sink(SubagentTerminalSink sink);
+  // Set wake_frontend, the function that wakes the frontend after every change that list() or inspect() can see.
+  //
+  // Call this at most once, before the first subagent starts: the threads that call wake_frontend read it without a lock.
+  // wake_frontend is called by arbitrary threads, possibly while they hold coordinator locks: it must be quick,
+  // must not block, must not throw and must not call back into this coordinator.
+  void set_wake_frontend(std::function<void()> wake_frontend);
+  // Call the wake_frontend function, if one was set.
+  //
+  // May be called while holding other locks. Child turns call this after appending to their session.
+  void wake_frontend() /*threadsafe-*/ const noexcept;
   [[nodiscard]] ava::core::Result<SubagentCoordinatorJobSnapshot> record_delivery_attempt(std::string_view parent_session_id, std::string_view job_id,
                                                                                           std::string attempt_id, std::string prompt_fingerprint);
   [[nodiscard]] ava::core::Result<SubagentCoordinatorJobSnapshot> acknowledge_delivery(std::string_view parent_session_id, std::string_view job_id,
@@ -307,6 +318,9 @@ class SubagentCoordinator final : public std::enable_shared_from_this<SubagentCo
   // after its map entry is pruned; the map is not the sole lifetime owner.
   std::unordered_map<std::string, std::shared_ptr<JobState>> jobs_;
   SubagentTerminalSink terminal_sink_ = nullptr;
+  // Set once by set_wake_frontend, before any subagent starts; read-only afterwards. Called next to every
+  // state->changed.notify_all() and whenever a job is erased. Empty when no frontend wants to be woken.
+  std::function<void()> wake_frontend_;
 
   friend class SubagentCoordinatorMaintenanceReservation;
 };

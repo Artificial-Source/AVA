@@ -376,9 +376,19 @@ ava::core::Result<TaskSubagentResult> AgentTurnExecutor::run_task_subagent(TaskS
           ChildContextCompactionBinding{.blueprint = *run_state->child_options.child_compaction_blueprint, .append_target = *child_target};
     }
     auto child_append_target = *child_target;
-    run_state->child_options.append_entry = [target = child_append_target](ava::session::SessionEntry entry) { return target->append(entry); };
-    run_state->child_options.append_batch = [target = std::move(child_append_target)](std::vector<ava::session::SessionEntry> entries) {
-      return target->append_batch(std::move(entries));
+    // Every append can change what the inspector shows; wake the frontend (e.g. an open subagents dialog).
+    // A raw pointer, because the coordinator owns this worker (a shared_ptr would be a cycle), and it is safe:
+    // ~SubagentCoordinator joins all workers before any of its members is destroyed.
+    SubagentCoordinator const* const coordinator = options_.subagent_coordinator.get();
+    run_state->child_options.append_entry = [target = child_append_target, coordinator](ava::session::SessionEntry entry) {
+      auto appended = target->append(entry);
+      coordinator->wake_frontend();
+      return appended;
+    };
+    run_state->child_options.append_batch = [target = std::move(child_append_target), coordinator](std::vector<ava::session::SessionEntry> entries) {
+      auto appended = target->append_batch(std::move(entries));
+      coordinator->wake_frontend();
+      return appended;
     };
     run_state->child_append = run_state->child_options.append_entry;
     BackgroundJobStartOptions start_options{.title = request.description,

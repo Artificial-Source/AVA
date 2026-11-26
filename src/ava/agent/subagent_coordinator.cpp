@@ -9,6 +9,7 @@
 #include "ava/core/json.h"
 #include "ava/core/thread.h"
 #include "ava/core/utf8_prefix.h"
+#include "debug.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -678,6 +679,7 @@ bool SubagentCoordinator::erase_oldest_eligible_locked()
     oldest->second->freeze_pending = false;
   }
   jobs_.erase(oldest);
+  wake_frontend();
   return true;
 }
 
@@ -915,6 +917,7 @@ ava::core::Result<SubagentCoordinatorJobSnapshot> SubagentCoordinator::start(Sub
     state->published = true;
     result = public_snapshot_locked(*state);
     state->changed.notify_all();
+    wake_frontend();
   }
   {
     std::lock_guard lock(mutex_);
@@ -1038,6 +1041,7 @@ BackgroundJobCompletion SubagentCoordinator::complete(std::shared_ptr<JobState> 
     history_append = state->history_append;
     history_snapshot = state->snapshot;
     state->changed.notify_all();
+    wake_frontend();
   }
 
   if (freeze_source)
@@ -1071,6 +1075,7 @@ BackgroundJobCompletion SubagentCoordinator::complete(std::shared_ptr<JobState> 
         }
         state->freeze_pending = false;
         state->changed.notify_all();
+        wake_frontend();
       }
     }
   }
@@ -1085,6 +1090,7 @@ BackgroundJobCompletion SubagentCoordinator::complete(std::shared_ptr<JobState> 
     {
       state->delivery_arm_ready = true;
       state->changed.notify_all();
+      wake_frontend();
     }
   }
 
@@ -1120,6 +1126,23 @@ void SubagentCoordinator::publish_terminal_notification(std::shared_ptr<JobState
   catch (...)
   {
   }
+}
+
+void SubagentCoordinator::set_wake_frontend(std::function<void()> wake_frontend)
+{
+  std::lock_guard lock(mutex_);
+  // set_wake_frontend was called twice; set the frontend's wake function only once.
+  ASSERT(!wake_frontend_);
+  // set_wake_frontend was called after a subagent started; set it before the first subagent can start (e.g. when the frontend is created).
+  ASSERT(next_job_sequence_ == 1);
+  wake_frontend_ = std::move(wake_frontend);
+}
+
+// Starting a worker thread happens after set_wake_frontend, which makes wake_frontend_ visible to it without a lock.
+void SubagentCoordinator::wake_frontend() /*threadsafe-*/ const noexcept
+{
+  if (wake_frontend_)
+    wake_frontend_();
 }
 
 std::vector<SubagentCoordinatorJobSnapshot> SubagentCoordinator::list(std::string_view parent_session_id) const
@@ -1246,6 +1269,7 @@ ava::core::Result<SubagentCoordinatorJobSnapshot> SubagentCoordinator::cancel(st
       state->snapshot.cancel_requested_at = ava::session::now_timestamp();
       state->snapshot.updated_at = *state->snapshot.cancel_requested_at;
       state->changed.notify_all();
+      wake_frontend();
     }
     request_registry_cancel = !terminal(state->snapshot.execution);
   }
@@ -1503,6 +1527,7 @@ ava::core::Result<SubagentCoordinatorJobSnapshot> SubagentCoordinator::promote(s
         state->snapshot.promoted_at = ava::session::now_timestamp();
         state->snapshot.updated_at = *state->snapshot.promoted_at;
         state->changed.notify_all();
+        wake_frontend();
       }
       commit_gate = true;
       result = public_snapshot_locked(*state);
@@ -1575,6 +1600,7 @@ ava::core::Result<SubagentCoordinatorJobSnapshot> SubagentCoordinator::record_de
   state->snapshot.last_delivery_attempt_at = now;
   state->snapshot.updated_at = now;
   state->changed.notify_all();
+  wake_frontend();
   return public_snapshot_locked(*state);
 }
 
@@ -1610,6 +1636,7 @@ ava::core::Result<SubagentCoordinatorJobSnapshot> SubagentCoordinator::acknowled
     state->snapshot.delivery_acknowledged_at = now;
     state->snapshot.updated_at = now;
     state->changed.notify_all();
+    wake_frontend();
   }
   SubagentCoordinatorJobSnapshot result;
   {
@@ -1649,6 +1676,7 @@ ava::core::Result<SubagentCoordinatorJobSnapshot> SubagentCoordinator::exhaust_d
     state->delivery_exhausted = true;
     state->terminal_notification_pending = false;
     state->changed.notify_all();
+    wake_frontend();
   }
   SubagentCoordinatorJobSnapshot result;
   {
@@ -1695,6 +1723,7 @@ void SubagentCoordinator::shutdown()
         jobs.push_back(job_id);
       }
       state->changed.notify_all();
+      wake_frontend();
     }
   }
   for (auto const& job_id : jobs)

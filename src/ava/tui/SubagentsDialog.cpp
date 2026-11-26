@@ -1,7 +1,6 @@
 // The subagents modal dialog: refreshes path-free subagent views and routes the dialog's input without owning backend job lifetimes.
 #include "sys.h"
 #include "SelectorHost.h"
-#include "TuiTimeoutHandler.h"
 #include "ava/tui/TuiFrontEnd.h"
 #include "ava/tui/runtime_state_internal.h"
 #include "ava/tui/SubagentsDialog.h"
@@ -69,27 +68,6 @@ SubagentsDialog::~SubagentsDialog()
   close();
 }
 
-void SubagentsDialog::create_timers(TuiTimeoutHandler const& tui_timeout_handler)
-{
-#if 0
-  discovery_timer_ = tui_timeout_handler.create_timer(*this, &SubagentsDialog::discover_progress);
-  if (active())
-    discovery_timer_.arm_every(kPollInterval);
-#endif
-}
-
-bool SubagentsDialog::service_if_due()
-{
-  // Take eligibility before frontend calls so another application pass cannot
-  // repeat the same discovery. Only changed views ask Session for a new frame.
-  return std::exchange(discovery_due_, false) && refresh();
-}
-
-void SubagentsDialog::discover_progress(Clock::time_point)
-{
-  discovery_due_ = true;
-}
-
 bool SubagentsDialog::active() const noexcept
 {
   return mode_ != Mode::Closed;
@@ -140,10 +118,9 @@ void SubagentsDialog::publish()
   presentation_.publish_subagent_inspector(std::move(published));
 }
 
-bool SubagentsDialog::open(Clock::time_point now)
+bool SubagentsDialog::open()
 {
   TuiFrontEnd const& frontend = core::Application::tui_frontend();
-  discovery_due_ = false;
   mode_ = Mode::JobList;
   job_id_.clear();
   known_generation_.reset();
@@ -165,20 +142,13 @@ bool SubagentsDialog::open(Clock::time_point now)
   }
   job_list_.freeze_underlying_transcript_layout = true;
   job_list_.selected_item_index = clamp_select_list_selection(job_list_, job_list_.selected_item_index);
-#if 0
-  // Start discovery only after local mode/checkpoint state is coherent, then publish the complete job list.
-  discovery_timer_.arm_every(kPollInterval, now);
-#endif
+  // Publish only after local mode/checkpoint state is coherent.
   publish();
   return true;
 }
 
 void SubagentsDialog::close()
 {
-#if 0
-  discovery_timer_.disarm();
-#endif
-  discovery_due_ = false;
   mode_ = Mode::Closed;
   job_list_ = {};
   inspector_ = {};

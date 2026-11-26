@@ -43,7 +43,7 @@ class TuiSessionActions;
 //
 // TuiFrontEnd::run owns the event loop and drives this session through its public members,
 // partly via the handlers TuiTerminalInputHandler and TuiNotificationHandler:
-// it calls start() once, then for every wakeup terminal_input_ready(), branch_summary_changed()
+// it calls start() once, then for every wakeup terminal_input_ready(), branch_summary_changed(), subagents_changed()
 // and/or notified(), followed by flush(), until the application terminates the loop; and finally shutdown().
 // Timers do not go through this object: TuiTimeoutHandler owns them and runs them just before flush().
 // For now flush() still services every mailbox and polls the terminal input itself;
@@ -84,6 +84,11 @@ class TuiSession final
   // Reads that state once and updates the summary modal; the following flush() paints it.
   // Stops the session when the summary reports a paint failure or permits a requested exit.
   void branch_summary_changed();
+  // TUI thread: a subagent changed.
+  //
+  // Refreshes the subagents modal dialog if it is open and requests a frame when what it shows changed;
+  // the following flush() paints it.
+  void subagents_changed();
   // TUI thread, once after all events of one wakeup were dispatched: process the pending work and paint once.
   //
   // This handles signals and terminal closure, consumes application updates, services presentations,
@@ -131,7 +136,7 @@ class TuiSession final
   [[nodiscard]] bool service_application_updates();
   // TUI thread after run updates: consume feature failure/outcome flags and diagram
   // readiness before decoding input. Never waits.
-  // Host prompts hold diagram work; subagents dialog failure is checked first.
+  // Host prompts hold diagram work.
   void service_presentations();
   // TUI thread after updates: poll at most 32 input results, including discarded
   // replies. True keeps the next wait nonblocking; closing input is drained only.

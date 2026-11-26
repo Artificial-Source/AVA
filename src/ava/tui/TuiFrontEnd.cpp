@@ -213,7 +213,7 @@ app::ExitCode TuiFrontEnd::run()
 
     // Register every event before the first wait: the terminal input fd, one notification Event that all producers share for now,
     // and one Event with which another thread that starts a timer makes this thread recalculate until when it may sleep.
-    // The branch-summary Event (branch_summary_event_) was already registered by the constructor.
+    // The branch-summary Event (branch_summary_event_) and the subagents Event (subagents_event_) were already registered by the constructor.
     [[maybe_unused]] EventLoop::Event const input_event = event_loop.watch_fd(::fileno(terminal_context.input_stream()), EventLoop::PollEvents::read);
     EventLoop::Event const notify_event = event_loop.watch_event();
     EventLoop::Event const timer_started_event = event_loop.watch_event();
@@ -222,6 +222,7 @@ app::ExitCode TuiFrontEnd::run()
     Dout(dc::tuievents, "Notify event has index " << EventLoop::index(notify_event));
     Dout(dc::tuievents, "Timer started event has index " << EventLoop::index(timer_started_event));
     Dout(dc::tuievents, "Branch summary event has index " << EventLoop::index(branch_summary_event_));
+    Dout(dc::tuievents, "Subagents event has index " << EventLoop::index(subagents_event_));
 
     timeout_handler_.attach(TuiWakeup(event_loop_, timer_started_event));
 
@@ -273,6 +274,11 @@ app::ExitCode TuiFrontEnd::run()
           {
             // The branch-summary worker published a new state.
             session.branch_summary_changed();
+          }
+          else if ((event & subagents_event_).any())
+          {
+            // A subagent changed.
+            session.subagents_changed();
           }
           else
             notification_handler_.notified();

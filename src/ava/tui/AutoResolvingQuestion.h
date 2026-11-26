@@ -36,8 +36,7 @@ class AutoResolvingQuestion final : public TuiEventClient
   // Unregister from the TuiNotificationHandler, if registered; call this when the coordinator retires its question.
   void stop();
 
-  // Printing the back-reference would print the coordinator, which opts out of printing.
-  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+  AVA_DEBUG_PRINT_MEMBERS_ON
 
  private:
   // Answer the open question if its auto_resolve check returns true.

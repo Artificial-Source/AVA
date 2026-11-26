@@ -99,13 +99,9 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
            std::bind_front(&TuiSession::handle_transcript_input, this),
            std::bind_front(&TuiSession::handle_composer_input, this, ComposerInputPhase::Navigation), std::bind_front(&TuiSession::handle_tail_input, this)})
 {
-  // Some members registered timers during initialization; the remaining owners
-  // attach here. Registration never dispatches callbacks. Only TuiTimeoutHandler::expire
-  // services due timers, after every member and attachment is ready at a stable address.
-  TuiTimeoutHandler const& tui_timeout_handler = timeout_handler_;
-  subagents_dialog_.create_timers(tui_timeout_handler);
   mermaid_presentation_.register_completion_notifier(notify_wakeup_);
 #if 0
+  TuiTimeoutHandler const& tui_timeout_handler = timeout_handler_;
   auto const control_epoch = TuiTimerHandle::Clock::now();
   control_timer_ = tui_timeout_handler.create_timer(*this, &TuiSession::wake_for_control);
   control_timer_.arm_every(kControlObservationInterval, control_epoch);
@@ -757,16 +753,8 @@ void TuiSession::service_presentations()
 {
   if (stopping_ || terminal_closing_)
     return;
-  // Workspace discovery remains eligible during host prompts. Read frontend
-  // state in this application phase, then schedule a frame only for a change.
-  if (subagents_dialog_.service_if_due() && !renderer_.request_render())
-  {
-    apply_input_outcome(TuiInputOutcome::Failure);
-    return;
-  }
   // A host prompt freezes these display changes until it retires. Skip the
   // service call itself so the completion flag remains pending.
-  // Workspace failures above still end the session while the prompt owns input.
   if (prompt_coordinator_.has_active())
     return;
   if (mermaid_presentation_.service_if_changed() == MermaidServiceOutcome::RenderFailed)
@@ -856,6 +844,16 @@ void TuiSession::branch_summary_changed()
   BranchSummaryOutcome const outcome = branch_summary_.state_changed();
   if (stop_for_branch_summary(outcome))
     request_stop();
+}
+
+// The event loop calls this before flush(), so the refreshed dialog is in place before flush() paints.
+void TuiSession::subagents_changed()
+{
+  if (stopping_ || terminal_closing_)
+    return;
+  // A false return of request_render means an already latched paint failure; stop the session for it here.
+  if (subagents_dialog_.refresh() && !renderer_.request_render())
+    apply_input_outcome(TuiInputOutcome::Failure);
 }
 
 // Keep the phases together: timer or feature helpers must not secretly perform a second turn after painting.

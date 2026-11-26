@@ -85,6 +85,9 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // Registered here, instead of in run() like the other Events, so that the application can give the
   // corresponding wakeup to its worker when it creates that worker, before run() starts waiting.
   utils::threading::EventLoop::Event const branch_summary_event_;
+  // The Event that the subagent coordinator notifies after every change of its subagents.
+  // Registered here for the same reason: the application gives the wakeup to the coordinator before run() starts.
+  utils::threading::EventLoop::Event const subagents_event_;
 
  public:
   // Return a wakeup token for branch_summary_event_.
@@ -92,6 +95,12 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // Any thread may call notify() on the returned token; run() then lets the TuiSession read the latest
   // branch-summary state once. Several notifications may merge into one wakeup.
   TuiWakeup branch_summary_wakeup(utils::Badge<app::Interactive>) const { return {event_loop_, branch_summary_event_}; }
+
+  // Return a wakeup token for subagents_event_.
+  //
+  // Any thread may call notify() on the returned token; run() then lets the TuiSession refresh the subagents
+  // modal dialog once, if it is open. Several notifications may merge into one wakeup.
+  TuiWakeup subagents_wakeup(utils::Badge<app::Interactive>) const { return {event_loop_, subagents_event_}; }
 
  protected:
   // Construct startup presentation state for one derived application frontend.
@@ -101,7 +110,8 @@ class TuiFrontEnd : public frontend::FrontEnd,
       : key_bindings_(default_key_bindings()),
         options_(std::move(options)),
         event_loop_(std::make_shared<utils::threading::EventLoop>()),
-        branch_summary_event_(event_loop_->watch_event())
+        branch_summary_event_(event_loop_->watch_event()),
+        subagents_event_(event_loop_->watch_event())
   {
   }
 
