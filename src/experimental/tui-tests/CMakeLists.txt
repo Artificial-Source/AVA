@@ -6,5 +6,7 @@ project(ava-tui-tests
         LANGUAGES CXX C
 )
 
+if (OptionEnableLibcwd)
 add_executable(tui00 TuiTimer-stress-test.cpp)
 target_link_libraries(tui00 PRIVATE AVA::tui ${AICXX_OBJECTS_LIST})
+endif ()

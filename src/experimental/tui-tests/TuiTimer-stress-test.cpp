@@ -16,6 +16,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef CWDEBUG
+#error "TuiTimer-stress-test.cpp can not be compiled without CWDEBUG."
+#endif
+
 using namespace std::chrono_literals;
 using ava::tui::TuiTimeoutHandler;
 using ava::tui::TuiWakeup;

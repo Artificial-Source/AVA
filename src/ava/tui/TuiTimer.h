@@ -13,6 +13,7 @@
 #include <iosfwd>
 #include <mutex>
 #include <optional>
+#include <utility>
 #include "debug.h"
 
 namespace ava::tui {
