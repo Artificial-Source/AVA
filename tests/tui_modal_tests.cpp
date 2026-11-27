@@ -131,17 +131,17 @@ void run_tui_modal_tests_part_2()
   auto const disabled_reason = ava::tui::slash_command_selection_disabled_reason("/model", disabled_slash_commands, 0);
   expect(disabled_reason && disabled_reason->find("not implemented") != std::string::npos, "tui slash selection exposes disabled command explanations");
 
-  auto const disabled_palette = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                          //.provider = "openai",
-                                                                                                          //.model = "gpt-5.5",
-                                                                                                          .session_id = "session_test",
-                                                                                                          .input = "/model",
-                                                                                                          .status = "ready",
-                                                                                                          .transcript = {},
-                                                                                                          .slash_commands = disabled_slash_commands,
-                                                                                                          .selected_slash_command_index = 0,
-                                                                                                          .width = 140,
-                                                                                                          .height = 10});
+  auto const disabled_palette = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                     //.provider = "openai",
+                                                                                     //.model = "gpt-5.5",
+                                                                                     .session_id = "session_test",
+                                                                                     .input = "/model",
+                                                                                     .status = "ready",
+                                                                                     .transcript = {},
+                                                                                     .slash_commands = disabled_slash_commands,
+                                                                                     .selected_slash_command_index = 0,
+                                                                                     .width = 140,
+                                                                                     .height = 10});
   expect(std::ranges::any_of(disabled_palette,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -150,17 +150,17 @@ void run_tui_modal_tests_part_2()
                              }),
          "tui slash palette renders aliases, key displays, and disabled reasons");
 
-  auto const palette = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                 //.provider = "openai",
-                                                                                                 //.model = "gpt-5.5",
-                                                                                                 .session_id = "session_test",
-                                                                                                 .input = "/g",
-                                                                                                 .status = "ready",
-                                                                                                 .transcript = {},
-                                                                                                 .slash_commands = slash_commands,
-                                                                                                 .selected_slash_command_index = 1,
-                                                                                                 .width = 80,
-                                                                                                 .height = 12});
+  auto const palette = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                            //.provider = "openai",
+                                                                            //.model = "gpt-5.5",
+                                                                            .session_id = "session_test",
+                                                                            .input = "/g",
+                                                                            .status = "ready",
+                                                                            .transcript = {},
+                                                                            .slash_commands = slash_commands,
+                                                                            .selected_slash_command_index = 1,
+                                                                            .width = 80,
+                                                                            .height = 12});
   expect(std::ranges::any_of(palette, [](std::string const& line) { return line.find("commands matching /g") == std::string::npos; }) &&
              std::ranges::any_of(palette,
                                  [](std::string const& line) {
@@ -188,17 +188,17 @@ void run_tui_modal_tests_part_2()
              std::ranges::none_of(palette, [](std::string const& line) { return line.find("\x1b[7m") != std::string::npos; }) &&
              std::ranges::none_of(palette, [](std::string const& line) { return line.find("/help") != std::string::npos; }),
          "tui renders filtered slash-command palette with elevated composer surface while the draft dock stays on the screen background");
-  auto const suppressed_palette = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                            //.provider = "openai",
-                                                                                                            //.model = "gpt-5.5",
-                                                                                                            .session_id = "session_test",
-                                                                                                            .input = "/g",
-                                                                                                            .status = "ready",
-                                                                                                            .transcript = {},
-                                                                                                            .slash_commands = slash_commands,
-                                                                                                            .slash_palette_suppressed = true,
-                                                                                                            .width = 80,
-                                                                                                            .height = 12});
+  auto const suppressed_palette = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                       //.provider = "openai",
+                                                                                       //.model = "gpt-5.5",
+                                                                                       .session_id = "session_test",
+                                                                                       .input = "/g",
+                                                                                       .status = "ready",
+                                                                                       .transcript = {},
+                                                                                       .slash_commands = slash_commands,
+                                                                                       .slash_palette_suppressed = true,
+                                                                                       .width = 80,
+                                                                                       .height = 12});
   expect(std::ranges::none_of(suppressed_palette, [](std::string const& line) { return strip_sgr(line).find("/grep") != std::string::npos; }) &&
              std::ranges::any_of(suppressed_palette, [](std::string const& line) { return strip_sgr(line).find("│  /g") != std::string::npos; }),
          "tui can dismiss slash autocomplete without clearing the draft input");
@@ -257,17 +257,17 @@ void run_tui_modal_tests_part_2()
   {
     many_slash_commands.push_back(ava::tui::SlashCommandItem{.command = "/item" + std::to_string(index), .description = "Command " + std::to_string(index)});
   }
-  auto const tiny_palette = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                      //.provider = "openai",
-                                                                                                      //.model = "gpt-5.5",
-                                                                                                      .session_id = "session_test",
-                                                                                                      .input = "/",
-                                                                                                      .status = "ready",
-                                                                                                      .transcript = {},
-                                                                                                      .slash_commands = many_slash_commands,
-                                                                                                      .selected_slash_command_index = 6,
-                                                                                                      .width = 80,
-                                                                                                      .height = 8});
+  auto const tiny_palette = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                 //.provider = "openai",
+                                                                                 //.model = "gpt-5.5",
+                                                                                 .session_id = "session_test",
+                                                                                 .input = "/",
+                                                                                 .status = "ready",
+                                                                                 .transcript = {},
+                                                                                 .slash_commands = many_slash_commands,
+                                                                                 .selected_slash_command_index = 6,
+                                                                                 .width = 80,
+                                                                                 .height = 8});
   expect(std::ranges::any_of(tiny_palette, [](std::string const& line) { return strip_sgr(line).find("› /item6") != std::string::npos; }) &&
              std::ranges::none_of(tiny_palette, [](std::string const& line) { return line.find("/item0") != std::string::npos; }),
          "tui keeps selected slash palette item visible when height is tight");
@@ -314,60 +314,58 @@ void run_tui_modal_tests_part_2()
              !outside_scrolled_palette_click,
          "tui maps slash palette click rows through a scrolled visible window and ignores outside rows");
 
-  auto const starved_palette = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "/",
-                                                      .status = "ready",
-                                                      .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "must not leak"}},
-                                                      .slash_commands = many_slash_commands,
-                                                      .selected_slash_command_index = 4,
-                                                      .width = 40,
-                                                      .height = 8});
+  auto const starved_palette =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "/",
+                                                           .status = "ready",
+                                                           .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "must not leak"}},
+                                                           .slash_commands = many_slash_commands,
+                                                           .selected_slash_command_index = 4,
+                                                           .width = 40,
+                                                           .height = 8});
   expect(starved_palette.size() == 8 &&
              std::ranges::any_of(starved_palette, [](std::string const& line) { return strip_sgr(line).find("› /item4") != std::string::npos; }) &&
              std::ranges::none_of(starved_palette, [](std::string const& line) { return strip_sgr(line).find("must not leak") != std::string::npos; }),
          "tui keeps the bottom composer fixed when the slash palette exhausts transcript height");
 
-  auto const no_match_palette = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                          //.provider = "openai",
-                                                                                                          //.model = "gpt-5.5",
-                                                                                                          .session_id = "session_test",
-                                                                                                          .input = "/zz",
-                                                                                                          .status = "ready",
-                                                                                                          .transcript = {},
-                                                                                                          .slash_commands = slash_commands,
-                                                                                                          .width = 80,
-                                                                                                          .height = 12});
+  auto const no_match_palette = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                     //.provider = "openai",
+                                                                                     //.model = "gpt-5.5",
+                                                                                     .session_id = "session_test",
+                                                                                     .input = "/zz",
+                                                                                     .status = "ready",
+                                                                                     .transcript = {},
+                                                                                     .slash_commands = slash_commands,
+                                                                                     .width = 80,
+                                                                                     .height = 12});
   expect(std::ranges::any_of(no_match_palette, [](std::string const& line) { return strip_sgr(line).find("no commands match /zz") != std::string::npos; }),
          "tui slash-command palette renders deterministic empty state");
 }
 void run_tui_modal_tests_part_3()
 {
   tui_test_support::TuiFrontEndFixture frontend;
-  auto const question_frame = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{
-          .mode = "build",
-          //.provider = "openai",
-          //.model = "gpt-5.5",
-          .session_id = "session_test",
-          .input = "do not focus composer",
-          .status = "question required",
-          .transcript = {},
-          .question_prompt =
-              ava::tui::QuestionPromptView{.header = "Choose tools",
-                                           .question = "Pick the tools to run",
-                                           .options = {ava::tui::QuestionPromptOptionView{.value = "read", .label = "Read files"},
-                                                       ava::tui::QuestionPromptOptionView{.value = "grep", .label = "Search text", .selected = true}},
-                                           .multiple = true,
-                                           .allow_custom = true,
-                                           .selected_option_index = 1,
-                                           .custom_text = "explain"},
-          .width = 64,
-          .height = 12});
+  auto const question_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "do not focus composer",
+      .status = "question required",
+      .transcript = {},
+      .question_prompt =
+          ava::tui::QuestionPromptView{.header = "Choose tools",
+                                       .question = "Pick the tools to run",
+                                       .options = {ava::tui::QuestionPromptOptionView{.value = "read", .label = "Read files"},
+                                                   ava::tui::QuestionPromptOptionView{.value = "grep", .label = "Search text", .selected = true}},
+                                       .multiple = true,
+                                       .allow_custom = true,
+                                       .selected_option_index = 1,
+                                       .custom_text = "explain"},
+      .width = 64,
+      .height = 12});
   expect(
       question_frame.size() == 12 &&
           std::ranges::any_of(question_frame, [](std::string const& line) { return strip_sgr(line).find("│  do not focus composer") != std::string::npos; }) &&
@@ -394,7 +392,7 @@ void run_tui_modal_tests_part_3()
                                                       .custom_text = {}},
       .width = 40,
       .height = 10};
-  auto const wrapped_question_frame = ava::tui::render_composer(frontend.frontend(), wrapped_question_snapshot);
+  auto const wrapped_question_frame = ava::tui::render_composer(wrapped_question_snapshot);
   expect(std::ranges::any_of(wrapped_question_frame, [](std::string const& line) { return strip_sgr(line).find("intentionall") != std::string::npos; }) &&
              std::ranges::any_of(wrapped_question_frame,
                                  [](std::string const& line) { return strip_sgr(line).find("question should wrap acro") != std::string::npos; }) &&
@@ -419,7 +417,7 @@ void run_tui_modal_tests_part_3()
                                                       .custom_text = {}},
       .width = 80,
       .height = 24};
-  auto const single_click_frame = ava::tui::render_composer(frontend.frontend(), single_click_snapshot);
+  auto const single_click_frame = ava::tui::render_composer(single_click_snapshot);
   auto const single_beta_row = static_cast<std::size_t>(
       std::ranges::find_if(single_click_frame, [](std::string const& line) { return strip_sgr(line).find("2. Beta") != std::string::npos; }) -
       single_click_frame.begin());
@@ -427,7 +425,7 @@ void run_tui_modal_tests_part_3()
   expect(single_click && *single_click == 1, "question dock hit testing maps a visible single-select option at 80x24");
   auto centered_dock_click_snapshot = single_click_snapshot;
   centered_dock_click_snapshot.width = 160;
-  auto const centered_dock_click_frame = ava::tui::render_composer(frontend.frontend(), centered_dock_click_snapshot);
+  auto const centered_dock_click_frame = ava::tui::render_composer(centered_dock_click_snapshot);
   auto const centered_dock_beta_row = static_cast<std::size_t>(
       std::ranges::find_if(centered_dock_click_frame, [](std::string const& line) { return strip_sgr(line).find("2. Beta") != std::string::npos; }) -
       centered_dock_click_frame.begin());
@@ -449,7 +447,7 @@ void run_tui_modal_tests_part_3()
   auto retained_drawer_dock = single_click_snapshot;
   retained_drawer_dock.sidebar = ava::tui::SidebarSnapshot{};
   retained_drawer_dock.sidebar_drawer_visible = true;
-  auto const retained_drawer_dock_frame = ava::tui::render_composer(frontend.frontend(), retained_drawer_dock);
+  auto const retained_drawer_dock_frame = ava::tui::render_composer(retained_drawer_dock);
   auto const retained_drawer_beta_row = static_cast<std::size_t>(
       std::ranges::find_if(retained_drawer_dock_frame, [](std::string const& line) { return strip_sgr(line).find("2. Beta") != std::string::npos; }) -
       retained_drawer_dock_frame.begin());
@@ -460,7 +458,7 @@ void run_tui_modal_tests_part_3()
 
   auto custom_cursor_snapshot = single_click_snapshot;
   custom_cursor_snapshot.question_prompt->custom_text = "custom answer";
-  auto const custom_cursor_frame = ava::tui::render_composer(frontend.frontend(), custom_cursor_snapshot);
+  auto const custom_cursor_frame = ava::tui::render_composer(custom_cursor_snapshot);
   expect(
       std::ranges::any_of(custom_cursor_frame, [](std::string const& line) { return strip_sgr(line).find("› Custom: custom answer") != std::string::npos; }) &&
           std::ranges::none_of(custom_cursor_frame,
@@ -478,7 +476,7 @@ void run_tui_modal_tests_part_3()
   multi_click_snapshot.question_prompt->custom_text = "keep these notes";
   multi_click_snapshot.width = 100;
   multi_click_snapshot.height = 12;
-  auto const multi_click_frame = ava::tui::render_composer(frontend.frontend(), multi_click_snapshot);
+  auto const multi_click_frame = ava::tui::render_composer(multi_click_snapshot);
   auto const multi_beta_row = static_cast<std::size_t>(
       std::ranges::find_if(multi_click_frame, [](std::string const& line) { return strip_sgr(line).find("2. · Beta") != std::string::npos; }) -
       multi_click_frame.begin());
@@ -491,7 +489,7 @@ void run_tui_modal_tests_part_3()
   auto copy_click_snapshot = single_click_snapshot;
   copy_click_snapshot.question_prompt->options = {ava::tui::QuestionPromptOptionView{.value = "copy:https://example.test/path?q=exact", .label = "Copy URL"}};
   copy_click_snapshot.question_prompt->custom_text = "unrelated custom text";
-  auto const copy_click_frame = ava::tui::render_composer(frontend.frontend(), copy_click_snapshot);
+  auto const copy_click_frame = ava::tui::render_composer(copy_click_snapshot);
   auto const copy_row = static_cast<std::size_t>(
       std::ranges::find_if(copy_click_frame, [](std::string const& line) { return strip_sgr(line).find("1. Copy URL") != std::string::npos; }) -
       copy_click_frame.begin());
@@ -529,21 +527,19 @@ void run_tui_modal_tests_part_3()
   expect(question_navigation.action == ava::tui::QuestionPromptInputAction::Redraw && question_navigation.selected_option_index == 10,
          "question modal mouse wheel uses the same selection path as arrow navigation");
 
-  auto const long_question_dock = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{
-          .mode = "build",
-          //.provider = "openai",
-          //.model = "gpt-5.5",
-          .session_id = "session_test",
-          .input = "",
-          .status = "question required",
-          .transcript = {},
-          .question_prompt =
-              ava::tui::QuestionPromptView{
-                  .header = "Choose one", .question = "Pick an option", .options = long_question_options, .selected_option_index = 9, .custom_text = {}},
-          .width = 64,
-          .height = 12});
+  auto const long_question_dock = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "",
+      .status = "question required",
+      .transcript = {},
+      .question_prompt =
+          ava::tui::QuestionPromptView{
+              .header = "Choose one", .question = "Pick an option", .options = long_question_options, .selected_option_index = 9, .custom_text = {}},
+      .width = 64,
+      .height = 12});
   expect(std::ranges::any_of(long_question_dock, [](std::string const& line) { return strip_sgr(line).find("10. Option 9") != std::string::npos; }),
          "question dock scrolls its option window to keep the selected row visible");
   bool every_question_dock_selection_visible = true;
@@ -558,7 +554,7 @@ void run_tui_modal_tests_part_3()
     dock_snapshot.question_prompt->selected_option_index = index;
     dock_snapshot.width = 64;
     dock_snapshot.height = 12;
-    auto const frame = ava::tui::render_composer(frontend.frontend(), dock_snapshot);
+    auto const frame = ava::tui::render_composer(dock_snapshot);
     auto const wanted = std::to_string(index + 1) + ". Option " + std::to_string(index);
     every_question_dock_selection_visible &=
         std::ranges::any_of(frame, [&](std::string const& line) { return strip_sgr(line).find(wanted) != std::string::npos; });
@@ -577,56 +573,54 @@ void run_tui_modal_tests_part_3()
     compact_dock.question_prompt->selected_option_index = 9;
     compact_dock.width = 64;
     compact_dock.height = height;
-    auto const frame = ava::tui::render_composer(frontend.frontend(), compact_dock);
+    auto const frame = ava::tui::render_composer(compact_dock);
     expect(std::ranges::any_of(frame, [](std::string const& line) { return strip_sgr(line).find("10. Option 9") != std::string::npos; }),
            "minimum-height question dock keeps the selected option visible above a wrapped composer draft");
   }
 
-  auto const secret_question_frame = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "question required",
-                                                      .transcript = {},
-                                                      .question_prompt = ava::tui::QuestionPromptView{.header = "Connect",
-                                                                                                      .question = "Paste API key",
-                                                                                                      .options = {},
-                                                                                                      .multiple = false,
-                                                                                                      .allow_custom = true,
-                                                                                                      .secret = true,
-                                                                                                      .custom_text = "sk-visible-secret"},
-                                                      .width = 64,
-                                                      .height = 9});
+  auto const secret_question_frame =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "question required",
+                                                           .transcript = {},
+                                                           .question_prompt = ava::tui::QuestionPromptView{.header = "Connect",
+                                                                                                           .question = "Paste API key",
+                                                                                                           .options = {},
+                                                                                                           .multiple = false,
+                                                                                                           .allow_custom = true,
+                                                                                                           .secret = true,
+                                                                                                           .custom_text = "sk-visible-secret"},
+                                                           .width = 64,
+                                                           .height = 9});
   expect(std::ranges::none_of(secret_question_frame, [](std::string const& line) { return strip_sgr(line).find("sk-visible-secret") != std::string::npos; }) &&
              std::ranges::any_of(secret_question_frame,
                                  [](std::string const& line) { return strip_sgr(line).find("Custom: *****************") != std::string::npos; }),
          "tui question dock masks secret custom input");
 
-  auto const modal_question_frame = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{.mode = "build",
-                                 //.provider = "",
-                                 //.model = "gpt-5.5",
-                                 .session_id = "session_test",
-                                 .input = "composer stays behind modal",
-                                 .status = "question required",
-                                 .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "background transcript"}},
-                                 .question_prompt =
-                                     ava::tui::QuestionPromptView{.header = "Connect a provider",
-                                                                  .question = "Select provider",
-                                                                  .options = {ava::tui::QuestionPromptOptionView{.value = "openai", .label = "OpenAI"},
-                                                                              ava::tui::QuestionPromptOptionView{.value = "anthropic", .label = "Anthropic"}},
-                                                                  .multiple = false,
-                                                                  .allow_custom = true,
-                                                                  .secret = false,
-                                                                  .modal = true,
-                                                                  .searchable = true,
-                                                                  .selected_option_index = 1,
-                                                                  .custom_text = "anth"},
-                                 .width = 80,
-                                 .height = 16});
+  auto const modal_question_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "composer stays behind modal",
+      .status = "question required",
+      .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "background transcript"}},
+      .question_prompt = ava::tui::QuestionPromptView{.header = "Connect a provider",
+                                                      .question = "Select provider",
+                                                      .options = {ava::tui::QuestionPromptOptionView{.value = "openai", .label = "OpenAI"},
+                                                                  ava::tui::QuestionPromptOptionView{.value = "anthropic", .label = "Anthropic"}},
+                                                      .multiple = false,
+                                                      .allow_custom = true,
+                                                      .secret = false,
+                                                      .modal = true,
+                                                      .searchable = true,
+                                                      .selected_option_index = 1,
+                                                      .custom_text = "anth"},
+      .width = 80,
+      .height = 16});
   expect(
       modal_question_frame.size() == 16 &&
           std::ranges::any_of(modal_question_frame, [](std::string const& line) { return strip_sgr(line).find("Connect a provider") != std::string::npos; }) &&
@@ -664,7 +658,7 @@ void run_tui_modal_tests_part_3()
                                                       .custom_text = {}},
       .width = 80,
       .height = 24};
-  auto const modal_click_frame = ava::tui::render_composer(frontend.frontend(), modal_click_snapshot);
+  auto const modal_click_frame = ava::tui::render_composer(modal_click_snapshot);
   auto const modal_beta_row = static_cast<std::size_t>(
       std::ranges::find_if(modal_click_frame, [](std::string const& line) { return strip_sgr(line).find("› 2. Beta") != std::string::npos; }) -
       modal_click_frame.begin());
@@ -676,7 +670,7 @@ void run_tui_modal_tests_part_3()
   auto retained_drawer_modal = modal_click_snapshot;
   retained_drawer_modal.sidebar = ava::tui::SidebarSnapshot{};
   retained_drawer_modal.sidebar_drawer_visible = true;
-  auto const retained_drawer_modal_frame = ava::tui::render_composer(frontend.frontend(), retained_drawer_modal);
+  auto const retained_drawer_modal_frame = ava::tui::render_composer(retained_drawer_modal);
   auto const retained_drawer_modal_beta_row = static_cast<std::size_t>(
       std::ranges::find_if(retained_drawer_modal_frame, [](std::string const& line) { return strip_sgr(line).find("› 2. Beta") != std::string::npos; }) -
       retained_drawer_modal_frame.begin());
@@ -692,14 +686,14 @@ void run_tui_modal_tests_part_3()
       //.provider = "openai",
       //.model = "gpt-5.5"
   };
-  auto const rail_modal_frame = ava::tui::render_composer(frontend.frontend(), rail_modal_click);
+  auto const rail_modal_frame = ava::tui::render_composer(rail_modal_click);
   auto const rail_modal_beta_row = static_cast<std::size_t>(
       std::ranges::find_if(rail_modal_frame, [](std::string const& line) { return strip_sgr(line).find("› 2. Beta") != std::string::npos; }) -
       rail_modal_frame.begin());
   auto modal_without_rail = rail_modal_click;
   modal_without_rail.sidebar = std::nullopt;
   expect(ava::tui::composer_canvas_layout(rail_modal_click).content_width == 120 && ava::tui::composer_canvas_layout(rail_modal_click).left == 28 &&
-             rail_modal_frame == ava::tui::render_composer(frontend.frontend(), modal_without_rail) &&
+             rail_modal_frame == ava::tui::render_composer(modal_without_rail) &&
              ava::tui::question_option_for_screen_position(rail_modal_click, rail_modal_beta_row + 1, 53) == 1 &&
              ava::tui::question_option_for_screen_position(rail_modal_click, rail_modal_beta_row + 1, 124) == 1 &&
              ava::tui::question_option_for_screen_position(modal_without_rail, rail_modal_beta_row + 1, 60) == 1 &&
@@ -717,8 +711,8 @@ void run_tui_modal_tests_part_3()
   {
     ScopedEnvVar no_color_guard("NO_COLOR", "");
     ScopedTerminalCapabilityProfile hyperlink_terminal("vscode");
-    auto const depth_base_frame = ava::tui::render_composer(frontend.frontend(), depth_base_snapshot);
-    auto const depth_modal_frame = ava::tui::render_composer(frontend.frontend(), depth_modal_snapshot);
+    auto const depth_base_frame = ava::tui::render_composer(depth_base_snapshot);
+    auto const depth_modal_frame = ava::tui::render_composer(depth_modal_snapshot);
     expect(!depth_base_frame.empty() && depth_modal_frame.size() == depth_base_frame.size() &&
                depth_base_frame.front().find("\x1b]8;;https://example.test/modal-backdrop") != std::string::npos &&
                depth_modal_frame.front().find("Backdrop context") != std::string::npos &&
@@ -729,8 +723,8 @@ void run_tui_modal_tests_part_3()
   }
   {
     ScopedEnvVar no_color_guard("NO_COLOR", "1");
-    auto const plain_base_frame = ava::tui::render_composer(frontend.frontend(), depth_base_snapshot);
-    auto const plain_modal_frame = ava::tui::render_composer(frontend.frontend(), depth_modal_snapshot);
+    auto const plain_base_frame = ava::tui::render_composer(depth_base_snapshot);
+    auto const plain_modal_frame = ava::tui::render_composer(depth_modal_snapshot);
     expect(!plain_base_frame.empty() && plain_modal_frame.front() == plain_base_frame.front() &&
                plain_modal_frame.front().find("Backdrop context") != std::string::npos &&
                std::ranges::none_of(plain_modal_frame, [](std::string const& line) { return line.find('\x1b') != std::string::npos; }),
@@ -744,16 +738,16 @@ void run_tui_modal_tests_part_3()
                                                         .searchable = true,
                                                         .selected_option_index = 9,
                                                         .custom_text = {}};
-  auto const long_modal_frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                          //.provider = "openai",
-                                                                                                          //.model = "gpt-5.5",
-                                                                                                          .session_id = "session_test",
-                                                                                                          .input = "",
-                                                                                                          .status = "question required",
-                                                                                                          .transcript = {},
-                                                                                                          .question_prompt = long_modal_prompt,
-                                                                                                          .width = 64,
-                                                                                                          .height = 12});
+  auto const long_modal_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                     //.provider = "openai",
+                                                                                     //.model = "gpt-5.5",
+                                                                                     .session_id = "session_test",
+                                                                                     .input = "",
+                                                                                     .status = "question required",
+                                                                                     .transcript = {},
+                                                                                     .question_prompt = long_modal_prompt,
+                                                                                     .width = 64,
+                                                                                     .height = 12});
   expect(std::ranges::any_of(long_modal_frame, [](std::string const& line) { return strip_sgr(line).find("Option 9") != std::string::npos; }),
          "question modal scrolls its option window to keep the selected row visible");
   bool every_question_modal_selection_visible = true;
@@ -768,7 +762,7 @@ void run_tui_modal_tests_part_3()
     modal_snapshot.question_prompt->selected_option_index = index;
     modal_snapshot.width = 64;
     modal_snapshot.height = 12;
-    auto const frame = ava::tui::render_composer(frontend.frontend(), modal_snapshot);
+    auto const frame = ava::tui::render_composer(modal_snapshot);
     auto const wanted = "Option " + std::to_string(index);
     every_question_modal_selection_visible &=
         std::ranges::any_of(frame, [&](std::string const& line) { return strip_sgr(line).find(wanted) != std::string::npos; });
@@ -787,7 +781,7 @@ void run_tui_modal_tests_part_3()
       compact_modal.question_prompt->selected_option_index = selected;
       compact_modal.width = 64;
       compact_modal.height = height;
-      auto const frame = ava::tui::render_composer(frontend.frontend(), compact_modal);
+      auto const frame = ava::tui::render_composer(compact_modal);
       auto const selected_label = "Option " + std::to_string(selected);
       expect(std::ranges::any_of(frame,
                                  [&](std::string const& line) {
@@ -798,33 +792,31 @@ void run_tui_modal_tests_part_3()
     }
   }
 
-  auto const oauth_modal_frame = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{.mode = "build",
-                                 //.provider = "openai",
-                                 //.model = "gpt-5.5",
-                                 .session_id = "session_test",
-                                 .input = "",
-                                 .status = "question required",
-                                 .transcript = {},
-                                 .question_prompt =
-                                     ava::tui::QuestionPromptView{.header = "ChatGPT Pro/Plus (browser)",
-                                                                  .question = "https://auth.openai.com/oauth/authorize?client_id="
-                                                                              "app_EMoamEEZ73f0CkXaXp7hrann&redirect_uri=http%3A%2F%2Flocalhost%3A1455"
-                                                                              "%2Fauth%2Fcallback&code_challenge=longchallengevalue&state=state\n"
-                                                                              "\nComplete authorization in your browser. This window will close automatically."
-                                                                              "\n\nWaiting for authorization...",
-                                                                  .options = {ava::tui::QuestionPromptOptionView{
-                                                                      .value = "copy:https://auth.openai.com/oauth/authorize", .label = "C Copy"}},
-                                                                  .multiple = false,
-                                                                  .allow_custom = false,
-                                                                  .secret = false,
-                                                                  .modal = true,
-                                                                  .searchable = false,
-                                                                  .selected_option_index = 0,
-                                                                  .custom_text = ""},
-                                 .width = 80,
-                                 .height = 20});
+  auto const oauth_modal_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "",
+      .status = "question required",
+      .transcript = {},
+      .question_prompt = ava::tui::QuestionPromptView{.header = "ChatGPT Pro/Plus (browser)",
+                                                      .question = "https://auth.openai.com/oauth/authorize?client_id="
+                                                                  "app_EMoamEEZ73f0CkXaXp7hrann&redirect_uri=http%3A%2F%2Flocalhost%3A1455"
+                                                                  "%2Fauth%2Fcallback&code_challenge=longchallengevalue&state=state\n"
+                                                                  "\nComplete authorization in your browser. This window will close automatically."
+                                                                  "\n\nWaiting for authorization...",
+                                                      .options = {ava::tui::QuestionPromptOptionView{.value = "copy:https://auth.openai.com/oauth/authorize",
+                                                                                                     .label = "C Copy"}},
+                                                      .multiple = false,
+                                                      .allow_custom = false,
+                                                      .secret = false,
+                                                      .modal = true,
+                                                      .searchable = false,
+                                                      .selected_option_index = 0,
+                                                      .custom_text = ""},
+      .width = 80,
+      .height = 20});
   expect(std::ranges::any_of(oauth_modal_frame, [](std::string const& line) { return strip_sgr(line).find("https://auth.openai.com") != std::string::npos; }) &&
              std::ranges::any_of(oauth_modal_frame, [](std::string const& line) { return strip_sgr(line).find("C Copy") != std::string::npos; }) &&
              std::ranges::any_of(oauth_modal_frame,
@@ -860,7 +852,7 @@ void run_tui_modal_tests_part_3()
           //.model = "gpt-5.5",
           .version = "0.32",
           .context_source_count = 1}};
-  auto const sidebar_modal_frame = ava::tui::render_composer(frontend.frontend(), sidebar_modal_snapshot);
+  auto const sidebar_modal_frame = ava::tui::render_composer(sidebar_modal_snapshot);
   expect(ava::tui::composer_canvas_layout(sidebar_modal_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(sidebar_modal_snapshot).left == 28 &&
              std::ranges::any_of(sidebar_modal_frame, [](std::string const& line) { return strip_sgr(line).find("? Connect OpenAI") == 56; }),
          "tui modal centers inside the width-limited canvas when an automatic rail snapshot exists");
@@ -998,16 +990,16 @@ void run_tui_modal_tests_part_3()
                                                                     .disabled_reason = {}});
   }
   scrolling_selector.selected_item_index = 10;
-  auto const scrolling_selector_frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                                  //.provider = "openai",
-                                                                                                                  //.model = "gpt-5.5",
-                                                                                                                  .session_id = "session_test",
-                                                                                                                  .input = "",
-                                                                                                                  .status = "selecting",
-                                                                                                                  .transcript = {},
-                                                                                                                  .select_list = scrolling_selector,
-                                                                                                                  .width = 64,
-                                                                                                                  .height = 16});
+  auto const scrolling_selector_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                             //.provider = "openai",
+                                                                                             //.model = "gpt-5.5",
+                                                                                             .session_id = "session_test",
+                                                                                             .input = "",
+                                                                                             .status = "selecting",
+                                                                                             .transcript = {},
+                                                                                             .select_list = scrolling_selector,
+                                                                                             .width = 64,
+                                                                                             .height = 16});
   expect(std::ranges::any_of(scrolling_selector_frame, [](std::string const& line) { return strip_sgr(line).find("Model 10") != std::string::npos; }),
          "grouped select-list modals scroll far enough to keep the selected row visible");
   expect(std::ranges::none_of(scrolling_selector_frame, [](std::string const& line) { return line.find("\x1b[7m") != std::string::npos; }),
@@ -1040,7 +1032,7 @@ void run_tui_modal_tests_part_3()
     selected_snapshot.select_list = std::move(selected_view);
     selected_snapshot.width = 64;
     selected_snapshot.height = 16;
-    auto const frame = ava::tui::render_composer(frontend.frontend(), selected_snapshot);
+    auto const frame = ava::tui::render_composer(selected_snapshot);
     auto const wanted = "Model " + std::to_string(index);
     every_select_list_selection_visible &=
         std::ranges::any_of(frame, [&](std::string const& line) { return strip_sgr(line).find(wanted) != std::string::npos; });
@@ -1059,7 +1051,7 @@ void run_tui_modal_tests_part_3()
       compact_snapshot.select_list = scrolling_selector;
       compact_snapshot.width = 64;
       compact_snapshot.height = height;
-      auto const frame = ava::tui::render_composer(frontend.frontend(), compact_snapshot);
+      auto const frame = ava::tui::render_composer(compact_snapshot);
       auto const selected_label = "Model " + std::to_string(selected);
       auto const selected_line = std::ranges::find_if(frame, [&](std::string const& line) {
         auto const text = strip_sgr(line);
@@ -1342,17 +1334,17 @@ void run_tui_modal_tests_part_3()
   expect(selector_input.action == ava::tui::SelectListInputAction::ModelsReorderDown && selector_input.query == selector.query,
          "select-list alt+down exposes a scoped-model reorder-down action without clearing search state");
 
-  auto const selector_frame = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "composer behind selector",
-                                                      .status = "selecting model",
-                                                      .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "background transcript"}},
-                                                      .select_list = selector,
-                                                      .width = 88,
-                                                      .height = 18});
+  auto const selector_frame =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "composer behind selector",
+                                                           .status = "selecting model",
+                                                           .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "background transcript"}},
+                                                           .select_list = selector,
+                                                           .width = 88,
+                                                           .height = 18});
   auto click_selector = selector;
   click_selector.query.clear();
   click_selector.selected_item_index = 0;
@@ -1366,7 +1358,7 @@ void run_tui_modal_tests_part_3()
                                                             .select_list = click_selector,
                                                             .width = 92,
                                                             .height = 18};
-  auto const click_selector_frame = ava::tui::render_composer(frontend.frontend(), click_selector_snapshot);
+  auto const click_selector_frame = ava::tui::render_composer(click_selector_snapshot);
   auto const click_row =
       std::ranges::find_if(click_selector_frame, [](std::string const& line) { return strip_sgr(line).find("Claude Sonnet 4.5") != std::string::npos; }) -
       click_selector_frame.begin() + 1;
@@ -1380,14 +1372,14 @@ void run_tui_modal_tests_part_3()
       //.provider = "openai",
       //.model = "gpt-5.5"
   };
-  auto const rail_selector_frame = ava::tui::render_composer(frontend.frontend(), rail_selector_snapshot);
+  auto const rail_selector_frame = ava::tui::render_composer(rail_selector_snapshot);
   auto const rail_selector_row =
       std::ranges::find_if(rail_selector_frame, [](std::string const& line) { return strip_sgr(line).find("Claude Sonnet 4.5") != std::string::npos; }) -
       rail_selector_frame.begin() + 1;
   auto selector_without_rail = rail_selector_snapshot;
   selector_without_rail.sidebar = std::nullopt;
   expect(ava::tui::composer_canvas_layout(rail_selector_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(rail_selector_snapshot).left == 28 &&
-             rail_selector_frame == ava::tui::render_composer(frontend.frontend(), selector_without_rail) &&
+             rail_selector_frame == ava::tui::render_composer(selector_without_rail) &&
              ava::tui::select_list_selection_for_screen_position(rail_selector_snapshot, rail_selector_row, 53) == 1 &&
              ava::tui::select_list_selection_for_screen_position(rail_selector_snapshot, rail_selector_row, 124) == 1 &&
              ava::tui::select_list_selection_for_screen_position(selector_without_rail, rail_selector_row, 60) == 1 &&

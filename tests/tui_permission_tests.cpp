@@ -394,23 +394,23 @@ void run_tui_permission_tests_part_1()
 void run_tui_permission_tests_part_2()
 {
   tui_test_support::TuiFrontEndFixture frontend;
-  auto const permission_modal = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "permission required",
-                                                      .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "thinking"}},
-                                                      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash\x1b[31m",
-                                                                                                          .operation = "bash",
-                                                                                                          .target = "/tmp/outside",
-                                                                                                          .command = "git push origin main",
-                                                                                                          .reason = "command can change external state",
-                                                                                                          .risk = "high",
-                                                                                                          .request_id = "permreq_push"},
-                                                      .width = 80,
-                                                      .height = 12});
+  auto const permission_modal =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "permission required",
+                                                           .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "thinking"}},
+                                                           .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash\x1b[31m",
+                                                                                                               .operation = "bash",
+                                                                                                               .target = "/tmp/outside",
+                                                                                                               .command = "git push origin main",
+                                                                                                               .reason = "command can change external state",
+                                                                                                               .risk = "high",
+                                                                                                               .request_id = "permreq_push"},
+                                                           .width = 80,
+                                                           .height = 12});
   expect(
       std::ranges::any_of(permission_modal, [](std::string const& line) { return strip_sgr(line).find("! Permission required") != std::string::npos; }) &&
           std::ranges::any_of(permission_modal, [](std::string const& line) { return strip_sgr(line).find("Shell command") != std::string::npos; }) &&
@@ -479,42 +479,41 @@ void run_tui_permission_tests_part_2()
            "tui permission renderer degrades safely at tiny row budget " + std::to_string(budget));
   }
 
-  auto const external_permission_modal = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "permission required",
-                                                      .transcript = {},
-                                                      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "read_file",
-                                                                                                          .operation = "read",
-                                                                                                          .target = "/tmp/outside.txt",
-                                                                                                          .reason = "target is outside the workspace"},
-                                                      .width = 80,
-                                                      .height = 8});
+  auto const external_permission_modal = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "",
+      .status = "permission required",
+      .transcript = {},
+      .permission_prompt =
+          ava::tui::PermissionPromptView{
+              .tool_name = "read_file", .operation = "read", .target = "/tmp/outside.txt", .reason = "target is outside the workspace"},
+      .width = 80,
+      .height = 8});
   expect(std::ranges::any_of(external_permission_modal,
                              [](std::string const& line) { return strip_sgr(line).find("Access external directory /tmp/outside.txt") != std::string::npos; }),
          "tui permission dock uses OpenCode-style external-directory wording for outside-workspace targets");
 
-  auto const remembered_permission_modal = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "permission required",
-                                                      .transcript = {},
-                                                      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash",
-                                                                                                          .operation = "bash",
-                                                                                                          .target = "/workspace",
-                                                                                                          .command = "git push origin main",
-                                                                                                          .reason = "command can change external state",
-                                                                                                          .risk = "high",
-                                                                                                          .allow_remember_available = true,
-                                                                                                          .deny_remember_available = true},
-                                                      .width = 96,
-                                                      .height = 10});
+  auto const remembered_permission_modal =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "permission required",
+                                                           .transcript = {},
+                                                           .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash",
+                                                                                                               .operation = "bash",
+                                                                                                               .target = "/workspace",
+                                                                                                               .command = "git push origin main",
+                                                                                                               .reason = "command can change external state",
+                                                                                                               .risk = "high",
+                                                                                                               .allow_remember_available = true,
+                                                                                                               .deny_remember_available = true},
+                                                           .width = 96,
+                                                           .height = 10});
   expect(
       std::ranges::any_of(remembered_permission_modal,
                           [](std::string const& line) {
@@ -525,25 +524,25 @@ void run_tui_permission_tests_part_2()
           std::ranges::all_of(remembered_permission_modal, [](std::string const& line) { return visible_columns(line) <= 96; }),
       "tui permission dock exposes remembered reject and always-allow choices when rule storage is available");
 
-  auto const session_permission_modal = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "permission required",
-                                                      .transcript = {},
-                                                      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash",
-                                                                                                          .operation = "bash",
-                                                                                                          .target = "/workspace",
-                                                                                                          .command = "cmake --build build",
-                                                                                                          .reason = "sealed workspace recipe",
-                                                                                                          .risk = "medium",
-                                                                                                          .allow_session_available = true,
-                                                                                                          .allow_remember_available = true,
-                                                                                                          .deny_remember_available = true},
-                                                      .width = 120,
-                                                      .height = 10});
+  auto const session_permission_modal =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "permission required",
+                                                           .transcript = {},
+                                                           .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash",
+                                                                                                               .operation = "bash",
+                                                                                                               .target = "/workspace",
+                                                                                                               .command = "cmake --build build",
+                                                                                                               .reason = "sealed workspace recipe",
+                                                                                                               .risk = "medium",
+                                                                                                               .allow_session_available = true,
+                                                                                                               .allow_remember_available = true,
+                                                                                                               .deny_remember_available = true},
+                                                           .width = 120,
+                                                           .height = 10});
   expect(std::ranges::any_of(session_permission_modal,
                              [](std::string const& line) {
                                auto visible = strip_sgr(line);
@@ -558,24 +557,24 @@ void run_tui_permission_tests_part_2()
              std::ranges::all_of(session_permission_modal, [](std::string const& line) { return visible_columns(line) <= 120; }),
          "tui permission dock exposes allow session between allow once and always-allow when session grant is available");
 
-  auto const deny_only_remember_permission_modal = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "permission required",
-                                                      .transcript = {},
-                                                      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash",
-                                                                                                          .operation = "bash",
-                                                                                                          .target = "/workspace",
-                                                                                                          .command = "curl https://example.test",
-                                                                                                          .reason = "containment unavailable",
-                                                                                                          .risk = "critical",
-                                                                                                          .allow_remember_available = false,
-                                                                                                          .deny_remember_available = true},
-                                                      .width = 96,
-                                                      .height = 10});
+  auto const deny_only_remember_permission_modal =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "permission required",
+                                                           .transcript = {},
+                                                           .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash",
+                                                                                                               .operation = "bash",
+                                                                                                               .target = "/workspace",
+                                                                                                               .command = "curl https://example.test",
+                                                                                                               .reason = "containment unavailable",
+                                                                                                               .risk = "critical",
+                                                                                                               .allow_remember_available = false,
+                                                                                                               .deny_remember_available = true},
+                                                           .width = 96,
+                                                           .height = 10});
   expect(std::ranges::any_of(deny_only_remember_permission_modal,
                              [](std::string const& line) {
                                auto visible = strip_sgr(line);
@@ -586,7 +585,6 @@ void run_tui_permission_tests_part_2()
          "tui permission dock renders a persistent deny without offering an unavailable persistent allow");
 
   auto const allow_focused_modal = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -610,7 +608,6 @@ void run_tui_permission_tests_part_2()
          "tui permission dock highlights the selected allow choice without reverse video");
 
   auto const diff_permission_modal = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -642,7 +639,6 @@ void run_tui_permission_tests_part_2()
       "tui permission dock renders backend-provided mutation diffs while preserving fail-closed controls");
 
   auto const narrow_diff_permission_modal = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -668,22 +664,22 @@ void run_tui_permission_tests_part_2()
                                  }),
          "tui permission dock keeps diff previews bounded at narrow widths");
 
-  auto const long_permission_modal = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "permission required",
-                                                      .transcript = {},
-                                                      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "",
-                                                                                                          .operation = "write_file",
-                                                                                                          .target = std::string(120, 't'),
-                                                                                                          .command = std::string(120, 'c'),
-                                                                                                          .reason = std::string(120, 'r'),
-                                                                                                          .risk = "critical"},
-                                                      .width = 80,
-                                                      .height = 10});
+  auto const long_permission_modal =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "permission required",
+                                                           .transcript = {},
+                                                           .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "",
+                                                                                                               .operation = "write_file",
+                                                                                                               .target = std::string(120, 't'),
+                                                                                                               .command = std::string(120, 'c'),
+                                                                                                               .reason = std::string(120, 'r'),
+                                                                                                               .risk = "critical"},
+                                                           .width = 80,
+                                                           .height = 10});
   expect(
       std::ranges::all_of(long_permission_modal, [](std::string const& line) { return line.find('\n') == std::string::npos && visible_columns(line) <= 80; }) &&
           std::ranges::any_of(long_permission_modal,
@@ -698,19 +694,17 @@ void run_tui_permission_tests_part_2()
                               }),
       "tui permission dock keeps risk and reason visible when detail text is truncated");
 
-  auto const tight_permission_modal = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{
-          .mode = "build",
-          //.provider = "openai",
-          //.model = "gpt-5.5",
-          .session_id = "session_test",
-          .input = "",
-          .status = "permission required",
-          .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "thinking"}},
-          .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "bash", .target = "", .command = "true", .reason = ""},
-          .width = 36,
-          .height = 8});
+  auto const tight_permission_modal = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "",
+      .status = "permission required",
+      .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "thinking"}},
+      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "bash", .target = "", .command = "true", .reason = ""},
+      .width = 36,
+      .height = 8});
   expect(std::ranges::any_of(tight_permission_modal, [](std::string const& line) { return line.find("Permission required") != std::string::npos; }) &&
              tight_permission_modal.size() <= 8 &&
              std::ranges::all_of(tight_permission_modal,
@@ -721,19 +715,17 @@ void run_tui_permission_tests_part_2()
                                  }),
          "tui permission dock keeps header and controls visible in tight height");
 
-  auto const ultra_tight_permission_modal = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{
-          .mode = "build",
-          //.provider = "openai",
-          //.model = "gpt-5.5",
-          .session_id = "session_test",
-          .input = "",
-          .status = "permission required",
-          .transcript = {},
-          .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "bash", .target = "", .command = "true", .reason = ""},
-          .width = 20,
-          .height = 8});
+  auto const ultra_tight_permission_modal = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "",
+      .status = "permission required",
+      .transcript = {},
+      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "bash", .target = "", .command = "true", .reason = ""},
+      .width = 20,
+      .height = 8});
   expect(std::ranges::all_of(ultra_tight_permission_modal,
                              [](std::string const& line) { return line.find('\n') == std::string::npos && visible_columns(line) <= 20; }) &&
              ultra_tight_permission_modal.size() <= 8 &&
@@ -760,19 +752,17 @@ void run_tui_permission_tests_part_2()
   {
     permission_overflow_items.push_back(ava::tui::TranscriptItem{.label = "ava", .text = "permission item " + std::to_string(index)});
   }
-  auto const permission_starved = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{
-          .mode = "build",
-          //.provider = "openai",
-          //.model = "gpt-5.5",
-          .session_id = "session_test",
-          .input = "hidden input",
-          .status = "permission required",
-          .transcript = permission_overflow_items,
-          .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "bash", .target = "", .command = "true", .reason = ""},
-          .width = 40,
-          .height = 8});
+  auto const permission_starved = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "hidden input",
+      .status = "permission required",
+      .transcript = permission_overflow_items,
+      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "bash", .target = "", .command = "true", .reason = ""},
+      .width = 40,
+      .height = 8});
   expect(permission_starved.size() <= 8 && std::ranges::all_of(permission_starved, [](std::string const& line) { return visible_columns(line) <= 40; }) &&
              std::ranges::none_of(permission_starved, [](std::string const& line) { return strip_sgr(line).find("lines hidden") != std::string::npos; }) &&
              std::ranges::any_of(permission_starved, [](std::string const& line) { return strip_sgr(line).find("│  hidden input") != std::string::npos; }),
@@ -781,19 +771,17 @@ void run_tui_permission_tests_part_2()
 void run_tui_permission_tests_part_3()
 {
   tui_test_support::TuiFrontEndFixture frontend;
-  auto const permission_frame = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{
-          .mode = "build",
-          //.provider = "openai",
-          //.model = "gpt-5.5",
-          .session_id = "session_test",
-          .input = "do not focus composer",
-          .status = "permission required",
-          .transcript = {},
-          .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "bash", .target = "", .command = "true", .reason = ""},
-          .width = 60,
-          .height = 12});
+  auto const permission_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "do not focus composer",
+      .status = "permission required",
+      .transcript = {},
+      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "bash", .target = "", .command = "true", .reason = ""},
+      .width = 60,
+      .height = 12});
   expect(permission_frame.size() == 12 &&
              std::ranges::any_of(permission_frame,
                                  [](std::string const& line) { return strip_sgr(line).find("│  do not focus composer") != std::string::npos; }) &&
@@ -812,7 +800,7 @@ void run_tui_permission_tests_part_3()
         ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "bash", .target = "", .command = "true", .reason = ""};
     compact_permission.width = 64;
     compact_permission.height = height;
-    auto const frame = ava::tui::render_composer(frontend.frontend(), compact_permission);
+    auto const frame = ava::tui::render_composer(compact_permission);
     expect(std::ranges::any_of(frame, [](std::string const& line) { return strip_sgr(line).find("Permission required") != std::string::npos; }) &&
                std::ranges::any_of(frame, [](std::string const& line) { return strip_sgr(line).find("Allow once") != std::string::npos; }),
            "minimum-height permission dock remains visible above a wrapped composer draft");
@@ -862,16 +850,16 @@ void run_tui_permission_tests_part_3()
     auto plain_guidance_view = guidance_view;
     plain_guidance_view.guidance_mode = true;
     plain_guidance_view.guidance_text = "do not escalate privileges";
-    auto const plain_guidance = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                          //.provider = "openai",
-                                                                                                          //.model = "gpt-5.5",
-                                                                                                          .session_id = "session_test",
-                                                                                                          .input = "",
-                                                                                                          .status = "permission guidance",
-                                                                                                          .transcript = {},
-                                                                                                          .permission_prompt = plain_guidance_view,
-                                                                                                          .width = 80,
-                                                                                                          .height = 12});
+    auto const plain_guidance = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                     //.provider = "openai",
+                                                                                     //.model = "gpt-5.5",
+                                                                                     .session_id = "session_test",
+                                                                                     .input = "",
+                                                                                     .status = "permission guidance",
+                                                                                     .transcript = {},
+                                                                                     .permission_prompt = plain_guidance_view,
+                                                                                     .width = 80,
+                                                                                     .height = 12});
     expect(std::ranges::any_of(plain_guidance,
                                [](std::string const& line) {
                                  return line.find("Guidance:") != std::string::npos && line.find("do not escalate privileges") != std::string::npos &&
@@ -882,7 +870,6 @@ void run_tui_permission_tests_part_3()
   }
 
   auto const guide_keys_modal = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -1047,23 +1034,23 @@ void test_tui_session_grant_registry()
   }
   expect(all_submit_transitions_clear, "committed session transitions clear TUI grants for /new, /resume, /fork, /clone, and confirmed import transitions");
 
-  auto const session_only_permission_modal = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_a",
-                                                      .input = "",
-                                                      .status = "permission required",
-                                                      .transcript = {},
-                                                      .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash",
-                                                                                                          .operation = "bash",
-                                                                                                          .target = "",
-                                                                                                          .command = "ctest --test-dir build",
-                                                                                                          .reason = "",
-                                                                                                          .risk = "medium",
-                                                                                                          .allow_session_available = true},
-                                                      .width = 120,
-                                                      .height = 10});
+  auto const session_only_permission_modal =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_a",
+                                                           .input = "",
+                                                           .status = "permission required",
+                                                           .transcript = {},
+                                                           .permission_prompt = ava::tui::PermissionPromptView{.tool_name = "bash",
+                                                                                                               .operation = "bash",
+                                                                                                               .target = "",
+                                                                                                               .command = "ctest --test-dir build",
+                                                                                                               .reason = "",
+                                                                                                               .risk = "medium",
+                                                                                                               .allow_session_available = true},
+                                                           .width = 120,
+                                                           .height = 10});
   expect(
       std::ranges::any_of(session_only_permission_modal,
                           [](std::string const& line) { return strip_sgr(line).find("A/S/D shortcuts") != std::string::npos; }) &&

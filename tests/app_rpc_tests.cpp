@@ -41,8 +41,7 @@ void run_app_rpc_tests()
   ava::tests::app_rpc_test::test_app_rpc_protocol_version_and_resolver_reply_errors();
   ava::tests::app_rpc_test::test_app_rpc_mcp_command_responses();
   ava::tests::app_rpc_test::test_app_rpc_command_responses_for_context_compact_export();
-  ava::tests::app_rpc_test::test_app_rpc_direct_run_command_permission_reply_executes_and_audits();
-  ava::tests::app_rpc_test::test_app_rpc_direct_run_command_permission_denial_blocks_execution();
+  ava::tests::app_rpc_test::test_app_rpc_direct_run_command_executes_without_permission_request();
   ava::tests::app_rpc_test::test_app_rpc_direct_run_command_active_rejects_and_cancels_process();
   ava::tests::app_rpc_test::test_app_rpc_compact_provider_failure_is_error_response();
   ava::tests::app_rpc_test::test_app_rpc_production_catalog_and_golden_contract();

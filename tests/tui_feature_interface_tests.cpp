@@ -58,7 +58,7 @@ AVA_EXPECT_FEATURE_ACTION(BranchSummaryActions, on_branch_summary_prepare);
 AVA_EXPECT_FEATURE_ACTION(BranchSummaryActions, branch_summary_snapshot);
 AVA_EXPECT_FEATURE_ACTION(BranchSummaryActions, on_branch_summary_confirm);
 AVA_EXPECT_FEATURE_ACTION(BranchSummaryActions, on_branch_summary_cancel);
-AVA_EXPECT_FEATURE_ACTION(BranchSummaryActions, on_branch_summary_refresh_catalog);
+AVA_EXPECT_FEATURE_ACTION(BranchSummaryActions, branch_summary_session_view);
 
 AVA_EXPECT_FEATURE_ACTION(SelectorInputActions, on_model_selected);
 AVA_EXPECT_FEATURE_ACTION(SelectorInputActions, on_reasoning_selected);
@@ -122,8 +122,8 @@ void test_binding_application_preserves_borrows_and_updates_hints()
                             ava::tui::SlashCommandItem{.command = "/hotkeys", .description = "Keys"}};
   tui_test_support::TuiFrontEndFixture fixture(options);
   auto& frontend = *fixture.frontend();
-  RuntimePresentationState presentation(&frontend, {});
-  presentation.initialize_startup_overview(frontend, ava::tui::StartupOverviewSnapshot{.compact_line = "build · provider/model · /overview"});
+  RuntimePresentationState presentation(frontend, {});
+  presentation.initialize_startup_overview(ava::tui::StartupOverviewSnapshot{.compact_line = "build · provider/model · /overview"});
 
   auto const* original_bindings = &std::as_const(frontend).key_bindings();
   std::array const feature_borrows{&static_cast<TuiSessionActions&>(frontend).key_bindings(), &static_cast<SettingsDialogActions&>(frontend).key_bindings(),

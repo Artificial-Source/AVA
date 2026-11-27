@@ -1,6 +1,7 @@
 #include "sys.h"
 #include "tests/support/terminal_test_support.h"
 #include "tests/support/test_harness.h"
+#include "tests/support/tui_test_support.h"
 #include "ava/core/Application.h"
 #include "ava/core/path.h"
 #include "ava/core/trusted_home.h"
@@ -223,14 +224,13 @@ constexpr std::array<std::string_view, 2> kMouseCases{"context_lifecycle", "hand
 constexpr std::array<std::string_view, 5> kColorCases{"srgb_round_trip", "osc4_protocol", "mutable_palette", "xterm_indexed", "portable_pairs"};
 constexpr std::array<std::string_view, 6> kVirtualTerminalCases{"baseline", "no_color", "screen", "tmux", "kitty", "wezterm"};
 // Each prompt-wakeup case gets its own terminal and independent readiness state.
-constexpr std::array<std::string_view, 11> kComposerRenderingCases{"search_tail",
+constexpr std::array<std::string_view, 10> kComposerRenderingCases{"search_tail",
                                                                    "changed_session",
                                                                    "session_transition",
                                                                    "atomic_search",
                                                                    "message_navigation",
                                                                    "message_navigation_empty",
-                                                                   "display_reload_poll",
-                                                                   "display_reload_overview",
+                                                                   "settings_archive_and_color_pairs",
                                                                    "paste_security",
                                                                    "prompt_completion_wakeup_permission",
                                                                    "prompt_completion_wakeup_question"};
@@ -288,8 +288,14 @@ class TestRunnerApplication final : public ava::core::Application
   [[nodiscard]] std::string_view application_name() const noexcept override { return "ava_tests"; }
 
  private:
-  // The test runner never runs an interactive TUI.
-  ava::tui::TuiFrontEnd& get_tui_frontend() override { AI_NEVER_REACHED }
+  // The test runner never runs an interactive TUI; code that fetches the frontend gets that of the current TuiFrontEndFixture.
+  ava::tui::TuiFrontEnd& get_tui_frontend() override
+  {
+    ava::tui::TuiFrontEnd* frontend = tui_test_support::current_tui_frontend();
+    // The tested code uses core::Application::tui_frontend(): construct a tui_test_support::TuiFrontEndFixture first.
+    ASSERT(frontend != nullptr);
+    return *frontend;
+  }
 
  public:
 #ifdef CWDEBUG

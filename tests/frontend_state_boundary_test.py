@@ -31,6 +31,11 @@ BANNED_IDENTIFIERS = {
     "TuiRuntimeStateSnapshot", "state_snapshot", "apply_runtime_state_snapshot",
     "TuiKeyBindingReloadResult", "refresh_token_status",
 }
+# Files that use a banned name for something unrelated: TuiTimer::state_snapshot reads the state of a timer,
+# not the removed runtime state snapshot.
+BANNED_IDENTIFIER_EXEMPTIONS = {
+    "src/ava/tui/TuiTimer.h": {"state_snapshot"},
+}
 TUI_BACKEND_IDENTIFIERS = {
     "refresh_session_statistics", "compute_session_stats", "estimate_active_context_tokens",
     "read_authority", "observe_git_branch", "refresh_git_branch",
@@ -113,7 +118,7 @@ def check_tree(source: Path) -> None:
             text = without_comments(path.read_text(encoding="utf-8"))
             identifiers = set(re.findall(r"\b\w+\b", text))
             if directory != "src/ava/session":
-                forbidden = identifiers & BANNED_IDENTIFIERS
+                forbidden = (identifiers & BANNED_IDENTIFIERS) - BANNED_IDENTIFIER_EXEMPTIONS.get(relative, set())
                 if forbidden:
                     raise AssertionError(f"identifiers: {relative}: forbidden {sorted(forbidden)}")
             if directory == "src/ava/tui":

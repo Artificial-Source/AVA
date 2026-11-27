@@ -291,18 +291,16 @@ void app_command_dispatcher_ui_part(ava::app::runtime::session_ts& unlocked_sess
     expect(initial_local && initial_local->settings.show_images, "local TUI display owner loads and applies the persisted presentation on its caller thread");
     auto const same_effective_document = "{\n  \"theme\": \"light\",\n  \"show_images\": true\n}\n";
     write_app_test_file(paths.ava_config_dir / "display.json", same_effective_document);
-    auto same_value_reload = local_display.maybe_reload();
-    expect(same_value_reload && same_value_reload->has_value() && (**same_value_reload).settings.show_images,
-           "display watch reports Applied for a changed document even when effective values remain equal");
+    auto same_value_reload = local_display.reload();
+    expect(same_value_reload && same_value_reload->settings.show_images, "explicit display reload applies a changed document with equal effective values");
     write_app_test_file(paths.ava_config_dir / "display.json", "{\n  \"theme\":");
-    auto invalid_reload = local_display.maybe_reload();
+    auto invalid_reload = local_display.reload();
     expect(!invalid_reload && local_display.presentation().show_images && ava::tui::active_tui_theme().kind == ava::tui::TuiThemeKind::Light,
            "failed display reload preserves the local owner's last-known-good presentation and theme");
     write_app_test_file(paths.ava_config_dir / "display.json", "{\n  \"theme\": \"dark\",\n  \"show_images\": false\n}\n");
-    auto corrected_reload = local_display.maybe_reload();
-    expect(corrected_reload && corrected_reload->has_value() && !(**corrected_reload).settings.show_images &&
-               ava::tui::active_tui_theme().kind == ava::tui::TuiThemeKind::Dark,
-           "display owner retains its prior watch on error and applies the corrected document on the next poll");
+    auto corrected_reload = local_display.reload();
+    expect(corrected_reload && !corrected_reload->settings.show_images && ava::tui::active_tui_theme().kind == ava::tui::TuiThemeKind::Dark,
+           "display owner applies the corrected document on the next reload after an error");
     local_display.shutdown();
     ava::tui::set_tui_config_theme(std::nullopt);
 
@@ -333,11 +331,11 @@ void app_command_dispatcher_ui_part(ava::app::runtime::session_ts& unlocked_sess
         expect(initial && initial->settings.show_images && replaced, "display owner survives replacement after loading the original settings");
         if (replaced)
         {
-          auto polled = display_owner.maybe_reload();
+          auto polled = display_owner.reload();
           auto choices = display_owner.presentation();
-          expect(polled && polled->has_value() && !(**polled).settings.show_images &&
+          expect(polled && !polled->settings.show_images &&
                      std::ranges::any_of(choices.custom_themes, [](auto const& theme) { return theme.name == "replacement-theme"; }),
-                 "display polling and theme discovery use the replacement Session's paths");
+                 "display reload and theme discovery use the replacement Session's paths");
           auto saved = display_owner.apply_action("/image-width 73");
           auto original = ava::app::load_tui_display_settings(first_paths);
           auto replacement = ava::app::load_tui_display_settings(second_paths);
@@ -974,45 +972,43 @@ void app_command_dispatcher_ui_part(ava::app::runtime::session_ts& unlocked_sess
              help->output[0].find("Ctrl+M") != std::string::npos,
          "command dispatcher /help includes catalog commands and effective hotkeys");
 
+  // A shell command that the user typed was authorized by typing it: it runs without consulting the permission resolver,
+  // which would deny it here. Each one is recorded in the session as a shell user message; that of `!!cmd` is excluded
+  // from the model's context.
   int shell_prompts = 0;
-  auto const shell_resolver =
-      [&shell_prompts](ava::permissions::PermissionPrompt const& prompt) -> ava::core::Result<ava::permissions::PermissionResolutionDecision> {
+  auto const shell_resolver = [&shell_prompts](ava::permissions::PermissionPrompt const&) -> ava::core::Result<ava::permissions::PermissionResolutionDecision> {
     ++shell_prompts;
-    expect(prompt.command_metadata && prompt.command_metadata->level == ava::command::CommandLevel::Critical &&
-               prompt.command_metadata->family == ava::command::CommandFamily::RawShell &&
-               prompt.command_metadata->execution_domain == ava::command::CommandExecutionDomain::RawShell &&
-               prompt.command_metadata->backend_maximum_scope == ava::command::InteractiveScope::Once &&
-               !ava::permissions::command_permission_allows_reusable_grant(*prompt.command_metadata),
-           "Pi-style shell helper receives a critical one-shot raw-shell prompt");
-    return ava::permissions::PermissionResolution::Allow;
+    return ava::permissions::PermissionResolution::Deny;
   };
+  auto const entries_before_shell = ava::app::runtime::session_ts::rat(unlocked_session)->store.load();
   auto bang_shell = ava::app::run_command(unlocked_session, ava::app::CommandRequest{.command = "!pwd", .permission_resolver = shell_resolver});
   expect(bang_shell && bang_shell->handled && bang_shell->tool_timeline.size() == 2 && bang_shell->tool_timeline[0].name == "bash" &&
              bang_shell->tool_timeline[0].argument_summary == "<redacted one-shot command>" &&
              bang_shell->tool_timeline[1].status == ava::agent::ToolTimelineStatus::Success && !bang_shell->output.empty() &&
              bang_shell->output[0].find("exit: 0") != std::string::npos,
-         "Pi-style ! shell helper runs through the permissioned bash command path");
+         "Pi-style ! shell helper runs the user's command through the bash command path");
   auto hidden_bang_shell = ava::app::run_command(unlocked_session, ava::app::CommandRequest{.command = "!! pwd", .permission_resolver = shell_resolver});
   expect(hidden_bang_shell && hidden_bang_shell->handled && hidden_bang_shell->tool_timeline.size() == 2 &&
              hidden_bang_shell->tool_timeline[0].name == "bash" && hidden_bang_shell->tool_timeline[0].argument_summary == "<redacted one-shot command>" &&
-             hidden_bang_shell->tool_timeline[1].status == ava::agent::ToolTimelineStatus::Success && shell_prompts == 2,
-         "Pi-style !! shell helper is accepted as the critical one-shot bash helper without bypassing permissions");
-  std::optional<ava::permissions::PermissionPrompt> explicit_bash_prompt;
-  auto explicit_bash = ava::app::run_command(
-      unlocked_session, ava::app::CommandRequest{.command = "/bash git status",
-                                                 .permission_resolver = [&explicit_bash_prompt](ava::permissions::PermissionPrompt const& prompt)
-                                                     -> ava::core::Result<ava::permissions::PermissionResolutionDecision> {
-                                                   explicit_bash_prompt = prompt;
-                                                   return ava::permissions::PermissionResolution::Deny;
-                                                 }});
-  expect(explicit_bash && explicit_bash->handled && explicit_bash_prompt && explicit_bash_prompt->command_metadata &&
-             explicit_bash_prompt->command_metadata->level == ava::command::CommandLevel::Critical &&
-             explicit_bash_prompt->command_metadata->family == ava::command::CommandFamily::RawShell &&
-             explicit_bash_prompt->command_metadata->execution_domain == ava::command::CommandExecutionDomain::RawShell &&
-             explicit_bash_prompt->command_metadata->backend_maximum_scope == ava::command::InteractiveScope::Once &&
-             !ava::permissions::command_permission_allows_reusable_grant(*explicit_bash_prompt->command_metadata) && !explicit_bash->tool_timeline.empty() &&
-             explicit_bash->tool_timeline.back().status == ava::agent::ToolTimelineStatus::Error,
-         "/bash git status is an explicit Critical raw-shell prompt and cannot create a reusable grant");
+             hidden_bang_shell->tool_timeline[1].status == ava::agent::ToolTimelineStatus::Success,
+         "Pi-style !! shell helper runs the user's command through the bash command path");
+  auto explicit_bash = ava::app::run_command(unlocked_session, ava::app::CommandRequest{.command = "/bash pwd", .permission_resolver = shell_resolver});
+  expect(explicit_bash && explicit_bash->handled && !explicit_bash->tool_timeline.empty() &&
+             explicit_bash->tool_timeline.back().status == ava::agent::ToolTimelineStatus::Success,
+         "/bash runs the user's command");
+  expect(shell_prompts == 0, "user shell commands never ask for permission, even when the resolver would deny them");
+  auto const entries_after_shell = ava::app::runtime::session_ts::rat(unlocked_session)->store.load();
+  std::vector<ava::session::SessionEntry> shell_messages;
+  if (entries_before_shell && entries_after_shell && entries_after_shell->size() >= entries_before_shell->size())
+  {
+    for (auto entry = entries_after_shell->begin() + static_cast<std::ptrdiff_t>(entries_before_shell->size()); entry != entries_after_shell->end(); ++entry)
+      if (ava::session::is_shell_user_message(*entry))
+        shell_messages.push_back(*entry);
+  }
+  expect(shell_messages.size() == 3 && !ava::session::is_context_excluded_user_message(shell_messages[0]) &&
+             ava::session::is_context_excluded_user_message(shell_messages[1]) && !ava::session::is_context_excluded_user_message(shell_messages[2]) &&
+             std::ranges::all_of(shell_messages, [](ava::session::SessionEntry const& entry) { return entry.data_json.find("pwd") != std::string::npos; }),
+         "!cmd and /bash cmd are recorded in the session for the model, !!cmd only for the user");
   auto missing_bang_shell = ava::app::run_command(unlocked_session, ava::app::CommandRequest{.command = "!"});
   expect(missing_bang_shell && missing_bang_shell->handled && !missing_bang_shell->output.empty() &&
              missing_bang_shell->output[0].find("!<command> or !!<command>") != std::string::npos,
@@ -1055,7 +1051,8 @@ void app_command_dispatcher_ui_part(ava::app::runtime::session_ts& unlocked_sess
          "command dispatcher /plugins list reflects enablement state");
 
   // Read backend facts through the frontend member without starting the terminal UI or supplying local theme preferences.
-  ava::app::TuiFrontEnd frontend(unlocked_session, ava::app::ApplicationCatalogCache{}, 0, ava::tui::TuiRuntimeOptions{});
+  ava::app::ApplicationCatalogCoordinator catalog(ava::app::ApplicationCatalogCache{});
+  ava::app::TuiFrontEnd frontend(unlocked_session, catalog, ava::tui::TuiRuntimeOptions{});
   auto const backend_overview = frontend.read_startup_overview();
   expect(backend_overview.theme_name.empty() && backend_overview.theme_badge.empty() && backend_overview.compact_line.find("ava-dark") == std::string::npos,
          "backend-only startup overview snapshots do not inject the default TUI theme");

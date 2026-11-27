@@ -311,7 +311,6 @@ set(AVA_TESTS_SOURCES
   "tui_timeout_handler_tests.cpp"
   "tui_feature_owner_tests.cpp"
   "tui_feature_interface_tests.cpp"
-  "tui_branch_summary_timer_tests.cpp"
   "tui_runtime_owner_tests.cpp"
   "tui_shutdown_tests.cpp"
   "tui_mermaid_contract_tests.cpp"
@@ -487,7 +486,7 @@ set(AVA_TERMINAL_COLOR_CASES srgb_round_trip osc4_protocol mutable_palette xterm
 set(AVA_TUI_TERMINAL_VIRTUAL_SMOKE_CASES baseline no_color screen tmux kitty wezterm)
 set(AVA_TUI_COMPOSER_RENDERING_CASES
   search_tail changed_session session_transition atomic_search message_navigation
-  message_navigation_empty display_reload_poll display_reload_overview paste_security prompt_completion_wakeup_permission prompt_completion_wakeup_question)
+  message_navigation_empty settings_archive_and_color_pairs paste_security prompt_completion_wakeup_permission prompt_completion_wakeup_question)
 # These isolated cases exercise callable copying and final-owner destruction under contention.
 set(AVA_TUI_PROMPT_CALLBACK_CASES
   prompt_audit_replacement prompt_audit_copy prompt_question_copy
@@ -899,12 +898,6 @@ if(Python3_Interpreter_FOUND)
     COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tui_tmux_scenarios/model_selector_wait_test.py)
   set_tests_properties(ava_tests.model_selector_wait PROPERTIES TIMEOUT 15 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
-
-  add_test(
-    NAME ava_tests.command_output_viewport_wait
-    COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tui_tmux_scenarios/command_output_viewport_wait_test.py)
-  set_tests_properties(ava_tests.command_output_viewport_wait PROPERTIES TIMEOUT 15 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 
   add_test(
     NAME ava_tests.context_report_wait

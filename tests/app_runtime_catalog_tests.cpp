@@ -188,8 +188,9 @@ void test_application_catalog_cache_reuses_workspace_and_session_indexes()
              mapped_branch_snapshot.eligibility_code == ava::tui::TuiBranchSummaryEligibilityCode::NotDirectSource &&
              mapped_branch_snapshot.failure_code == ava::tui::TuiBranchSummaryFailureCode::AppendFailed &&
              mapped_branch_snapshot.append_commit_state == ava::tui::TuiBranchSummaryAppendCommitState::PartialOrUnknown &&
-             mapped_branch_snapshot.refresh_required && mapped_branch_text.find("/private/raw-parent.jsonl") == std::string::npos &&
-             mapped_branch_text.find("provider-secret") == std::string::npos && mapped_branch_text.find("generated-summary") == std::string::npos,
+             mapped_branch_snapshot.catalog_refresh == ava::tui::TuiBranchSummaryCatalogRefresh::Pending &&
+             mapped_branch_text.find("/private/raw-parent.jsonl") == std::string::npos && mapped_branch_text.find("provider-secret") == std::string::npos &&
+             mapped_branch_text.find("generated-summary") == std::string::npos,
          "application branch-summary mapping forwards exact fixed enums and labels but drops backend reason, path, provider, and generated payload text");
 }
 

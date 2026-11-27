@@ -4,6 +4,7 @@
 #include "tests/support/tui_test_support.h"
 #include "ava/tui/Composer.h"
 #include "ava/tui/TranscriptView.h"
+#include "ava/tui/TuiTimer.h"
 #include "ava/tui/runtime_state_internal.h"
 
 #include <chrono>
@@ -19,7 +20,7 @@ namespace {
 struct TranscriptViewFixture final
 {
   // The common runner owns the initialized terminal; this fixture starts no loop or worker.
-  TranscriptViewFixture() : presentation(frontend.frontend(), {}), view(presentation, composer) { presentation.publish_dimensions(40, 24); }
+  TranscriptViewFixture() : presentation(*frontend.frontend(), {}), view(presentation, composer, autoscroll_timer) { presentation.publish_dimensions(40, 24); }
 
   // Own registered backend data until the projection and view have been destroyed.
   tui_test_support::TuiFrontEndFixture frontend;
@@ -27,6 +28,9 @@ struct TranscriptViewFixture final
   ava::tui::RuntimePresentationState presentation;
   // Own the editor for the full lifetime of the view's borrowed reference.
   ava::tui::Composer composer;
+  // The edge-autoscroll timer that the view borrows (in production the renderer's). These tests never hold a drag
+  // at a viewport edge, so it is never started; its callback does nothing.
+  ava::tui::TuiTimer autoscroll_timer{[]() { }};
   // Own the viewport and selection under test; all calls stay on this test thread.
   ava::tui::TranscriptView view;
 
@@ -235,7 +239,7 @@ void test_selection_projection_and_pointer_cancel()
 
   fixture.view.publish_selection(current_layout, ava::tui::TranscriptSelectionProjection::Suppressed);
   expect(!fixture.view.has_selection() && screen.transcript_selection_anchor_item == std::string::npos &&
-             screen.transcript_selection_focus_item == std::string::npos && !fixture.view.autoscroll_deadline(),
+             screen.transcript_selection_focus_item == std::string::npos,
          "Suppressed publication clears selection authority and its projected highlight");
 }
 
@@ -256,7 +260,7 @@ void test_session_reset()
              screen.sidebar->activity.front().label == "before reset",
          "session reset fixture publishes old detached count and sidebar before retirement");
   fixture.view.reset_for_session_transition();
-  expect(!fixture.view.has_selection() && !fixture.view.has_deferred_update() && fixture.view.scroll_offset() == 0 && !fixture.view.autoscroll_deadline() &&
+  expect(!fixture.view.has_selection() && !fixture.view.has_deferred_update() && fixture.view.scroll_offset() == 0 &&
              screen.transcript_selection_anchor_item == std::string::npos && screen.transcript_selection_focus_item == std::string::npos &&
              screen.transcript_scroll_offset == 0 && screen.transcript_new_output_count == 0,
          "session transition retires old viewport, selection, and detached chrome together");

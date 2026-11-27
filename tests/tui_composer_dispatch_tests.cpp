@@ -46,9 +46,9 @@ struct ComposerDispatchFixture
   // not run a session or start a worker.
   explicit ComposerDispatchFixture(ava::tui::TuiRuntimeOptions options = {})
       : frontend(std::move(options)),
-        presentation(frontend.frontend(), {}),
-        renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, composer),
-        navigation(*frontend.frontend(), presentation, composer, renderer)
+        presentation(*frontend.frontend(), {}),
+        renderer(tui_test_support::ignore_frame_due, presentation, composer),
+        navigation(presentation, composer, renderer)
   {
   }
 
@@ -70,8 +70,6 @@ struct ComposerDispatchFixture
     return renderer.completion_cache();
   }
 
-  // Timer registry and descriptors outlive the renderer that registers callbacks.
-  tui_test_support::TuiEventLoopFixture event_loop;
   // Owns the canonical backend and frontend for the complete fixture lifetime.
   tui_test_support::TuiFrontEndFixture frontend;
   // Holds the screen projection borrowed by the renderer and navigation controller.
@@ -307,25 +305,28 @@ void test_file_and_path_completion_steps_wrap_and_report_status()
 // Forced completion queries the proposed flags without borrowing or mutating navigation.
 void test_forced_completion_uses_current_editor_flags()
 {
-  ComposerDispatchFixture fixture(file_options({{.value = "alpha.txt", .description = "Alpha file"}}));
-  fixture.composer.restore_draft("alp");
-  fixture.composer.dismiss_completion();
-  static_cast<void>(fixture.completions());
-  auto const accepted = fixture.composer.force_path_completion(fixture.presentation.screen());
-  fixture.presentation.publish_completion(fixture.composer);
-  expect(accepted.handled && accepted.status == "path selected" && !accepted.beep && fixture.composer.draft().text == "alpha.txt" &&
-             !fixture.presentation.screen().path_completion_force_active,
-         "forcing a suppressed bare prefix ranks with the proposed flags and accepts its one match");
+  {
+    ComposerDispatchFixture fixture(file_options({{.value = "alpha.txt", .description = "Alpha file"}}));
+    fixture.composer.restore_draft("alp");
+    fixture.composer.dismiss_completion();
+    static_cast<void>(fixture.completions());
+    auto const accepted = fixture.composer.force_path_completion(fixture.presentation.screen());
+    fixture.presentation.publish_completion(fixture.composer);
+    expect(accepted.handled && accepted.status == "path selected" && !accepted.beep && fixture.composer.draft().text == "alpha.txt" &&
+               !fixture.presentation.screen().path_completion_force_active,
+           "forcing a suppressed bare prefix ranks with the proposed flags and accepts its one match");
 
-  fixture.composer.restore_draft("unmatched");
-  fixture.composer.dismiss_completion();
-  static_cast<void>(fixture.completions());
-  auto const unmatched = fixture.composer.force_path_completion(fixture.presentation.screen());
-  fixture.presentation.publish_completion(fixture.composer);
-  expect(!unmatched.handled && fixture.composer.palette_suppressed() && !fixture.presentation.screen().path_completion_force_active &&
-             fixture.composer.draft().text == "unmatched",
-         "an unmatched force attempt restores suppression without changing the draft");
+    fixture.composer.restore_draft("unmatched");
+    fixture.composer.dismiss_completion();
+    static_cast<void>(fixture.completions());
+    auto const unmatched = fixture.composer.force_path_completion(fixture.presentation.screen());
+    fixture.presentation.publish_completion(fixture.composer);
+    expect(!unmatched.handled && fixture.composer.palette_suppressed() && !fixture.presentation.screen().path_completion_force_active &&
+               fixture.composer.draft().text == "unmatched",
+           "an unmatched force attempt restores suppression without changing the draft");
+  }
 
+  // The previous fixture went out of scope above: only one TuiFrontEndFixture can exist at a time.
   ComposerDispatchFixture disabled(file_options({{.value = "alpha.txt", .description = "Alpha file", .enabled = false, .disabled_reason = "not available"}}));
   disabled.composer.restore_draft("alp");
   static_cast<void>(disabled.completions());

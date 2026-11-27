@@ -21,6 +21,7 @@
 
 namespace ava::tui {
 class TuiFrontEnd;
+class TuiTimeoutHandler;
 struct TuiRuntimeOptions;
 } // namespace ava::tui
 
@@ -29,6 +30,16 @@ struct ApplicationCatalogCache;
 } // namespace ava::app
 
 namespace tui_test_support {
+
+// Return the frontend of the TuiFrontEndFixture that currently exists, or nullptr when there is none.
+//
+// The test application returns it from core::Application::tui_frontend(), which production code uses to fetch the frontend.
+// There is at most one: a TuiFrontEnd owns the one TuiTimeoutHandler.
+[[nodiscard]] ava::tui::TuiFrontEnd* current_tui_frontend() noexcept;
+
+// The frame_due callback of a RuntimeRenderer in a test that paints explicitly (with paint_ready_frame or
+// paint_for_handoff): when the frame timer expires it only wakes the loop, instead of painting.
+inline void ignore_frame_due() {}
 
 // The fixture owns these optional application-boundary replacements until its
 // frontend and all test workers retire. Tests install them before launching work.
@@ -53,18 +64,16 @@ struct TuiFrontEndTestHooks
   // TUI thread before Session construction: supply an owned bridge whose callbacks
   // retain or borrow test storage that outlives Session and notifier retirement.
   std::function<ava::tui::TuiMermaidRenderBridge()> mermaid_bridge;
-  // TUI thread: distinguish applied, unchanged and failed discovery without changing owner cadence.
-  std::function<ava::core::Result<std::optional<ava::tui::TuiLocalDisplaySettingsResult>>()> on_maybe_reload_display_settings;
   // Prepare a test-owned summary generation without starting a provider worker.
   std::function<ava::core::Result<ava::tui::TuiBranchSummarySnapshot>(std::string_view)> on_branch_summary_prepare;
-  // Publish controlled progress values when the real summary discovery timer fires.
+  // Publish controlled progress values when the summary reads its state after a change notification (state_changed).
   std::function<ava::tui::TuiBranchSummarySnapshot()> branch_summary_snapshot;
+  // Supply the refreshed session rows that a settled summary restores when its snapshot reports a refreshed catalog.
+  std::function<ava::tui::SelectListView()> branch_summary_session_view;
   // Observe confirmation for the exact generation before publishing its next phase.
   std::function<ava::core::Result<bool>(std::uint64_t)> on_branch_summary_confirm;
   // Observe cooperative cancellation independently of eventual terminal settlement.
   std::function<ava::core::Result<bool>(std::uint64_t)> on_branch_summary_cancel;
-  // Supply replacement catalog rows after a summary reports a committed change.
-  std::function<ava::core::Result<ava::tui::SelectListView>()> on_branch_summary_refresh_catalog;
   // TUI thread: control a local settings action before the real owner publishes its outcome.
   std::function<ava::core::Result<ava::tui::TuiLocalDisplaySettingsResult>(std::string_view)> on_local_display_settings_action;
   // TUI thread: supply path-free catalog rows for the workspace discovery owner.
@@ -105,6 +114,8 @@ class TuiFrontEndFixture final
   ~TuiFrontEndFixture();
 
   [[nodiscard]] ava::tui::TuiFrontEnd* frontend() noexcept;
+  // The one TuiTimeoutHandler, owned by the frontend: construct a TuiEventLoopFixture with it (it borrows it).
+  [[nodiscard]] ava::tui::TuiTimeoutHandler& tui_timeout_handler() noexcept;
   // Access optional application-boundary overrides used by focused runtime-controller tests.
   [[nodiscard]] TuiFrontEndTestHooks& hooks() noexcept;
   // Append a committed todowrite snapshot to the fixture's current backend session.

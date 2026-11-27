@@ -325,16 +325,23 @@ void test_plugin_ui_protocol_rejects_terminal_controls_and_malformed_input()
 void test_plugin_ui_protocol_state_limits_and_duplicates()
 {
   ava::plugin::PluginUiProtocolState duplicate_state;
-  expect(ava::plugin::parse_plugin_ui_request(status_record("duplicate", "one"), duplicate_state).has_value() &&
-             !ava::plugin::parse_plugin_ui_request(status_record("duplicate", "two"), duplicate_state),
+  expect(ava::plugin::parse_plugin_ui_request(widget_record("duplicate", "one", {"line"}), duplicate_state).has_value() &&
+             !ava::plugin::parse_plugin_ui_request(widget_record("duplicate", "two", {"line"}), duplicate_state),
          "duplicate UI request ids fail closed within an invocation");
 
   expect(ava::plugin::kPluginUiRecordMaxCount == 64, "UI record flood defense remains exactly 64 records");
 
+  // A status replaces the previous one and keeps a slow plugin alive (kPluginUiCommandInactivityTimeout),
+  // so a plugin may send any number of them, with the same id, without using up its record budget.
   ava::plugin::PluginUiProtocolState status_state;
-  expect(ava::plugin::parse_plugin_ui_request(status_record("s1", "one"), status_state).has_value() &&
-             !ava::plugin::parse_plugin_ui_request(status_record("s2", "two"), status_state),
-         "status cap accepts one total and rejects a second status");
+  bool all_statuses_accepted = true;
+  for (std::size_t index = 0; index < ava::plugin::kPluginUiRecordMaxCount + 36; ++index)
+    all_statuses_accepted = all_statuses_accepted && ava::plugin::parse_plugin_ui_request(status_record("status", "step"), status_state).has_value();
+  expect(all_statuses_accepted, "status records are unlimited and may reuse their id");
+  expect(ava::plugin::parse_plugin_ui_request(widget_record("after-status-1", "one", {"line"}), status_state).has_value() &&
+             ava::plugin::parse_plugin_ui_request(widget_record("after-status-2", "two", {"line"}), status_state).has_value() &&
+             !ava::plugin::parse_plugin_ui_request(widget_record("after-status-3", "three", {"line"}), status_state),
+         "status records do not count toward the limits of the other record types");
 
   ava::plugin::PluginUiProtocolState widget_state;
   expect(ava::plugin::parse_plugin_ui_request(widget_record("w1", "one", {"line"}), widget_state).has_value() &&
@@ -354,11 +361,10 @@ void test_plugin_ui_protocol_state_limits_and_duplicates()
          "sequential modal cap accepts eight and rejects the ninth modal");
 }
 
-ava::plugin::PluginUiHandler happy_runner_handler(std::chrono::steady_clock::time_point deadline, std::vector<std::string>& seen_types)
+ava::plugin::PluginUiHandler happy_runner_handler(std::vector<std::string>& seen_types)
 {
   return ava::plugin::PluginUiHandler{
-      .deadline = deadline,
-      .callback = [&seen_types](ava::plugin::PluginUiRequest const& request, std::chrono::steady_clock::time_point,
+      .callback = [&seen_types](ava::plugin::PluginUiRequest const& request,
                                 ava::plugin::CancelCallback cancel_requested) -> ava::core::Result<ava::plugin::PluginUiAction> {
         if (cancel_requested && cancel_requested())
           return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "canceled"));
@@ -402,8 +408,7 @@ void test_plugin_runner_command_ui_happy_path()
   if (!ava::tests::require(process.has_value(), "UI runner fixture is available"))
     return;
   std::vector<std::string> seen_types;
-  auto result = (*process)->call_command("run", "{}", "ui_call", nullptr, nullptr,
-                                         happy_runner_handler(std::chrono::steady_clock::now() + std::chrono::seconds(2), seen_types));
+  auto result = (*process)->call_command("run", "{}", "ui_call", nullptr, nullptr, happy_runner_handler(seen_types));
   auto shutdown = (*process)->shutdown();
   auto const actions = read_text(plugin_dir / "actions.txt");
   expect(result && result->ok && result->content == "done" && shutdown.has_value(), "direct command completes after synchronous plugin UI exchanges");
@@ -441,12 +446,11 @@ void test_plugin_runner_rejects_unauthorized_or_invalid_ui_safely()
 {
   bool called = false;
   auto make_handler = [&](ava::plugin::PluginUiAction action = {.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}}) {
-    return ava::plugin::PluginUiHandler{.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2),
-                                        .callback = [&, action](ava::plugin::PluginUiRequest const&, std::chrono::steady_clock::time_point,
-                                                                ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
-                                          called = true;
-                                          return action;
-                                        }};
+    return ava::plugin::PluginUiHandler{
+        .callback = [&, action](ava::plugin::PluginUiRequest const&, ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
+          called = true;
+          return action;
+        }};
   };
 
   auto missing_cap = run_single_ui_fixture(create_empty_root("plugin-ui-missing-cap"), "com.example.missingcap", "[\"commands\"]", make_handler());
@@ -508,7 +512,7 @@ void test_non_command_runner_paths_cannot_present_ui()
   });
 }
 
-void test_plugin_runner_ui_deadline_and_handler_failure_cleanup()
+void test_plugin_runner_ui_handler_failure_cancel_and_child_exit_cleanup()
 {
   auto const root = create_empty_root("plugin-ui-cleanup");
   auto const workspace = root / "workspace";
@@ -524,13 +528,12 @@ void test_plugin_runner_ui_deadline_and_handler_failure_cleanup()
   expect(process.has_value(), "UI cleanup fixture starts");
   if (!ava::tests::require(process.has_value(), "UI cleanup fixture is available"))
     return;
-  auto result = (*process)->call_command(
-      "run", "{}", "cleanup", nullptr, nullptr,
-      ava::plugin::PluginUiHandler{.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2),
-                                   .callback = [](ava::plugin::PluginUiRequest const&, std::chrono::steady_clock::time_point,
-                                                  ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
-                                     return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "RAW_HANDLER_ERROR_CANARY_1a9d"));
-                                   }});
+  auto result =
+      (*process)->call_command("run", "{}", "cleanup", nullptr, nullptr,
+                               ava::plugin::PluginUiHandler{.callback = [](ava::plugin::PluginUiRequest const&,
+                                                                           ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
+                                 return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "RAW_HANDLER_ERROR_CANARY_1a9d"));
+                               }});
   std::ifstream pgid_input(pgid_file);
   pid_t pgid = 0;
   pgid_input >> pgid;
@@ -541,45 +544,19 @@ void test_plugin_runner_ui_deadline_and_handler_failure_cleanup()
                           {"group marker", pgid > 0},
                           {"no live group members", group_gone}});
 
-  auto const deadline_root = create_empty_root("plugin-ui-deadline-bound");
-  auto too_long = run_single_ui_fixture(
-      deadline_root, "com.example.deadline", "[\"commands\",\"ui.status\"]",
-      ava::plugin::PluginUiHandler{.deadline = std::chrono::steady_clock::now() + ava::plugin::kPluginUiCommandDeadlineMax + std::chrono::seconds(1),
-                                   .callback = [](ava::plugin::PluginUiRequest const&, std::chrono::steady_clock::time_point,
-                                                  ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
-                                     return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
-                                   }});
-  expect(!too_long && too_long.error().message().find("deadline") != std::string::npos, "runner rejects UI command deadlines above 120 seconds");
   expect(ava::plugin::PluginRunnerOptions{}.request_timeout == std::chrono::seconds(5), "ordinary plugin command timeout remains five seconds");
 
   bool canceled = false;
   auto canceled_result = run_single_ui_fixture(
       create_empty_root("plugin-ui-canceled"), "com.example.canceled", "[\"commands\",\"ui.status\"]",
-      ava::plugin::PluginUiHandler{.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2),
-                                   .callback = [&canceled](ava::plugin::PluginUiRequest const&, std::chrono::steady_clock::time_point,
-                                                           ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
-                                     canceled = true;
-                                     return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
-                                   }},
+      ava::plugin::PluginUiHandler{
+          .callback = [&canceled](ava::plugin::PluginUiRequest const&, ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
+            canceled = true;
+            return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
+          }},
       [&canceled] { return canceled; });
   expect(!canceled_result && canceled_result.error().message().find("canceled") != std::string::npos,
          "command cancellation after presentation terminates the plugin before a UI action is written");
-
-  auto const active_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  bool deadline_observed = false;
-  auto deadline_result = run_single_ui_fixture(
-      create_empty_root("plugin-ui-active-deadline"), "com.example.activedeadline", "[\"commands\",\"ui.status\"]",
-      ava::plugin::PluginUiHandler{
-          .deadline = active_deadline,
-          .callback = [&deadline_observed](ava::plugin::PluginUiRequest const&, std::chrono::steady_clock::time_point,
-                                           ava::plugin::CancelCallback cancel_requested) -> ava::core::Result<ava::plugin::PluginUiAction> {
-            while (!cancel_requested())
-              std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            deadline_observed = true;
-            return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "deadline"));
-          }});
-  expect(!deadline_result && deadline_observed && deadline_result.error().message().find("timed out") != std::string::npos,
-         "one absolute UI command deadline cancels a synchronous presenter and terminates the child");
 
   auto const exit_root = create_empty_root("plugin-ui-child-exit");
   auto const exit_workspace = exit_root / "workspace";
@@ -598,8 +575,7 @@ void test_plugin_runner_ui_deadline_and_handler_failure_cleanup()
         (*exit_process)
             ->call_command("run", "{}", "exit", nullptr, nullptr,
                            ava::plugin::PluginUiHandler{
-                               .deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2),
-                               .callback = [&observed_exit](ava::plugin::PluginUiRequest const&, std::chrono::steady_clock::time_point,
+                               .callback = [&observed_exit](ava::plugin::PluginUiRequest const&,
                                                             ava::plugin::CancelCallback cancel_requested) -> ava::core::Result<ava::plugin::PluginUiAction> {
                                  while (!cancel_requested())
                                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -610,6 +586,8 @@ void test_plugin_runner_ui_deadline_and_handler_failure_cleanup()
   }
 }
 
+// With UI authority the short request timeout is replaced by the inactivity limit, so a plugin that takes longer than
+// the request timeout still finishes; without UI authority the same plugin times out.
 void test_plugin_runner_ui_authority_alone_can_raise_command_timeout()
 {
   auto run_case = [](std::string_view suffix, bool with_authority) {
@@ -628,11 +606,10 @@ void test_plugin_runner_ui_authority_alone_can_raise_command_timeout()
     ava::plugin::PluginUiHandler handler;
     if (with_authority)
     {
-      handler = ava::plugin::PluginUiHandler{.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1),
-                                             .callback = [](ava::plugin::PluginUiRequest const&, std::chrono::steady_clock::time_point,
-                                                            ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
-                                               return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
-                                             }};
+      handler = ava::plugin::PluginUiHandler{
+          .callback = [](ava::plugin::PluginUiRequest const&, ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
+            return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
+          }};
     }
     return (*process)->call_command("run", "{}", "raised", nullptr, nullptr, std::move(handler));
   };
@@ -640,10 +617,99 @@ void test_plugin_runner_ui_authority_alone_can_raise_command_timeout()
   auto capable = run_case("capable", true);
   auto ordinary = run_case("ordinary", false);
   bool const correct = capable && capable->ok && !ordinary && ordinary.error().message().find("timed out") != std::string::npos;
-  expect(correct, "only an explicit UI authority raises the direct command request deadline; ordinary command timeout remains unchanged" +
+  expect(correct, "only an explicit UI authority replaces the request timeout by the inactivity limit; ordinary command timeout remains unchanged" +
                       std::string(correct ? ""
                                           : " (capable=" + (capable ? std::string("ok") : capable.error().format()) +
                                                 ", ordinary=" + (ordinary ? std::string("ok") : ordinary.error().format()) + ")"));
+}
+
+// Start a plugin with UI authority for ui.status whose script continues with body after it read the command request,
+// call its "run" command (whose result id is ava_command_inactivity) with handler, and return the result together
+// with how long the call took.
+//
+// Like the application does for a command with UI authority, the plugin process gets no Supervisor lifetime limit:
+// only the runner's inactivity limit (kPluginUiCommandInactivityTimeout) and cancellation bound the call.
+std::pair<ava::core::Result<ava::plugin::PluginCommandCallResult>, std::chrono::steady_clock::duration> run_ui_command_script(
+    std::string_view suffix, std::string const& body, ava::plugin::PluginUiHandler handler)
+{
+  auto const root = create_empty_root("plugin-ui-inactivity-" + std::string(suffix));
+  auto const workspace = root / "workspace";
+  std::string const id = "com.example.inactivity" + std::string(suffix);
+  auto const plugin_dir = root / "plugins" / id;
+  std::filesystem::create_directories(workspace);
+  auto manifest = load_ui_manifest(plugin_dir, id, "[\"commands\",\"ui.status\"]");
+  write_text(plugin_dir / "plugin.sh", "IFS= read -r initialize\nprintf '%s\\n' '" + initialized_record() + "'\nIFS= read -r command\n" + body);
+  auto options = ui_runner_options(workspace);
+  options.bounded_lifetime = false;
+  auto process = ava::plugin::PluginProcess::start(std::move(manifest), std::move(options));
+  if (!process)
+    return {ava::core::Result<ava::plugin::PluginCommandCallResult>(std::unexpected(std::move(process.error()))), {}};
+  auto const started = std::chrono::steady_clock::now();
+  auto result = (*process)->call_command("run", "{}", "inactivity", nullptr, nullptr, std::move(handler));
+  return {std::move(result), std::chrono::steady_clock::now() - started};
+}
+
+// A command with UI authority has no limit on its total duration, but a plugin that sends nothing for
+// kPluginUiCommandInactivityTimeout, while AVA is not waiting for the user, is stopped with a timeout.
+//
+// Takes kPluginUiCommandInactivityTimeout (10 s) to run.
+void test_plugin_runner_ui_inactivity_timeout_stops_a_silent_plugin()
+{
+  using namespace std::chrono_literals;
+  bool handler_called = false;
+  ava::plugin::PluginUiHandler handler{
+      .callback = [&handler_called](ava::plugin::PluginUiRequest const&, ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
+        handler_called = true;
+        return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
+      }};
+  // After the command request the plugin sends nothing, and only waits until AVA ends it.
+  auto const [result, elapsed] = run_ui_command_script("silent", "while IFS= read -r line; do :; done\n", std::move(handler));
+  ava::tests::expect_all(
+      "a UI command whose plugin sends nothing for 10 seconds fails with a timeout",
+      {{"failed", !result},
+       {"timed out", !result && result.error().code() == ava::core::ErrorCode::TimedOut},
+       {"fixed message", !result && result.error().message().find("plugin stopped responding: it sent nothing for 10 seconds") != std::string::npos},
+       {"not before the limit", elapsed >= ava::plugin::kPluginUiCommandInactivityTimeout - 100ms},
+       {"soon after the limit", elapsed < ava::plugin::kPluginUiCommandInactivityTimeout + 5s},
+       {"no UI request", !handler_called}});
+}
+
+// The time AVA waits for the user does not count toward the inactivity limit, and answering a UI request starts
+// a new period: here more than kPluginUiCommandInactivityTimeout passes between the plugin's status record and its
+// command result, yet the command succeeds.
+//
+// Takes 12 s to run: the handler takes 6 s to answer (a user), then the plugin is silent for another 6 s.
+void test_plugin_runner_ui_answer_restarts_the_inactivity_period()
+{
+  using namespace std::chrono_literals;
+  static constexpr auto kUserTime = 6s;
+  std::size_t answers = 0;
+  ava::plugin::PluginUiHandler handler{.callback = [&answers](ava::plugin::PluginUiRequest const&,
+                                                              ava::plugin::CancelCallback cancel_requested) -> ava::core::Result<ava::plugin::PluginUiAction> {
+    // Take as long as a user would, unless the command is canceled in the meantime.
+    auto const answer_at = std::chrono::steady_clock::now() + kUserTime;
+    while (std::chrono::steady_clock::now() < answer_at)
+    {
+      if (cancel_requested && cancel_requested())
+        return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "canceled"));
+      std::this_thread::sleep_for(10ms);
+    }
+    ++answers;
+    return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
+  }};
+  auto const [result, elapsed] =
+      run_ui_command_script("answer",
+                            "printf '%s\\n' '" + status_record("status", "waiting for the user") +
+                                "'\n"
+                                "IFS= read -r action\n"
+                                "/bin/sleep 6\n"
+                                "printf '%s\\n' '{\"id\":\"ava_command_inactivity\",\"type\":\"command.result\",\"ok\":true,\"content\":\"done\"}'\n"
+                                "while IFS= read -r line; do :; done\n",
+                            std::move(handler));
+  ava::tests::expect_all("waiting for the user does not count, and an answered UI request restarts the inactivity period",
+                         {{"succeeded", result && result->ok && result->content == "done"},
+                          {"one answer", answers == 1},
+                          {"longer than the limit", elapsed > ava::plugin::kPluginUiCommandInactivityTimeout}});
 }
 
 struct CapabilityFixture
@@ -654,8 +720,7 @@ struct CapabilityFixture
 
   ava::app::PluginUiPresenter presenter()
   {
-    return [this](ava::app::PluginUiPresentationRequest const& request, std::chrono::steady_clock::time_point,
-                  ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
+    return [this](ava::app::PluginUiPresentationRequest const& request, ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
       presented.push_back(request);
       return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
     };
@@ -667,11 +732,11 @@ struct CapabilityFixture
   }
 };
 
-ava::core::Result<std::shared_ptr<ava::app::PluginUiInvocationCapability>> make_capability(
-    CapabilityFixture& fixture, std::string command = "/plugin run com.example.ui run {}", std::string invocation_id = "invocation_1",
-    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2))
+ava::core::Result<std::shared_ptr<ava::app::PluginUiInvocationCapability>> make_capability(CapabilityFixture& fixture,
+                                                                                           std::string command = "/plugin run com.example.ui run {}",
+                                                                                           std::string invocation_id = "invocation_1")
 {
-  return ava::app::make_tui_plugin_ui_invocation_capability(std::move(command), std::move(invocation_id), deadline, fixture.runtime, fixture.presenter(),
+  return ava::app::make_tui_plugin_ui_invocation_capability(std::move(command), std::move(invocation_id), fixture.runtime, fixture.presenter(),
                                                             fixture.closer());
 }
 
@@ -684,12 +749,12 @@ void test_plugin_ui_capability_claim_binding_and_lifecycle()
     return;
   {
     auto claim = ava::app::claim_plugin_ui_invocation_capability(*capability, "/plugin run com.example.ui run {}", "com.example.ui", "run");
-    expect(claim.has_value(), "exact plugin id, command, canonical command, runtime, and deadline claim succeeds once");
+    expect(claim.has_value(), "exact plugin id, command, canonical command and runtime claim succeeds once");
     if (claim)
     {
       ava::plugin::PluginUiStatusRequest status{.id = "status", .text = "working"};
       auto handler = claim->handler();
-      auto action = handler.callback(ava::plugin::PluginUiRequest(status), handler.deadline, [] { return false; });
+      auto action = handler.callback(ava::plugin::PluginUiRequest(status), [] { return false; });
       expect(action && action->action == ava::plugin::PluginUiActionKind::Ack && fixture.presented.size() == 1 &&
                  fixture.presented.front().binding.plugin_id == "com.example.ui" && fixture.presented.front().binding.command_name == "run" &&
                  fixture.presented.front().binding.invocation_id == "invocation_1" &&
@@ -727,7 +792,7 @@ void test_plugin_ui_capability_claim_binding_and_lifecycle()
     std::string overlong_utf8{static_cast<char>(0xC1), static_cast<char>(0x81)};
     auto handler = invalid_request_claim->handler();
     auto action = handler.callback(ava::plugin::PluginUiRequest(ava::plugin::PluginUiStatusRequest{.id = "status", .text = std::move(overlong_utf8)}),
-                                   handler.deadline, [] { return false; });
+                                   [] { return false; });
     expect(!action && invalid_request_fixture.presented.empty() && invalid_request_fixture.closed.size() == 1,
            "authority revalidates constructed DTOs so presenters cannot receive invalid UTF-8 or terminal text");
   }
@@ -751,7 +816,7 @@ void test_plugin_ui_capability_claim_binding_and_lifecycle()
   expect_mismatch("command name", "/plugin run com.example.ui run {}", "com.example.ui", "other");
 }
 
-void test_plugin_ui_capability_factory_validation_expiry_and_runtime_loss()
+void test_plugin_ui_capability_factory_validation_and_runtime_loss()
 {
   CapabilityFixture fixture;
   std::vector<std::string> const invalid_commands{" /plugin run com.example.ui run {}", "/plugin  run com.example.ui run {}",
@@ -762,25 +827,6 @@ void test_plugin_ui_capability_factory_validation_expiry_and_runtime_loss()
     auto capability = make_capability(fixture, command);
     expect(!capability, "TUI factory rejects noncanonical or non-direct plugin commands");
   }
-  auto too_long = make_capability(fixture, "/plugin run com.example.ui run {}", "invocation",
-                                  std::chrono::steady_clock::now() + ava::plugin::kPluginUiCommandDeadlineMax + std::chrono::seconds(1));
-  expect(!too_long, "TUI factory rejects deadlines above 120 seconds");
-  auto near_max = make_capability(fixture, "/plugin run com.example.ui run {}", "invocation", std::chrono::steady_clock::now() + std::chrono::seconds(119));
-  expect(near_max.has_value(), "TUI factory accepts a deadline below the exact 120-second maximum");
-  if (near_max)
-    near_max->reset();
-
-  CapabilityFixture expired_fixture;
-  auto expiry = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-  auto expired_capability = make_capability(expired_fixture, "/plugin run com.example.ui run {}", "expiry", expiry);
-  while (std::chrono::steady_clock::now() <= expiry)
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  auto expired_claim =
-      expired_capability
-          ? ava::app::claim_plugin_ui_invocation_capability(*expired_capability, "/plugin run com.example.ui run {}", "com.example.ui", "run")
-          : ava::core::Result<ava::app::PluginUiInvocationClaim>(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Unknown, "fixture failed")));
-  expect(!expired_claim && expired_fixture.closed.size() == 1, "expired capability claim fails generically and closes once");
-
   CapabilityFixture dead_fixture;
   auto dead_capability = make_capability(dead_fixture, "/plugin run com.example.ui run {}", "dead");
   dead_fixture.runtime.reset();
@@ -801,8 +847,7 @@ void test_plugin_ui_capability_factory_validation_expiry_and_runtime_loss()
   {
     loss_fixture.runtime.reset();
     auto handler = loss_claim->handler();
-    auto action = handler.callback(ava::plugin::PluginUiRequest(ava::plugin::PluginUiStatusRequest{.id = "status", .text = "working"}), handler.deadline,
-                                   [] { return false; });
+    auto action = handler.callback(ava::plugin::PluginUiRequest(ava::plugin::PluginUiStatusRequest{.id = "status", .text = "working"}), [] { return false; });
     expect(!action && action.error().message() == "plugin UI capability is unavailable" && loss_fixture.presented.empty(),
            "runtime loss after claim prevents presentation and returns a generic failure");
   }
@@ -817,9 +862,8 @@ void test_plugin_ui_capability_active_runtime_loss_unblocks_presenter()
   bool entered = false;
   std::size_t closes = 0;
   auto capability = ava::app::make_tui_plugin_ui_invocation_capability(
-      "/plugin run com.example.ui run", "active_loss", std::chrono::steady_clock::now() + std::chrono::seconds(2), runtime,
-      [&](ava::app::PluginUiPresentationRequest const&, std::chrono::steady_clock::time_point,
-          ava::plugin::CancelCallback cancel_requested) -> ava::core::Result<ava::plugin::PluginUiAction> {
+      "/plugin run com.example.ui run", "active_loss", runtime,
+      [&](ava::app::PluginUiPresentationRequest const&, ava::plugin::CancelCallback cancel_requested) -> ava::core::Result<ava::plugin::PluginUiAction> {
         std::unique_lock lock(mutex);
         entered = true;
         cv.notify_all();
@@ -844,8 +888,7 @@ void test_plugin_ui_capability_active_runtime_loss_unblocks_presenter()
     cv.notify_all();
   });
   auto handler = claim->handler();
-  auto action = handler.callback(ava::plugin::PluginUiRequest(ava::plugin::PluginUiStatusRequest{.id = "status", .text = "working"}), handler.deadline,
-                                 [] { return false; });
+  auto action = handler.callback(ava::plugin::PluginUiRequest(ava::plugin::PluginUiStatusRequest{.id = "status", .text = "working"}), [] { return false; });
   invalidator.join();
   expect(!action && action.error().message() == "plugin UI capability is unavailable" && closes == 1,
          "weak runtime loss is exposed through presenter cancellation and closes active authority exactly once");
@@ -1063,7 +1106,6 @@ void test_app_ui_permission_deny_and_exact_binding_fail_closed()
 // Protect revocation of an already admitted plugin UI command when the plugin is disabled externally.
 void test_external_disable_revokes_active_ui_command()
 {
-  tui_test_support::TuiFrontEndFixture frontend;
   auto const root = create_empty_root("plugin-ui-external-disable");
   auto const workspace = root / "workspace";
   auto const paths = ava::tests::app_test_paths(root);
@@ -1088,15 +1130,14 @@ void test_external_disable_revokes_active_ui_command()
   auto session = plugin_ui_test_session(paths, workspace);
 
   tui_test_support::TuiFrontEndFixture snapshot_frontend;
-  ava::tui::RuntimePresentationState snapshot_presentation(snapshot_frontend.frontend(), {});
+  ava::tui::RuntimePresentationState snapshot_presentation(*snapshot_frontend.frontend(), {});
   auto const& snapshot = snapshot_presentation.screen();
-  tui_test_support::TuiEventLoopFixture coordinator_loop;
-  ava::tui::RuntimePluginUiCoordinator coordinator(coordinator_loop.tui_timeout_handler(), coordinator_loop.wakeup(), snapshot_presentation);
+  tui_test_support::TuiEventLoopFixture coordinator_loop(snapshot_frontend.tui_timeout_handler());
+  ava::tui::RuntimePluginUiCoordinator coordinator(coordinator_loop.wakeup(), snapshot_presentation);
   snapshot_presentation.publish_dimensions(80, snapshot.height);
   snapshot_presentation.publish_dimensions(snapshot.width, 12);
-  auto const artificial_start = std::chrono::steady_clock::now() - ava::tui::kTuiPluginUiInvocationDeadline + std::chrono::seconds(3);
-  auto endpoint = coordinator.begin_submission("/plugin run com.example.ui run {}", "disable_invocation", artificial_start);
-  expect(endpoint.has_value(), "external-disable fixture arms the real TUI coordinator with a finite test deadline");
+  auto endpoint = coordinator.begin_submission("/plugin run com.example.ui run {}", "disable_invocation");
+  expect(endpoint.has_value(), "external-disable fixture arms the real TUI coordinator");
   if (!ava::tests::require(endpoint.has_value(), "external-disable presenter endpoint is available"))
     return;
 
@@ -1104,9 +1145,9 @@ void test_external_disable_revokes_active_ui_command()
   bool presenter_observed_cancel = false;
   std::size_t closes = 0;
   auto capability = ava::app::make_tui_plugin_ui_invocation_capability(
-      "/plugin run com.example.ui run {}", "disable_invocation", endpoint->deadline, endpoint->runtime_token,
+      "/plugin run com.example.ui run {}", "disable_invocation", endpoint->runtime_token,
       [endpoint = *endpoint, &mutex, &presenter_observed_cancel](
-          ava::app::PluginUiPresentationRequest const& presentation, std::chrono::steady_clock::time_point deadline,
+          ava::app::PluginUiPresentationRequest const& presentation,
           ava::plugin::CancelCallback cancel_requested) -> ava::core::Result<ava::plugin::PluginUiAction> {
         auto const* confirm = std::get_if<ava::plugin::PluginUiConfirmRequest>(&presentation.request);
         if (!confirm)
@@ -1122,7 +1163,7 @@ void test_external_disable_revokes_active_ui_command()
                                                     .lines = {},
                                                     .options = {}};
         auto observe_cancel = cancel_requested;
-        auto const reply = endpoint.present(request, deadline, std::move(cancel_requested));
+        auto const reply = endpoint.present(request, std::move(cancel_requested));
         bool canceled = false;
         try
         {
@@ -1168,7 +1209,7 @@ void test_external_disable_revokes_active_ui_command()
   std::string rendered_before_disable;
   if (modal_opened)
   {
-    for (auto const& line : ava::tui::render_composer(frontend.frontend(), snapshot))
+    for (auto const& line : ava::tui::render_composer(snapshot))
       rendered_before_disable += strip_sgr(line) + '\n';
   }
 
@@ -1244,9 +1285,7 @@ ava::tui::TuiPluginUiRequest tui_request(ava::tui::TuiPluginUiBinding binding, s
 ava::tui::TuiPluginUiReply present_update_and_poll(ava::tui::RuntimePluginUiCoordinator& coordinator, ava::tui::TuiPluginUiEndpoint const& endpoint,
                                                    ava::tui::TuiPluginUiRequest request)
 {
-  auto reply = std::async(std::launch::async, [endpoint, request = std::move(request), &coordinator]() {
-    return endpoint.present(request, endpoint.deadline, [&coordinator] { return coordinator.deadline_reached(std::chrono::steady_clock::time_point::min()); });
-  });
+  auto reply = std::async(std::launch::async, [endpoint, request = std::move(request)]() { return endpoint.present(request, [] { return false; }); });
   auto const wait_deadline = ava::tests::now_plus_seconds(10);
   while (reply.wait_for(std::chrono::milliseconds::zero()) != std::future_status::ready && std::chrono::steady_clock::now() < wait_deadline)
   {
@@ -1293,10 +1332,10 @@ void test_tui_plugin_ui_coordinator_ordering_limits_and_lifecycle()
                           {"noncanonical id rejected", !ava::tui::is_direct_foreground_plugin_run_submission("/plugin run COM.EXAMPLE.ui run {}")}});
 
   tui_test_support::TuiFrontEndFixture snapshot_frontend;
-  ava::tui::RuntimePresentationState snapshot_presentation(snapshot_frontend.frontend(), {});
+  ava::tui::RuntimePresentationState snapshot_presentation(*snapshot_frontend.frontend(), {});
   auto const& snapshot = snapshot_presentation.screen();
-  tui_test_support::TuiEventLoopFixture coordinator_loop;
-  ava::tui::RuntimePluginUiCoordinator coordinator(coordinator_loop.tui_timeout_handler(), coordinator_loop.wakeup(), snapshot_presentation);
+  tui_test_support::TuiEventLoopFixture coordinator_loop(snapshot_frontend.tui_timeout_handler());
+  ava::tui::RuntimePluginUiCoordinator coordinator(coordinator_loop.wakeup(), snapshot_presentation);
   snapshot_presentation.publish_dimensions(80, snapshot.height);
   snapshot_presentation.publish_dimensions(snapshot.width, 24);
   ava::tui::Composer snapshot_composer;
@@ -1311,12 +1350,12 @@ void test_tui_plugin_ui_coordinator_ordering_limits_and_lifecycle()
   auto wrong_binding = tui_request(ava::tui::TuiPluginUiBinding{.plugin_id = "com.example.other", .command = "run", .invocation_id = "invocation-1"},
                                    "wrong-binding", ava::tui::TuiPluginUiKind::Status);
   wrong_binding.text = "must reject";
-  auto const wrong_binding_reply = endpoint->present(wrong_binding, endpoint->deadline, [] { return false; });
+  auto const wrong_binding_reply = endpoint->present(wrong_binding, [] { return false; });
   expect(wrong_binding_reply.action == ava::tui::TuiPluginUiReplyKind::Cancel,
          "TUI coordinator rejects a presenter DTO whose plugin/command binding differs from the armed canonical submission");
   auto unsafe_dto = tui_request(binding, "unsafe-dto", ava::tui::TuiPluginUiKind::Status);
   unsafe_dto.text = "\x1b[31mspoof";
-  auto const unsafe_dto_reply = endpoint->present(unsafe_dto, endpoint->deadline, [] { return false; });
+  auto const unsafe_dto_reply = endpoint->present(unsafe_dto, [] { return false; });
   expect(unsafe_dto_reply.action == ava::tui::TuiPluginUiReplyKind::Cancel,
          "TUI coordinator independently rejects terminal-control text at its bounded DTO boundary");
 
@@ -1355,8 +1394,7 @@ void test_tui_plugin_ui_coordinator_ordering_limits_and_lifecycle()
   std::ostringstream debug_metadata;
   coordinator.print_on(debug_metadata);
   auto const logged = debug_metadata.str();
-  expect(logged.find("state:") != std::string::npos && logged.find("deadline_timer:") != std::string::npos,
-         "plugin coordinator diagnostics retain transport identity and timer metadata");
+  expect(logged.find("state:") != std::string::npos, "plugin coordinator diagnostics retain transport identity metadata");
   expect(logged.find("invocation-1") == std::string::npos && logged.find("working safely") == std::string::npos &&
              logged.find("widget 0") == std::string::npos && logged.find("draft remains") == std::string::npos,
          "plugin coordinator diagnostics omit private transport and screen contents");
@@ -1365,7 +1403,7 @@ void test_tui_plugin_ui_coordinator_ordering_limits_and_lifecycle()
   auto replacement = coordinator.begin_submission("/plugin run com.example.ui run {}", "invocation-2");
   auto stale = tui_request(binding, "stale", ava::tui::TuiPluginUiKind::Status);
   stale.text = "stale";
-  auto const stale_reply = old_endpoint.present(stale, old_endpoint.deadline, [] { return false; });
+  auto const stale_reply = old_endpoint.present(stale, [] { return false; });
   expect(replacement && stale_reply.action == ava::tui::TuiPluginUiReplyKind::Cancel && !snapshot.plugin_ui_dock && !snapshot.plugin_ui_modal,
          "session/run cleanup rejects stale presenter bindings and clears ephemeral plugin presentation");
   coordinator.shutdown();
@@ -1374,19 +1412,18 @@ void test_tui_plugin_ui_coordinator_ordering_limits_and_lifecycle()
 }
 
 // Protect host-modal precedence and exactly one plugin reply through input, cancellation and expiry.
-void test_tui_plugin_ui_modal_input_conflict_cancel_and_deadline()
+void test_tui_plugin_ui_modal_input_conflict_and_cancel()
 {
   std::array<int, 2> descriptors{-1, -1};
   if (!ava::tests::require(::pipe(descriptors.data()) == 0, "create plugin timer input pipe"))
     return;
   ava::core::UniqueFd input(descriptors[0]);
   ava::core::UniqueFd output(descriptors[1]);
-  tui_test_support::TuiEventLoopFixture event_loop(input.get());
-  ava::tui::TuiTimeoutHandler& tui_timeout_handler = event_loop.tui_timeout_handler();
   tui_test_support::TuiFrontEndFixture snapshot_frontend;
-  ava::tui::RuntimePresentationState snapshot_presentation(snapshot_frontend.frontend(), {});
+  tui_test_support::TuiEventLoopFixture event_loop(snapshot_frontend.tui_timeout_handler(), input.get());
+  ava::tui::RuntimePresentationState snapshot_presentation(*snapshot_frontend.frontend(), {});
   auto const& snapshot = snapshot_presentation.screen();
-  ava::tui::RuntimePluginUiCoordinator coordinator(tui_timeout_handler, event_loop.wakeup(), snapshot_presentation);
+  ava::tui::RuntimePluginUiCoordinator coordinator(event_loop.wakeup(), snapshot_presentation);
   snapshot_presentation.publish_dimensions(80, snapshot.height);
   snapshot_presentation.publish_dimensions(snapshot.width, 10);
   ava::tui::Composer snapshot_composer;
@@ -1405,8 +1442,7 @@ void test_tui_plugin_ui_modal_input_conflict_cancel_and_deadline()
   selection.description = "Host owns this modal";
   selection.options = {{.id = "SECRET_OPTION_ALPHA", .label = "Alpha", .description = std::nullopt},
                        {.id = "SECRET_OPTION_BETA", .label = "Beta", .description = std::string("second")}};
-  auto selected_reply =
-      std::async(std::launch::async, [endpoint = *endpoint, selection]() { return endpoint.present(selection, endpoint.deadline, [] { return false; }); });
+  auto selected_reply = std::async(std::launch::async, [endpoint = *endpoint, selection]() { return endpoint.present(selection, [] { return false; }); });
   bool const opened = open_plugin_modal(coordinator, snapshot, selected_reply);
   auto down = ava::tui::InputEvent{.key = ava::tui::terminal::Key::ArrowDown, .character = '\0', .text = {}, .mouse_column = 0, .mouse_row = 0};
   auto enter = ava::tui::InputEvent{.key = ava::tui::terminal::Key::Enter, .character = '\0', .text = {}, .mouse_column = 0, .mouse_row = 0};
@@ -1424,8 +1460,8 @@ void test_tui_plugin_ui_modal_input_conflict_cancel_and_deadline()
   auto escape_confirm = tui_request(escape_binding, "escape", ava::tui::TuiPluginUiKind::Confirm);
   escape_confirm.title = "Escape";
   escape_confirm.description = "cancel only this modal";
-  auto escape_reply = std::async(
-      std::launch::async, [endpoint = *endpoint, escape_confirm]() { return endpoint.present(escape_confirm, endpoint.deadline, [] { return false; }); });
+  auto escape_reply =
+      std::async(std::launch::async, [endpoint = *endpoint, escape_confirm]() { return endpoint.present(escape_confirm, [] { return false; }); });
   bool const escape_opened = open_plugin_modal(coordinator, snapshot, escape_reply);
   auto escape = ava::tui::InputEvent{.key = ava::tui::terminal::Key::Escape, .character = '\0', .text = {}, .mouse_column = 0, .mouse_row = 0};
   auto const escape_input = coordinator.handle_input(escape);
@@ -1440,8 +1476,7 @@ void test_tui_plugin_ui_modal_input_conflict_cancel_and_deadline()
   auto confirm = tui_request(conflict_binding, "confirm", ava::tui::TuiPluginUiKind::Confirm);
   confirm.title = "Proceed?";
   confirm.description = "Safe default is cancel";
-  auto conflict_reply =
-      std::async(std::launch::async, [endpoint = *endpoint, confirm]() { return endpoint.present(confirm, endpoint.deadline, [] { return false; }); });
+  auto conflict_reply = std::async(std::launch::async, [endpoint = *endpoint, confirm]() { return endpoint.present(confirm, [] { return false; }); });
   static_cast<void>(open_plugin_modal(coordinator, snapshot, conflict_reply, true));
   auto const conflicted = conflict_reply.get();
   expect(conflicted.action == ava::tui::TuiPluginUiReplyKind::Cancel && !snapshot.plugin_ui_modal,
@@ -1453,8 +1488,7 @@ void test_tui_plugin_ui_modal_input_conflict_cancel_and_deadline()
   auto stop_confirm = tui_request(stop_binding, "stop", ava::tui::TuiPluginUiKind::Confirm);
   stop_confirm.title = "Stop";
   stop_confirm.description = "Ctrl+C path";
-  auto stop_reply = std::async(std::launch::async,
-                               [endpoint = *endpoint, stop_confirm]() { return endpoint.present(stop_confirm, endpoint.deadline, [] { return false; }); });
+  auto stop_reply = std::async(std::launch::async, [endpoint = *endpoint, stop_confirm]() { return endpoint.present(stop_confirm, [] { return false; }); });
   bool const stop_opened = open_plugin_modal(coordinator, snapshot, stop_reply);
   coordinator.cancel_active();
   auto const stop_ready = stop_reply.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
@@ -1464,30 +1498,6 @@ void test_tui_plugin_ui_modal_input_conflict_cancel_and_deadline()
          "the Ctrl+C stop path cancels a short-identity modal and clears all ephemeral presentation");
 
   coordinator.finish_submission();
-  auto const started = std::chrono::steady_clock::now();
-  endpoint = coordinator.begin_submission("/plugin run com.example.ui choose {}", "modal-3", started);
-  auto const binding3 = ava::tui::TuiPluginUiBinding{.plugin_id = "com.example.ui", .command = "choose", .invocation_id = "modal-3"};
-  auto deadline_request = tui_request(binding3, "deadline", ava::tui::TuiPluginUiKind::Confirm);
-  deadline_request.title = "Deadline";
-  deadline_request.description = "must cancel";
-  auto deadline_reply = std::async(
-      std::launch::async, [endpoint = *endpoint, deadline_request]() { return endpoint.present(deadline_request, endpoint.deadline, [] { return false; }); });
-  bool const deadline_opened = open_plugin_modal(coordinator, snapshot, deadline_reply);
-  tui_timeout_handler.expire(endpoint->deadline);
-  bool const cancellation_latched = coordinator.deadline_reached(std::chrono::steady_clock::time_point::min());
-  auto const deadline_poll = coordinator.poll(false);
-  auto const repeated_poll = coordinator.poll(false);
-  bool const deadline_ready = deadline_reply.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
-  if (!deadline_ready)
-    coordinator.cancel_active();
-  auto const expired = deadline_reply.get();
-  expect(deadline_opened && deadline_ready && cancellation_latched && deadline_poll.deadline_expired && !repeated_poll.deadline_expired &&
-             expired.action == ava::tui::TuiPluginUiReplyKind::Cancel && !snapshot.plugin_ui_modal && !snapshot.plugin_ui_dock &&
-             endpoint->deadline == started + ava::tui::kTuiPluginUiInvocationDeadline,
-         "the registered absolute 120-second timer unblocks a modal, latches worker cancellation and reports expiry once");
-
-  coordinator.finish_submission();
-  expect(!coordinator.deadline_reached(std::chrono::steady_clock::time_point::max()), "finishing submission retires its latched deadline cancellation");
   endpoint = coordinator.begin_submission("/plugin run com.example.ui choose {}", "modal-4");
   auto const binding4 = ava::tui::TuiPluginUiBinding{.plugin_id = "com.example.ui", .command = "choose", .invocation_id = "modal-4"};
   auto canceled_request = tui_request(binding4, "child-exit", ava::tui::TuiPluginUiKind::Confirm);
@@ -1495,7 +1505,7 @@ void test_tui_plugin_ui_modal_input_conflict_cancel_and_deadline()
   canceled_request.description = "cancel callback";
   std::atomic_bool child_exited = false;
   auto child_reply = std::async(std::launch::async, [endpoint = *endpoint, canceled_request, &child_exited]() {
-    return endpoint.present(canceled_request, endpoint.deadline, [&child_exited] { return child_exited.load(); });
+    return endpoint.present(canceled_request, [&child_exited] { return child_exited.load(); });
   });
   bool const child_opened = open_plugin_modal(coordinator, snapshot, child_reply);
   child_exited.store(true);
@@ -1511,6 +1521,8 @@ void test_tui_plugin_ui_modal_input_conflict_cancel_and_deadline()
 // Protect plugin attribution and modal fitting when terminal space is constrained.
 void test_tui_plugin_ui_attribution_fit_policy()
 {
+  // The one frontend of this test: only one TuiFrontEnd (with the one TuiTimeoutHandler that the coordinator loops
+  // borrow) can exist at a time, and render_composer fetches it through core::Application::tui_frontend().
   tui_test_support::TuiFrontEndFixture frontend;
   auto const shared_prefix = std::string(120, 'a');
   auto const first_id = shared_prefix + "oneone01";
@@ -1523,11 +1535,10 @@ void test_tui_plugin_ui_attribution_fit_policy()
   auto narrow_case = [&](std::string const& plugin_id, std::string_view invocation_prefix) {
     for (std::size_t height = 8; height <= 12; ++height)
     {
-      tui_test_support::TuiFrontEndFixture snapshot_frontend;
-      ava::tui::RuntimePresentationState snapshot_presentation(snapshot_frontend.frontend(), {});
+      ava::tui::RuntimePresentationState snapshot_presentation(*frontend.frontend(), {});
       auto const& snapshot = snapshot_presentation.screen();
-      tui_test_support::TuiEventLoopFixture coordinator_loop;
-      ava::tui::RuntimePluginUiCoordinator coordinator(coordinator_loop.tui_timeout_handler(), coordinator_loop.wakeup(), snapshot_presentation);
+      tui_test_support::TuiEventLoopFixture coordinator_loop(frontend.tui_timeout_handler());
+      ava::tui::RuntimePluginUiCoordinator coordinator(coordinator_loop.wakeup(), snapshot_presentation);
       snapshot_presentation.publish_dimensions(80, snapshot.height);
       snapshot_presentation.publish_dimensions(snapshot.width, height);
       auto const invocation_id = std::string(invocation_prefix) + std::to_string(height);
@@ -1539,8 +1550,7 @@ void test_tui_plugin_ui_attribution_fit_policy()
       request.title = "Choose";
       request.description = "attributed choice";
       request.options = {{.id = "one", .label = "One", .description = std::nullopt}};
-      auto reply =
-          std::async(std::launch::async, [endpoint = *endpoint, request] { return endpoint.present(request, endpoint.deadline, [] { return false; }); });
+      auto reply = std::async(std::launch::async, [endpoint = *endpoint, request] { return endpoint.present(request, [] { return false; }); });
       bool ever_visible = false;
       auto const deadline = ava::tests::now_plus_seconds(10);
       while (reply.wait_for(std::chrono::milliseconds::zero()) != std::future_status::ready && std::chrono::steady_clock::now() < deadline)
@@ -1574,11 +1584,10 @@ void test_tui_plugin_ui_attribution_fit_policy()
     for (std::size_t height = 8; height <= 12; ++height)
     {
       auto exercise = [&](ava::tui::TuiPluginUiKind kind, std::string_view suffix, Trigger trigger) {
-        tui_test_support::TuiFrontEndFixture snapshot_frontend;
-        ava::tui::RuntimePresentationState snapshot_presentation(snapshot_frontend.frontend(), {});
+        ava::tui::RuntimePresentationState snapshot_presentation(*frontend.frontend(), {});
         auto const& snapshot = snapshot_presentation.screen();
-        tui_test_support::TuiEventLoopFixture coordinator_loop;
-        ava::tui::RuntimePluginUiCoordinator coordinator(coordinator_loop.tui_timeout_handler(), coordinator_loop.wakeup(), snapshot_presentation);
+        tui_test_support::TuiEventLoopFixture coordinator_loop(frontend.tui_timeout_handler());
+        ava::tui::RuntimePluginUiCoordinator coordinator(coordinator_loop.wakeup(), snapshot_presentation);
         snapshot_presentation.publish_dimensions(160, snapshot.height);
         snapshot_presentation.publish_dimensions(snapshot.width, height);
         auto const invocation_id = "wide_narrow_" + std::to_string(height) + std::string(suffix);
@@ -1590,8 +1599,7 @@ void test_tui_plugin_ui_attribution_fit_policy()
         request.description = "must cancel invisibly";
         if (kind == ava::tui::TuiPluginUiKind::Select)
           request.options = {{.id = "must-not-select", .label = "Forbidden selection", .description = std::nullopt}};
-        auto reply =
-            std::async(std::launch::async, [endpoint = *endpoint, request] { return endpoint.present(request, endpoint.deadline, [] { return false; }); });
+        auto reply = std::async(std::launch::async, [endpoint = *endpoint, request] { return endpoint.present(request, [] { return false; }); });
         if (!open_plugin_modal(coordinator, snapshot, reply))
         {
           static_cast<void>(reply.get());
@@ -1600,7 +1608,7 @@ void test_tui_plugin_ui_attribution_fit_policy()
 
         snapshot_presentation.publish_dimensions(80, snapshot.height);
         bool invisible = true;
-        for (auto const& line : ava::tui::render_composer(frontend.frontend(), snapshot))
+        for (auto const& line : ava::tui::render_composer(snapshot))
           invisible = invisible && strip_sgr(line).find(plugin_id) == std::string::npos;
 
         bool dispatch_ok = false;
@@ -1655,7 +1663,7 @@ void test_tui_plugin_ui_attribution_fit_policy()
                                                               .options = {{.id = "one", .label = "One", .description = std::nullopt}},
                                                               .selected_option = 0};
     std::string visible;
-    for (auto const& line : ava::tui::render_composer(frontend.frontend(), snapshot))
+    for (auto const& line : ava::tui::render_composer(snapshot))
       visible += strip_sgr(line) + '\n';
     return visible;
   };
@@ -1679,102 +1687,116 @@ void test_tui_plugin_ui_attribution_fit_policy()
   dock_snapshot.plugin_ui_dock = ava::tui::TuiPluginUiDockView{
       .binding = {.plugin_id = first_id, .command = max_command, .invocation_id = "wide_dock"}, .status = "working", .widgets = {}};
   std::string dock_visible;
-  for (auto const& line : ava::tui::render_composer(frontend.frontend(), dock_snapshot))
+  for (auto const& line : ava::tui::render_composer(dock_snapshot))
     dock_visible += strip_sgr(line) + '\n';
   expect(dock_visible.find(first_id) != std::string::npos && dock_visible.find(max_command) != std::string::npos &&
-             dock_visible.find("Ctrl+C stop · 120s max") != std::string::npos && dock_visible.find("…") == std::string::npos,
+             dock_visible.find("Ctrl+C stop") != std::string::npos && dock_visible.find("…") == std::string::npos,
          "sufficient-width dock chrome also renders complete maximum attribution and fixed controls");
 
-  tui_test_support::TuiFrontEndFixture queued_snapshot_frontend;
-  ava::tui::RuntimePresentationState queued_snapshot_presentation(queued_snapshot_frontend.frontend(), {});
-  auto const& queued_snapshot = queued_snapshot_presentation.screen();
-  tui_test_support::TuiEventLoopFixture queued_coordinator_loop;
-  ava::tui::RuntimePluginUiCoordinator queued_coordinator(queued_coordinator_loop.tui_timeout_handler(), queued_coordinator_loop.wakeup(),
-                                                          queued_snapshot_presentation);
-  queued_snapshot_presentation.publish_dimensions(160, queued_snapshot.height);
-  queued_snapshot_presentation.publish_dimensions(queued_snapshot.width, 12);
-  auto queued_endpoint = queued_coordinator.begin_submission("/plugin run " + first_id + " " + max_command + " {}", "queued_resize");
-  if (!queued_endpoint)
-  {
-    expect(false, "queued resize fixture arms a presenter endpoint");
-    return;
-  }
-  auto queued_status =
-      tui_request({.plugin_id = first_id, .command = max_command, .invocation_id = "queued_resize"}, "queued-status", ava::tui::TuiPluginUiKind::Status);
-  queued_status.text = "must not be acknowledged";
-  std::mutex enqueue_mutex;
-  std::condition_variable enqueued_cv;
+  // The queued and the visible case each have their own presentation, coordinator and loop, in their own scope.
   bool enqueued = false;
-  queued_coordinator.set_after_enqueue_for_test([&] {
-    std::lock_guard lock(enqueue_mutex);
-    enqueued = true;
-    enqueued_cv.notify_all();
-  });
-  auto queued_reply = std::async(
-      std::launch::async, [endpoint = *queued_endpoint, queued_status] { return endpoint.present(queued_status, endpoint.deadline, [] { return false; }); });
-  auto const queued_deadline = ava::tests::now_plus_seconds(10);
+  bool queued_record_canceled = false;
+  bool queued_dock_absent = false;
+  bool queued_modal_absent = false;
   {
-    std::unique_lock lock(enqueue_mutex);
-    static_cast<void>(enqueued_cv.wait_until(lock, queued_deadline, [&] { return enqueued; }));
+    ava::tui::RuntimePresentationState queued_snapshot_presentation(*frontend.frontend(), {});
+    auto const& queued_snapshot = queued_snapshot_presentation.screen();
+    tui_test_support::TuiEventLoopFixture queued_coordinator_loop(frontend.tui_timeout_handler());
+    ava::tui::RuntimePluginUiCoordinator queued_coordinator(queued_coordinator_loop.wakeup(), queued_snapshot_presentation);
+    queued_snapshot_presentation.publish_dimensions(160, queued_snapshot.height);
+    queued_snapshot_presentation.publish_dimensions(queued_snapshot.width, 12);
+    auto queued_endpoint = queued_coordinator.begin_submission("/plugin run " + first_id + " " + max_command + " {}", "queued_resize");
+    if (!queued_endpoint)
+    {
+      expect(false, "queued resize fixture arms a presenter endpoint");
+      return;
+    }
+    auto queued_status =
+        tui_request({.plugin_id = first_id, .command = max_command, .invocation_id = "queued_resize"}, "queued-status", ava::tui::TuiPluginUiKind::Status);
+    queued_status.text = "must not be acknowledged";
+    std::mutex enqueue_mutex;
+    std::condition_variable enqueued_cv;
+    queued_coordinator.set_after_enqueue_for_test([&] {
+      std::lock_guard lock(enqueue_mutex);
+      enqueued = true;
+      enqueued_cv.notify_all();
+    });
+    auto queued_reply =
+        std::async(std::launch::async, [endpoint = *queued_endpoint, queued_status] { return endpoint.present(queued_status, [] { return false; }); });
+    auto const queued_deadline = ava::tests::now_plus_seconds(10);
+    {
+      std::unique_lock lock(enqueue_mutex);
+      static_cast<void>(enqueued_cv.wait_until(lock, queued_deadline, [&] { return enqueued; }));
+    }
+    queued_snapshot_presentation.publish_dimensions(80, queued_snapshot.height);
+    while (queued_reply.wait_for(std::chrono::milliseconds::zero()) != std::future_status::ready && std::chrono::steady_clock::now() < queued_deadline)
+    {
+      static_cast<void>(queued_coordinator.poll(false));
+      std::this_thread::yield();
+    }
+    if (queued_reply.wait_for(std::chrono::milliseconds::zero()) != std::future_status::ready)
+      queued_coordinator.cancel_active();
+    auto const queued_result = queued_reply.get();
+    queued_record_canceled = queued_result.action == ava::tui::TuiPluginUiReplyKind::Cancel;
+    queued_dock_absent = !queued_snapshot.plugin_ui_dock;
+    queued_modal_absent = !queued_snapshot.plugin_ui_modal;
   }
-  queued_snapshot_presentation.publish_dimensions(80, queued_snapshot.height);
-  while (queued_reply.wait_for(std::chrono::milliseconds::zero()) != std::future_status::ready && std::chrono::steady_clock::now() < queued_deadline)
-  {
-    static_cast<void>(queued_coordinator.poll(false));
-    std::this_thread::yield();
-  }
-  if (queued_reply.wait_for(std::chrono::milliseconds::zero()) != std::future_status::ready)
-    queued_coordinator.cancel_active();
-  auto const queued_result = queued_reply.get();
 
-  tui_test_support::TuiFrontEndFixture visible_snapshot_frontend;
-  ava::tui::RuntimePresentationState visible_snapshot_presentation(visible_snapshot_frontend.frontend(), {});
-  auto const& visible_snapshot = visible_snapshot_presentation.screen();
-  tui_test_support::TuiEventLoopFixture visible_coordinator_loop;
-  ava::tui::RuntimePluginUiCoordinator visible_coordinator(visible_coordinator_loop.tui_timeout_handler(), visible_coordinator_loop.wakeup(),
-                                                           visible_snapshot_presentation);
-  visible_snapshot_presentation.publish_dimensions(160, visible_snapshot.height);
-  visible_snapshot_presentation.publish_dimensions(visible_snapshot.width, 12);
-  auto visible_endpoint = visible_coordinator.begin_submission("/plugin run " + first_id + " " + max_command + " {}", "visible_resize");
-  if (!visible_endpoint)
+  bool initial_visible_record_acknowledged = false;
+  bool binding_invalidated = false;
+  bool future_request_canceled = false;
+  bool visible_dock_cleared = false;
+  bool visible_modal_cleared = false;
   {
-    expect(false, "visible resize fixture arms a presenter endpoint");
-    return;
+    ava::tui::RuntimePresentationState visible_snapshot_presentation(*frontend.frontend(), {});
+    auto const& visible_snapshot = visible_snapshot_presentation.screen();
+    tui_test_support::TuiEventLoopFixture visible_coordinator_loop(frontend.tui_timeout_handler());
+    ava::tui::RuntimePluginUiCoordinator visible_coordinator(visible_coordinator_loop.wakeup(), visible_snapshot_presentation);
+    visible_snapshot_presentation.publish_dimensions(160, visible_snapshot.height);
+    visible_snapshot_presentation.publish_dimensions(visible_snapshot.width, 12);
+    auto visible_endpoint = visible_coordinator.begin_submission("/plugin run " + first_id + " " + max_command + " {}", "visible_resize");
+    if (!visible_endpoint)
+    {
+      expect(false, "visible resize fixture arms a presenter endpoint");
+      return;
+    }
+    auto visible_widget =
+        tui_request({.plugin_id = first_id, .command = max_command, .invocation_id = "visible_resize"}, "visible-widget", ava::tui::TuiPluginUiKind::Widget);
+    visible_widget.title = "Wide dock";
+    visible_widget.lines = {"visible before resize"};
+    auto const visible_result = present_update_and_poll(visible_coordinator, *visible_endpoint, std::move(visible_widget));
+    visible_snapshot_presentation.publish_dimensions(80, visible_snapshot.height);
+    binding_invalidated = visible_coordinator.cancel_unfittable_surfaces();
+    auto after_invalidation = tui_request({.plugin_id = first_id, .command = max_command, .invocation_id = "visible_resize"}, "after-invalidation",
+                                          ava::tui::TuiPluginUiKind::Status);
+    after_invalidation.text = "must remain canceled";
+    auto const invalidated_reply = visible_endpoint->present(after_invalidation, [] { return false; });
+    initial_visible_record_acknowledged = visible_result.action == ava::tui::TuiPluginUiReplyKind::Ack;
+    future_request_canceled = invalidated_reply.action == ava::tui::TuiPluginUiReplyKind::Cancel;
+    visible_dock_cleared = !visible_snapshot.plugin_ui_dock;
+    visible_modal_cleared = !visible_snapshot.plugin_ui_modal;
   }
-  auto visible_widget =
-      tui_request({.plugin_id = first_id, .command = max_command, .invocation_id = "visible_resize"}, "visible-widget", ava::tui::TuiPluginUiKind::Widget);
-  visible_widget.title = "Wide dock";
-  visible_widget.lines = {"visible before resize"};
-  auto const visible_result = present_update_and_poll(visible_coordinator, *visible_endpoint, std::move(visible_widget));
-  visible_snapshot_presentation.publish_dimensions(80, visible_snapshot.height);
-  auto const invalidated = visible_coordinator.cancel_unfittable_surfaces();
-  auto after_invalidation =
-      tui_request({.plugin_id = first_id, .command = max_command, .invocation_id = "visible_resize"}, "after-invalidation", ava::tui::TuiPluginUiKind::Status);
-  after_invalidation.text = "must remain canceled";
-  auto const invalidated_reply = visible_endpoint->present(after_invalidation, visible_endpoint->deadline, [] { return false; });
 
   ava::tests::expect_all("resize invalidates queued and visible docks against stale acknowledgements and future requests",
                          {{"record enqueued", enqueued},
-                          {"queued endpoint", queued_endpoint.has_value()},
-                          {"queued record canceled", queued_result.action == ava::tui::TuiPluginUiReplyKind::Cancel},
-                          {"queued dock absent", !queued_snapshot.plugin_ui_dock},
-                          {"queued modal absent", !queued_snapshot.plugin_ui_modal},
-                          {"visible endpoint", visible_endpoint.has_value()},
-                          {"initial visible record acknowledged", visible_result.action == ava::tui::TuiPluginUiReplyKind::Ack},
-                          {"binding invalidated", invalidated},
-                          {"future request canceled", invalidated_reply.action == ava::tui::TuiPluginUiReplyKind::Cancel},
-                          {"visible dock cleared", !visible_snapshot.plugin_ui_dock},
-                          {"visible modal cleared", !visible_snapshot.plugin_ui_modal}});
+                          {"queued record canceled", queued_record_canceled},
+                          {"queued dock absent", queued_dock_absent},
+                          {"queued modal absent", queued_modal_absent},
+                          {"initial visible record acknowledged", initial_visible_record_acknowledged},
+                          {"binding invalidated", binding_invalidated},
+                          {"future request canceled", future_request_canceled},
+                          {"visible dock cleared", visible_dock_cleared},
+                          {"visible modal cleared", visible_modal_cleared}});
 }
 
 // Protect submission invalidation against a concurrent producer and TUI poll.
 void test_tui_plugin_ui_close_poll_race_does_not_publish_after_invalidation()
 {
   tui_test_support::TuiFrontEndFixture snapshot_frontend;
-  ava::tui::RuntimePresentationState snapshot_presentation(snapshot_frontend.frontend(), {});
+  ava::tui::RuntimePresentationState snapshot_presentation(*snapshot_frontend.frontend(), {});
   auto const& snapshot = snapshot_presentation.screen();
-  tui_test_support::TuiEventLoopFixture coordinator_loop;
-  ava::tui::RuntimePluginUiCoordinator coordinator(coordinator_loop.tui_timeout_handler(), coordinator_loop.wakeup(), snapshot_presentation);
+  tui_test_support::TuiEventLoopFixture coordinator_loop(snapshot_frontend.tui_timeout_handler());
+  ava::tui::RuntimePluginUiCoordinator coordinator(coordinator_loop.wakeup(), snapshot_presentation);
   snapshot_presentation.publish_dimensions(80, snapshot.height);
   snapshot_presentation.publish_dimensions(snapshot.width, 24);
   auto endpoint = coordinator.begin_submission("/plugin run com.example.ui run {}", "close_race");
@@ -1786,7 +1808,7 @@ void test_tui_plugin_ui_close_poll_race_does_not_publish_after_invalidation()
   auto const binding = ava::tui::TuiPluginUiBinding{.plugin_id = "com.example.ui", .command = "run", .invocation_id = "close_race"};
   auto request = tui_request(binding, "status", ava::tui::TuiPluginUiKind::Status);
   request.text = "must never publish";
-  auto reply = std::async(std::launch::async, [endpoint = *endpoint, request] { return endpoint.present(request, endpoint.deadline, [] { return false; }); });
+  auto reply = std::async(std::launch::async, [endpoint = *endpoint, request] { return endpoint.present(request, [] { return false; }); });
 
   std::mutex mutex;
   std::condition_variable cv;
@@ -1893,7 +1915,7 @@ void test_plugin_ui_centered_modal_insets_and_hit_geometry()
     return;
   ava::tests::expect_all("Confirm modal keeps host-owned attribution and controls inside the inset geometry",
                          {{"attribution", strip_sgr(confirm[5]).find("Confirm plugin action") != std::string::npos},
-                          {"controls", strip_sgr(confirm[12]).find("Enter confirm · Esc cancel · Ctrl+C stop · 120s max") != std::string::npos},
+                          {"controls", strip_sgr(confirm[12]).find("Enter confirm · Esc cancel · Ctrl+C stop") != std::string::npos},
                           {"choice hit", ava::tui::detail::plugin_ui_option_for_modal_row(view, 5, 80, 14) == std::size_t{0}}});
 }
 
@@ -1950,7 +1972,7 @@ void test_tui_plugin_ui_renderer_is_bounded_sanitized_and_host_owned()
   for (std::size_t height = 8; height <= 12; ++height)
   {
     snapshot.height = height;
-    auto const frame = ava::tui::render_composer(frontend.frontend(), snapshot);
+    auto const frame = ava::tui::render_composer(snapshot);
     bounded = bounded && frame.size() == height;
     if (height == 12)
     {
@@ -1974,8 +1996,7 @@ void test_tui_plugin_ui_renderer_is_bounded_sanitized_and_host_owned()
                           {"invocation id hidden", visible.find("HIDDEN_INVOCATION") == std::string::npos},
                           {"select control", visible.find("Enter select") != std::string::npos},
                           {"cancel control", visible.find("Esc cancel") != std::string::npos},
-                          {"stop control", visible.find("Ctrl+C stop") != std::string::npos},
-                          {"deadline control", visible.find("120s max") != std::string::npos}});
+                          {"stop control", visible.find("Ctrl+C stop") != std::string::npos}});
 }
 
 }  // namespace
@@ -1991,10 +2012,12 @@ void run_plugin_ui_tests()
   test_plugin_runner_command_ui_happy_path();
   test_plugin_runner_rejects_unauthorized_or_invalid_ui_safely();
   test_non_command_runner_paths_cannot_present_ui();
-  test_plugin_runner_ui_deadline_and_handler_failure_cleanup();
+  test_plugin_runner_ui_handler_failure_cancel_and_child_exit_cleanup();
   test_plugin_runner_ui_authority_alone_can_raise_command_timeout();
+  test_plugin_runner_ui_inactivity_timeout_stops_a_silent_plugin();
+  test_plugin_runner_ui_answer_restarts_the_inactivity_period();
   test_plugin_ui_capability_claim_binding_and_lifecycle();
-  test_plugin_ui_capability_factory_validation_expiry_and_runtime_loss();
+  test_plugin_ui_capability_factory_validation_and_runtime_loss();
   test_plugin_ui_capability_active_runtime_loss_unblocks_presenter();
   test_plugin_ui_permission_mapping_and_headless_denial();
   test_app_direct_command_claims_ui_and_caches_permission_once();
@@ -2002,7 +2025,7 @@ void run_plugin_ui_tests()
   test_external_disable_revokes_active_ui_command();
   test_command_request_defaults_without_ui_authority();
   test_tui_plugin_ui_coordinator_ordering_limits_and_lifecycle();
-  test_tui_plugin_ui_modal_input_conflict_cancel_and_deadline();
+  test_tui_plugin_ui_modal_input_conflict_and_cancel();
   test_tui_plugin_ui_attribution_fit_policy();
   test_tui_plugin_ui_close_poll_race_does_not_publish_after_invalidation();
   test_plugin_ui_centered_modal_insets_and_hit_geometry();

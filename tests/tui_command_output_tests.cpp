@@ -111,7 +111,7 @@ void test_command_output_modal_precedence_and_hits()
   snapshot.select_list->title = "Must stay behind command output";
   snapshot.width = 80;
   snapshot.height = 16;
-  auto const command_frame = ava::tui::render_composer(frontend.frontend(), snapshot);
+  auto const command_frame = ava::tui::render_composer(snapshot);
   expect(frame_contains(command_frame, "Command /help") && frame_contains(command_frame, "local help output") &&
              !frame_contains(command_frame, "Must stay behind command output"),
          "command output takes precedence over ordinary selector and transcript presentation");
@@ -124,7 +124,7 @@ void test_command_output_modal_precedence_and_hits()
   snapshot.question_prompt->question = "Choose";
   snapshot.question_prompt->options = {ava::tui::QuestionPromptOptionView{.value = "yes", .label = "Yes"}};
   snapshot.question_prompt->modal = true;
-  auto const question_frame = ava::tui::render_composer(frontend.frontend(), snapshot);
+  auto const question_frame = ava::tui::render_composer(snapshot);
   expect(frame_contains(question_frame, "Authoritative question") && !frame_contains(question_frame, "local help output"),
          "permission/question modal authority takes precedence over retained command output");
 }
@@ -295,7 +295,7 @@ void test_unauthorized_command_event_tool_merge()
 
   ava::tui::ActiveRunEvents events(true, "/compact", "request-compact", {}, {});
   tui_test_support::TuiFrontEndFixture frontend;
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   auto running_tool = ava::event::ToolPayload{};
   running_tool.call_id = "running-call";
   running_tool.tool = "bash";

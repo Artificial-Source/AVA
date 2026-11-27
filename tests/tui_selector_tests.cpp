@@ -42,7 +42,6 @@
 // Run selector filtering, input and typed-dispatch regressions under the shared terminal fixture.
 void run_tui_selector_tests()
 {
-  tui_test_support::TuiFrontEndFixture frontend;
   {
     tui_test_support::TuiFrontEndFixture refresh_frontend({.provider_id = "openai",
                                                            .model_id = "gpt-5.5",
@@ -72,116 +71,6 @@ void run_tui_selector_tests()
                !refresh_frontend.frontend()->model_selection().provider_refresh().changed &&
                !refresh_frontend.frontend()->model_selection().reasoning_refresh().changed,
            "each frontend model-selection pending flag clears independently after delivery");
-
-    // Numeric projection changes remain independent, clear after delivery, and preserve optional transitions.
-    tui_test_support::TuiFrontEndFixture numeric_frontend;
-    static_cast<void>(numeric_frontend.frontend()->model_selection().model_refresh());
-    auto const initial_numeric = numeric_frontend.frontend()->model_selection().context_window_tokens_refresh();
-    auto const consumed_numeric = numeric_frontend.frontend()->model_selection().context_window_tokens_refresh();
-    numeric_frontend.set_context_window_tokens(std::nullopt);
-    static_cast<void>(numeric_frontend.frontend()->model_selection().model_refresh());
-    auto const unknown_numeric = numeric_frontend.frontend()->model_selection().context_window_tokens_refresh();
-    auto const consumed_unknown_numeric = numeric_frontend.frontend()->model_selection().context_window_tokens_refresh();
-    expect(initial_numeric.changed && initial_numeric.value.has_value() && !consumed_numeric.changed && consumed_numeric.value == initial_numeric.value &&
-               unknown_numeric.changed && !unknown_numeric.value.has_value() && !consumed_unknown_numeric.changed &&
-               !consumed_unknown_numeric.value.has_value(),
-           "frontend numeric model projection survives an earlier display refresh, clears independently, and reports a known-to-unknown transition");
-
-    tui_test_support::TuiFrontEndFixture stats_frontend;
-    stats_frontend.set_active_token_estimates(std::nullopt, std::nullopt);
-    auto default_stats = stats_frontend.frontend()->session_stats().token_count_refresh();
-    bool const default_changed = default_stats.changed;
-    std::string const default_display = default_stats.value;
-    stats_frontend.set_active_token_estimates(400'000, 13'200);
-    auto populated_stats = stats_frontend.frontend()->session_stats().token_count_refresh();
-    bool const populated_changed = populated_stats.changed;
-    std::string const populated_display = populated_stats.value;
-    stats_frontend.set_active_token_estimates(400'000, 13'200);
-    auto text_unchanged = stats_frontend.frontend()->session_stats().token_count_refresh();
-    ava::session::Stats metadata_only_stats;
-    metadata_only_stats.entry_count = 7;
-    metadata_only_stats.last_timestamp = "2026-10-14T12:00:00Z";
-    metadata_only_stats.active_context_tokens = 400'000;
-    metadata_only_stats.system_prompt_tokens = 13'200;
-    metadata_only_stats.total_tokens = 999'999;
-    metadata_only_stats.total_cost_usd = 12.5L;
-    stats_frontend.set_session_stats(std::move(metadata_only_stats));
-    auto metadata_only = stats_frontend.frontend()->session_stats().token_count_refresh();
-    std::string const metadata_display = metadata_only.value;
-    stats_frontend.set_active_token_estimates(12'000, 340);
-    auto truncated_count = stats_frontend.frontend()->session_stats().token_count_refresh();
-    std::string const truncated_display = truncated_count.value;
-    stats_frontend.set_active_token_estimates(12'001, 340);
-    auto same_display = stats_frontend.frontend()->session_stats().token_count_refresh();
-    ava::session::Stats fallback_stats;
-    fallback_stats.active_context_tokens = 1'000;
-    fallback_stats.system_prompt_tokens = 340;
-    stats_frontend.set_session_stats(std::move(fallback_stats));
-    auto fallback_count = stats_frontend.frontend()->session_stats().token_count_refresh();
-    std::string const fallback_display = fallback_count.value;
-    stats_frontend.set_active_token_estimates(0, 0);
-    auto zero_count = stats_frontend.frontend()->session_stats().token_count_refresh();
-    bool const zero_changed = zero_count.changed;
-    std::string const zero_display = zero_count.value;
-    stats_frontend.set_active_token_estimates(0, std::nullopt);
-    auto cleared_stats = stats_frontend.frontend()->session_stats().token_count_refresh();
-    bool const cleared_changed = cleared_stats.changed;
-    std::string const cleared_display = cleared_stats.value;
-    bool const replaced_stats = stats_frontend.replace_session_with_active_token_estimates(2'000, 400);
-    auto replacement_stats = stats_frontend.frontend()->session_stats().token_count_refresh();
-    expect(default_changed && default_display == "unknown" && populated_changed && populated_display == "413.2k" && !text_unchanged.changed &&
-               !metadata_only.changed && metadata_display == "413.2k" && truncated_count.changed && truncated_display == "12.3k" && !same_display.changed &&
-               fallback_count.changed && fallback_display == "1.3k" && zero_changed && zero_display == "0" && cleared_changed && cleared_display == "unknown" &&
-               replaced_stats && replacement_stats.changed && replacement_stats.value == "2.4k",
-           "frontend session statistics compare compact active-context text, display absent counts as unknown, and retain both estimates across session "
-           "replacement");
-
-    // Exercise percentage state independently from compact token and string model projections.
-    tui_test_support::TuiFrontEndFixture percentage_frontend;
-    percentage_frontend.set_context_window_tokens(100'000);
-    percentage_frontend.set_active_token_estimates(50, 0);
-    // A string projection refresh must not consume the numeric projection's pending change.
-    static_cast<void>(percentage_frontend.frontend()->model_selection().model_refresh());
-    auto const initial_window = percentage_frontend.frontend()->model_selection().context_window_tokens_refresh();
-    auto const initial_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
-    std::string const initial_percentage_value = initial_percentage.value;
-    percentage_frontend.set_active_token_estimates(12'340, 0);
-    auto const count_before_percentage = percentage_frontend.frontend()->session_stats().token_count_refresh();
-    auto const percentage_after_count = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
-    std::string const percentage_after_count_value = percentage_after_count.value;
-    percentage_frontend.set_active_token_estimates(12'399, 0);
-    auto const same_compact_count = percentage_frontend.frontend()->session_stats().token_count_refresh();
-    auto const exact_total_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
-    std::string const exact_total_percentage_value = exact_total_percentage.value;
-    percentage_frontend.set_context_window_tokens(10'000);
-    auto const model_only_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
-    std::string const model_only_percentage_value = model_only_percentage.value;
-    auto const pending_numeric_window = percentage_frontend.frontend()->model_selection().context_window_tokens_refresh();
-    percentage_frontend.set_context_window_tokens(std::nullopt);
-    auto const unknown_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
-    std::string const unknown_percentage_value = unknown_percentage.value;
-    percentage_frontend.set_context_window_tokens(0);
-    auto const invalid_window_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
-    std::string const invalid_window_percentage_value = invalid_window_percentage.value;
-    percentage_frontend.set_context_window_tokens(100'000);
-    percentage_frontend.set_active_token_estimates(0, 0);
-    auto const zero_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
-    std::string const zero_percentage_value = zero_percentage.value;
-    percentage_frontend.set_context_window_tokens(std::numeric_limits<long long>::max());
-    percentage_frontend.set_active_token_estimates(std::numeric_limits<std::size_t>::max(), std::numeric_limits<std::size_t>::max());
-    auto const overflow_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
-    std::string const overflow_percentage_value = overflow_percentage.value;
-    expect(
-        initial_window.changed && initial_window.value == 100'000 && initial_percentage_value == "<0.1%" && count_before_percentage.changed &&
-            percentage_after_count.changed && percentage_after_count_value == "12.3%" && !same_compact_count.changed && exact_total_percentage.changed &&
-            exact_total_percentage_value == "12.4%" && model_only_percentage.changed && model_only_percentage_value == "124.0%" &&
-            !pending_numeric_window.changed && pending_numeric_window.value == 10'000 && unknown_percentage.changed && unknown_percentage_value == "unknown" &&
-            !invalid_window_percentage.changed && invalid_window_percentage_value == "unknown" && zero_percentage_value == "0.0%" &&
-            overflow_percentage_value == "100.0%",
-        "frontend context percentage uses exact saturated totals, tracks model and token changes independently, and handles unknown, invalid, tiny, zero, and "
-        "over-capacity values across either refresh order; actual=" +
-            initial_percentage_value + "/" + percentage_after_count_value + "/" + exact_total_percentage_value + "/" + model_only_percentage_value + "/" +
-            unknown_percentage_value + "/" + invalid_window_percentage_value + "/" + zero_percentage_value + "/" + overflow_percentage_value);
 
     refresh_frontend.set_reasoning("low");
     auto unchanged_provider = refresh_frontend.frontend()->model_selection().provider_refresh();
@@ -277,6 +166,121 @@ void run_tui_selector_tests()
                after_rejected_empty.value == "unknown",
            "the frontend fixture rejects trim-empty selections without publishing invalid canonical state");
   }
+  {
+    // Numeric projection changes remain independent, clear after delivery, and preserve optional transitions.
+    tui_test_support::TuiFrontEndFixture numeric_frontend;
+    static_cast<void>(numeric_frontend.frontend()->model_selection().model_refresh());
+    auto const initial_numeric = numeric_frontend.frontend()->model_selection().context_window_tokens_refresh();
+    auto const consumed_numeric = numeric_frontend.frontend()->model_selection().context_window_tokens_refresh();
+    numeric_frontend.set_context_window_tokens(std::nullopt);
+    static_cast<void>(numeric_frontend.frontend()->model_selection().model_refresh());
+    auto const unknown_numeric = numeric_frontend.frontend()->model_selection().context_window_tokens_refresh();
+    auto const consumed_unknown_numeric = numeric_frontend.frontend()->model_selection().context_window_tokens_refresh();
+    expect(initial_numeric.changed && initial_numeric.value.has_value() && !consumed_numeric.changed && consumed_numeric.value == initial_numeric.value &&
+               unknown_numeric.changed && !unknown_numeric.value.has_value() && !consumed_unknown_numeric.changed &&
+               !consumed_unknown_numeric.value.has_value(),
+           "frontend numeric model projection survives an earlier display refresh, clears independently, and reports a known-to-unknown transition");
+  }
+  {
+    tui_test_support::TuiFrontEndFixture stats_frontend;
+    stats_frontend.set_active_token_estimates(std::nullopt, std::nullopt);
+    auto default_stats = stats_frontend.frontend()->session_stats().token_count_refresh();
+    bool const default_changed = default_stats.changed;
+    std::string const default_display = default_stats.value;
+    stats_frontend.set_active_token_estimates(400'000, 13'200);
+    auto populated_stats = stats_frontend.frontend()->session_stats().token_count_refresh();
+    bool const populated_changed = populated_stats.changed;
+    std::string const populated_display = populated_stats.value;
+    stats_frontend.set_active_token_estimates(400'000, 13'200);
+    auto text_unchanged = stats_frontend.frontend()->session_stats().token_count_refresh();
+    ava::session::Stats metadata_only_stats;
+    metadata_only_stats.entry_count = 7;
+    metadata_only_stats.last_timestamp = "2026-10-14T12:00:00Z";
+    metadata_only_stats.active_context_tokens = 400'000;
+    metadata_only_stats.system_prompt_tokens = 13'200;
+    metadata_only_stats.total_tokens = 999'999;
+    metadata_only_stats.total_cost_usd = 12.5L;
+    stats_frontend.set_session_stats(std::move(metadata_only_stats));
+    auto metadata_only = stats_frontend.frontend()->session_stats().token_count_refresh();
+    std::string const metadata_display = metadata_only.value;
+    stats_frontend.set_active_token_estimates(12'000, 340);
+    auto truncated_count = stats_frontend.frontend()->session_stats().token_count_refresh();
+    std::string const truncated_display = truncated_count.value;
+    stats_frontend.set_active_token_estimates(12'001, 340);
+    auto same_display = stats_frontend.frontend()->session_stats().token_count_refresh();
+    ava::session::Stats fallback_stats;
+    fallback_stats.active_context_tokens = 1'000;
+    fallback_stats.system_prompt_tokens = 340;
+    stats_frontend.set_session_stats(std::move(fallback_stats));
+    auto fallback_count = stats_frontend.frontend()->session_stats().token_count_refresh();
+    std::string const fallback_display = fallback_count.value;
+    stats_frontend.set_active_token_estimates(0, 0);
+    auto zero_count = stats_frontend.frontend()->session_stats().token_count_refresh();
+    bool const zero_changed = zero_count.changed;
+    std::string const zero_display = zero_count.value;
+    stats_frontend.set_active_token_estimates(0, std::nullopt);
+    auto cleared_stats = stats_frontend.frontend()->session_stats().token_count_refresh();
+    bool const cleared_changed = cleared_stats.changed;
+    std::string const cleared_display = cleared_stats.value;
+    bool const replaced_stats = stats_frontend.replace_session_with_active_token_estimates(2'000, 400);
+    auto replacement_stats = stats_frontend.frontend()->session_stats().token_count_refresh();
+    expect(default_changed && default_display == "unknown" && populated_changed && populated_display == "413.2k" && !text_unchanged.changed &&
+               !metadata_only.changed && metadata_display == "413.2k" && truncated_count.changed && truncated_display == "12.3k" && !same_display.changed &&
+               fallback_count.changed && fallback_display == "1.3k" && zero_changed && zero_display == "0" && cleared_changed && cleared_display == "unknown" &&
+               replaced_stats && replacement_stats.changed && replacement_stats.value == "2.4k",
+           "frontend session statistics compare compact active-context text, display absent counts as unknown, and retain both estimates across session "
+           "replacement");
+  }
+  {
+    // Exercise percentage state independently from compact token and string model projections.
+    tui_test_support::TuiFrontEndFixture percentage_frontend;
+    percentage_frontend.set_context_window_tokens(100'000);
+    percentage_frontend.set_active_token_estimates(50, 0);
+    // A string projection refresh must not consume the numeric projection's pending change.
+    static_cast<void>(percentage_frontend.frontend()->model_selection().model_refresh());
+    auto const initial_window = percentage_frontend.frontend()->model_selection().context_window_tokens_refresh();
+    auto const initial_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
+    std::string const initial_percentage_value = initial_percentage.value;
+    percentage_frontend.set_active_token_estimates(12'340, 0);
+    auto const count_before_percentage = percentage_frontend.frontend()->session_stats().token_count_refresh();
+    auto const percentage_after_count = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
+    std::string const percentage_after_count_value = percentage_after_count.value;
+    percentage_frontend.set_active_token_estimates(12'399, 0);
+    auto const same_compact_count = percentage_frontend.frontend()->session_stats().token_count_refresh();
+    auto const exact_total_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
+    std::string const exact_total_percentage_value = exact_total_percentage.value;
+    percentage_frontend.set_context_window_tokens(10'000);
+    auto const model_only_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
+    std::string const model_only_percentage_value = model_only_percentage.value;
+    auto const pending_numeric_window = percentage_frontend.frontend()->model_selection().context_window_tokens_refresh();
+    percentage_frontend.set_context_window_tokens(std::nullopt);
+    auto const unknown_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
+    std::string const unknown_percentage_value = unknown_percentage.value;
+    percentage_frontend.set_context_window_tokens(0);
+    auto const invalid_window_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
+    std::string const invalid_window_percentage_value = invalid_window_percentage.value;
+    percentage_frontend.set_context_window_tokens(100'000);
+    percentage_frontend.set_active_token_estimates(0, 0);
+    auto const zero_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
+    std::string const zero_percentage_value = zero_percentage.value;
+    percentage_frontend.set_context_window_tokens(std::numeric_limits<long long>::max());
+    percentage_frontend.set_active_token_estimates(std::numeric_limits<std::size_t>::max(), std::numeric_limits<std::size_t>::max());
+    auto const overflow_percentage = percentage_frontend.frontend()->session_stats().contex_percentage_refresh();
+    std::string const overflow_percentage_value = overflow_percentage.value;
+    expect(
+        initial_window.changed && initial_window.value == 100'000 && initial_percentage_value == "<0.1%" && count_before_percentage.changed &&
+            percentage_after_count.changed && percentage_after_count_value == "12.3%" && !same_compact_count.changed && exact_total_percentage.changed &&
+            exact_total_percentage_value == "12.4%" && model_only_percentage.changed && model_only_percentage_value == "124.0%" &&
+            !pending_numeric_window.changed && pending_numeric_window.value == 10'000 && unknown_percentage.changed && unknown_percentage_value == "unknown" &&
+            !invalid_window_percentage.changed && invalid_window_percentage_value == "unknown" && zero_percentage_value == "0.0%" &&
+            overflow_percentage_value == "100.0%",
+        "frontend context percentage uses exact saturated totals, tracks model and token changes independently, and handles unknown, invalid, tiny, zero, and "
+        "over-capacity values across either refresh order; actual=" +
+            initial_percentage_value + "/" + percentage_after_count_value + "/" + exact_total_percentage_value + "/" + model_only_percentage_value + "/" +
+            unknown_percentage_value + "/" + invalid_window_percentage_value + "/" + zero_percentage_value + "/" + overflow_percentage_value);
+  }
+  // Constructed after the fixtures above went out of scope: only one TuiFrontEndFixture can exist at a time.
+  tui_test_support::TuiFrontEndFixture frontend;
   expect(ava::tui::runtime_commands::session_switching_command("/clear") && ava::tui::runtime_commands::session_switching_command("  /clear Fresh session  ") &&
              !ava::tui::runtime_commands::session_switching_command("/clearance") &&
              !ava::tui::runtime_commands::session_switching_command("/clearance Fresh session"),
@@ -477,7 +481,7 @@ void run_tui_selector_tests()
                                                      .select_list = visible_model_picker,
                                                      .width = width,
                                                      .height = height};
-    auto const frame = ava::tui::render_composer(frontend.frontend(), model_snapshot);
+    auto const frame = ava::tui::render_composer(model_snapshot);
     auto const selected_line = std::ranges::find_if(frame, [](std::string const& line) {
       auto const visible = strip_sgr(line);
       return visible.find("›") != std::string::npos && visible.find("Diagnostic Local") != std::string::npos;
@@ -628,7 +632,7 @@ void run_tui_selector_tests()
                                                     .select_list = *explicit_reasoning_picker,
                                                     .width = 44,
                                                     .height = 8};
-    auto const frame = ava::tui::render_composer(frontend.frontend(), tiny_snapshot);
+    auto const frame = ava::tui::render_composer(tiny_snapshot);
     auto const selected_line = std::ranges::find_if(frame, [](std::string const& line) {
       auto const visible = strip_sgr(line);
       return visible.find("›") != std::string::npos && visible.find("High") != std::string::npos;
@@ -744,7 +748,7 @@ void run_tui_selector_tests()
                                                        .select_list = visible_sessions,
                                                        .width = width,
                                                        .height = height};
-    auto const frame = ava::tui::render_composer(frontend.frontend(), session_snapshot);
+    auto const frame = ava::tui::render_composer(session_snapshot);
     auto const selected_line = std::ranges::find_if(frame, [](std::string const& line) {
       auto const visible = strip_sgr(line);
       return visible.find("›") != std::string::npos && visible.find("Review branch") != std::string::npos;
@@ -830,16 +834,16 @@ void run_tui_selector_tests()
              archived_session_selector.subtitle.find("archived") != std::string::npos,
          "session selector hides archived sessions by default and can render them when explicitly requested");
 
-  auto const session_selector_frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                                //.provider = "openai",
-                                                                                                                //.model = "gpt-5.5",
-                                                                                                                .session_id = "session_beta",
-                                                                                                                .input = "composer behind session selector",
-                                                                                                                .status = "selecting session",
-                                                                                                                .transcript = {},
-                                                                                                                .select_list = recent_sessions,
-                                                                                                                .width = 96,
-                                                                                                                .height = 18});
+  auto const session_selector_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                           //.provider = "openai",
+                                                                                           //.model = "gpt-5.5",
+                                                                                           .session_id = "session_beta",
+                                                                                           .input = "composer behind session selector",
+                                                                                           .status = "selecting session",
+                                                                                           .transcript = {},
+                                                                                           .select_list = recent_sessions,
+                                                                                           .width = 96,
+                                                                                           .height = 18});
   expect(std::ranges::any_of(session_selector_frame, [](std::string const& line) { return strip_sgr(line).find("Select session") != std::string::npos; }) &&
              std::ranges::any_of(session_selector_frame,
                                  [](std::string const& line) {
@@ -851,16 +855,16 @@ void run_tui_selector_tests()
 
   auto hotkeys_view = ava::tui::hotkeys_select_list_view(ava::tui::default_key_bindings());
   hotkeys_view.query = "mode";
-  auto const hotkeys_frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                       //.provider = "openai",
-                                                                                                       //.model = "gpt-5.5",
-                                                                                                       .session_id = "session_test",
-                                                                                                       .input = "composer behind hotkeys",
-                                                                                                       .status = "hotkeys opened",
-                                                                                                       .transcript = {},
-                                                                                                       .select_list = hotkeys_view,
-                                                                                                       .width = 92,
-                                                                                                       .height = 18});
+  auto const hotkeys_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                  //.provider = "openai",
+                                                                                  //.model = "gpt-5.5",
+                                                                                  .session_id = "session_test",
+                                                                                  .input = "composer behind hotkeys",
+                                                                                  .status = "hotkeys opened",
+                                                                                  .transcript = {},
+                                                                                  .select_list = hotkeys_view,
+                                                                                  .width = 92,
+                                                                                  .height = 18});
   auto const mode_toggle_item = std::ranges::find_if(hotkeys_view.items, [](ava::tui::SelectListItemView const& item) { return item.value == "mode_toggle"; });
   expect(hotkeys_view.title == "Keybindings" && hotkeys_view.subtitle.find("$XDG_CONFIG_HOME/ava/keybinds.json") != std::string::npos &&
              hotkeys_view.subtitle.find("Enter drafts /keybindings set") != std::string::npos &&
@@ -882,16 +886,16 @@ void run_tui_selector_tests()
   if (!mode_toggle_matches.empty())
     mode_toggle_render_view.selected_item_index = mode_toggle_matches.front();
   auto const render_mode_toggle_width = [&](std::size_t width) {
-    return ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                     //.provider = "openai",
-                                                                                     //.model = "gpt-5.5",
-                                                                                     .session_id = "session_test",
-                                                                                     .input = "composer behind hotkeys",
-                                                                                     .status = "hotkeys opened",
-                                                                                     .transcript = {},
-                                                                                     .select_list = mode_toggle_render_view,
-                                                                                     .width = width,
-                                                                                     .height = 18});
+    return ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                //.provider = "openai",
+                                                                //.model = "gpt-5.5",
+                                                                .session_id = "session_test",
+                                                                .input = "composer behind hotkeys",
+                                                                .status = "hotkeys opened",
+                                                                .transcript = {},
+                                                                .select_list = mode_toggle_render_view,
+                                                                .width = width,
+                                                                .height = 18});
   };
   auto const mode_toggle_frame_80 = render_mode_toggle_width(80);
   auto const mode_toggle_frame_92 = render_mode_toggle_width(92);
@@ -983,16 +987,16 @@ void run_tui_selector_tests()
       result.push_back(item.label);
     return result;
   };
-  auto const settings_root_frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                             //.provider = "openai",
-                                                                                                             //.model = "gpt-5.5",
-                                                                                                             .session_id = "session_test",
-                                                                                                             .input = "",
-                                                                                                             .status = "settings opened",
-                                                                                                             .transcript = {},
-                                                                                                             .select_list = settings_root,
-                                                                                                             .width = 96,
-                                                                                                             .height = 20});
+  auto const settings_root_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                        //.provider = "openai",
+                                                                                        //.model = "gpt-5.5",
+                                                                                        .session_id = "session_test",
+                                                                                        .input = "",
+                                                                                        .status = "settings opened",
+                                                                                        .transcript = {},
+                                                                                        .select_list = settings_root,
+                                                                                        .width = 96,
+                                                                                        .height = 20});
   auto frame_contains = [](std::vector<std::string> const& frame, std::string_view text) {
     return std::ranges::any_of(frame, [&](std::string const& line) { return strip_sgr(line).find(text) != std::string::npos; });
   };
@@ -1054,16 +1058,16 @@ void run_tui_selector_tests()
 
     theme_filter.query = "light";
     theme_filter.selected_item_index = 1;
-    auto const filtered_frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                          //.provider = "openai",
-                                                                                                          //.model = "gpt-5.5",
-                                                                                                          .session_id = "session_test",
-                                                                                                          .input = "",
-                                                                                                          .status = "settings opened",
-                                                                                                          .transcript = {},
-                                                                                                          .select_list = theme_filter,
-                                                                                                          .width = 72,
-                                                                                                          .height = 10});
+    auto const filtered_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                     //.provider = "openai",
+                                                                                     //.model = "gpt-5.5",
+                                                                                     .session_id = "session_test",
+                                                                                     .input = "",
+                                                                                     .status = "settings opened",
+                                                                                     .transcript = {},
+                                                                                     .select_list = theme_filter,
+                                                                                     .width = 72,
+                                                                                     .height = 10});
     auto const filtered_selected_line =
         std::ranges::find_if(filtered_frame, [](std::string const& line) { return strip_sgr(line).find("Light") != std::string::npos; });
     auto const filtered_hit =
@@ -1093,16 +1097,16 @@ void run_tui_selector_tests()
       if (view.items.empty())
         continue;
       view.selected_item_index = view.items.size() - 1;
-      auto frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                             //.provider = "openai",
-                                                                                             //.model = "gpt-5.5",
-                                                                                             .session_id = "session_test",
-                                                                                             .input = "",
-                                                                                             .status = "settings opened",
-                                                                                             .transcript = {},
-                                                                                             .select_list = view,
-                                                                                             .width = 72,
-                                                                                             .height = height});
+      auto frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                        //.provider = "openai",
+                                                                        //.model = "gpt-5.5",
+                                                                        .session_id = "session_test",
+                                                                        .input = "",
+                                                                        .status = "settings opened",
+                                                                        .transcript = {},
+                                                                        .select_list = view,
+                                                                        .width = 72,
+                                                                        .height = height});
       auto const selected_label = view.items.back().label;
       auto const selected_line =
           std::ranges::find_if(frame, [&](std::string const& line) { return strip_sgr(line).find(selected_label) != std::string::npos; });
@@ -1422,16 +1426,16 @@ void run_tui_selector_tests()
     ava::tui::set_tui_config_theme(std::nullopt);
     auto const plain_settings_view =
         ava::tui::settings_select_list_view_for_section(frontend.frontend(), ava::tui::SettingsSection::Theme, make_settings_snapshot(), settings_key_bindings);
-    auto const plain_settings_frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                                //.provider = "openai",
-                                                                                                                //.model = "gpt-5.5",
-                                                                                                                .session_id = "session_test",
-                                                                                                                .input = "",
-                                                                                                                .status = "settings opened",
-                                                                                                                .transcript = {},
-                                                                                                                .select_list = plain_settings_view,
-                                                                                                                .width = 96,
-                                                                                                                .height = 20});
+    auto const plain_settings_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                           //.provider = "openai",
+                                                                                           //.model = "gpt-5.5",
+                                                                                           .session_id = "session_test",
+                                                                                           .input = "",
+                                                                                           .status = "settings opened",
+                                                                                           .transcript = {},
+                                                                                           .select_list = plain_settings_view,
+                                                                                           .width = 96,
+                                                                                           .height = 20});
     expect(
         std::ranges::any_of(plain_settings_view.items, [](ava::tui::SelectListItemView const& item) { return item.value == "theme:plain" && item.current; }) &&
             std::ranges::all_of(plain_settings_frame, [](std::string const& line) { return line.find("\x1b[") == std::string::npos; }),
@@ -1486,7 +1490,7 @@ void run_tui_selector_tests()
                                                .select_list = tall_picker,
                                                .width = 80,
                                                .height = height};
-    auto const frame = ava::tui::render_composer(frontend.frontend(), snapshot);
+    auto const frame = ava::tui::render_composer(snapshot);
     auto const selected_line = std::ranges::find_if(frame, [](std::string const& line) {
       auto const visible = strip_sgr(line);
       return visible.find("›") != std::string::npos && visible.find("alpha first line") != std::string::npos;
@@ -1634,7 +1638,7 @@ void run_tui_selector_tests()
   selector_screen_snapshot.select_list = jobs_selector;
   selector_screen_snapshot.width = 88;
   selector_screen_snapshot.height = 20;
-  auto const selector_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), selector_screen_snapshot));
+  auto const selector_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(selector_screen_snapshot));
   auto const priority_ref = [](std::string const& suffix) {
     auto const start = suffix.find("ref ");
     auto const end = start == std::string::npos ? start : suffix.find(" · ", start);
@@ -1656,7 +1660,7 @@ void run_tui_selector_tests()
   duplicate_snapshot.select_list = duplicate_selector;
   duplicate_snapshot.width = 88;
   duplicate_snapshot.height = 12;
-  auto const duplicate_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), duplicate_snapshot));
+  auto const duplicate_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(duplicate_snapshot));
   auto const duplicate_ref_0 = priority_ref(duplicate_selector.items[0].priority_suffix);
   auto const duplicate_ref_1 = priority_ref(duplicate_selector.items[1].priority_suffix);
   expect(duplicate_selector.items.size() == 2 && duplicate_selector.items[0].label == duplicate_selector.items[1].label &&
@@ -1720,7 +1724,7 @@ void run_tui_selector_tests()
   unsafe_selector_snapshot.select_list = unsafe_jobs_selector;
   unsafe_selector_snapshot.width = 80;
   unsafe_selector_snapshot.height = 16;
-  auto const unsafe_selector_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), unsafe_selector_snapshot));
+  auto const unsafe_selector_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(unsafe_selector_snapshot));
   expect(unsafe_selector_screen.find("<task>") == std::string::npos && unsafe_selector_screen.find("/tmp/") == std::string::npos &&
              unsafe_selector_screen.find("session_secret") == std::string::npos && unsafe_selector_screen.find("job_secret") == std::string::npos &&
              unsafe_jobs_selector.items.front().label == "Subagent" && unsafe_jobs_selector.items.front().priority_suffix.find("ref @") != std::string::npos,
@@ -1760,7 +1764,7 @@ void run_tui_selector_tests()
       owner_snapshot.select_list = *right_owner;
       owner_snapshot.width = 90;
       owner_snapshot.height = 18;
-      auto const owner_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), owner_snapshot));
+      auto const owner_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(owner_snapshot));
       expect(owner_screen.find("RAW SECRET PROMPT") == std::string::npos && owner_screen.find("<task>") == std::string::npos &&
                  owner_screen.find("/tmp/secret-child.jsonl") == std::string::npos && owner_screen.find("session_owner_secret") == std::string::npos &&
                  owner_screen.find(started ? started->job.identity.job_id : std::string{}) == std::string::npos,
@@ -1837,8 +1841,8 @@ void run_tui_selector_tests()
   std::vector<std::optional<std::uint64_t>> inspected_generations;
   std::string canceled_id;
   std::string promoted_id;
-  ava::tui::TuiRuntimeOptions controller_options;
-  tui_test_support::TuiFrontEndFixture controller_frontend(controller_options);
+  // Reuse the frontend fixture of this function: only one TuiFrontEndFixture can exist at a time.
+  tui_test_support::TuiFrontEndFixture& controller_frontend = frontend;
   controller_frontend.hooks().list_subagents = [&]() -> ava::core::Result<ava::tui::SelectListView> {
     ++list_calls;
     if (list_refresh_failure)
@@ -1887,7 +1891,7 @@ void run_tui_selector_tests()
     promoted_id = std::string(id);
     return promote_outcome;
   };
-  ava::tui::RuntimePresentationState controller_presentation(controller_frontend.frontend(), {});
+  ava::tui::RuntimePresentationState controller_presentation(*controller_frontend.frontend(), {});
   auto const& controller_snapshot = controller_presentation.screen();
   ava::tui::Composer controller_composer;
   controller_composer.replace_draft("parent draft");
@@ -1896,18 +1900,13 @@ void run_tui_selector_tests()
   controller_presentation.publish_transcript({{.label = "assistant", .text = "parent transcript"}});
   auto const parent_generation = controller_snapshot.transcript_generation;
   controller_presentation.publish_dimensions(40, 8);
-  // Discovery runs through the production timer registry; nothing waits, so it needs no wakeup.
-  ava::tui::TuiTimeoutHandler discovery_tui_timeout_handler;
-  ava::tui::RuntimeRenderer workspace_renderer(discovery_tui_timeout_handler, controller_frontend.frontend(), controller_presentation, controller_composer);
+  ava::tui::RuntimeRenderer workspace_renderer(tui_test_support::ignore_frame_due, controller_presentation, controller_composer);
   ava::tui::SelectorHost selectors(controller_presentation);
-  ava::tui::SubagentsDialog subagents_dialog(*controller_frontend.frontend(), controller_presentation, selectors);
-  subagents_dialog.create_timers(discovery_tui_timeout_handler);
+  // Every subagents_dialog.refresh() below stands for one change notification (TuiSession::subagents_changed).
+  ava::tui::SubagentsDialog subagents_dialog(controller_presentation, selectors);
   using WorkspaceClock = ava::tui::SubagentsDialog::Clock;
-  // Put discovery far beyond real paint time, with room for all offsets and
-  // repeat advancement. Even a slow paint cannot hide an erroneous new frame
-  // deadline beyond the synthetic no-redraw probe.
   auto const time_zero = WorkspaceClock::time_point::max() - std::chrono::seconds(10);
-  expect(subagents_dialog.open(time_zero) && subagents_dialog.job_list_active() && list_calls == 1,
+  expect(subagents_dialog.open() && subagents_dialog.job_list_active() && list_calls == 1,
          "shared subagent controller opens the selector without changing the parent composer state");
   ava::tui::InputEvent type_query;
   type_query.key = ava::tui::terminal::Key::Character;
@@ -1924,16 +1923,7 @@ void run_tui_selector_tests()
              controller_snapshot.subagent_inspector->launch_detail == "GPT-5.6 Terra · thinking default",
          "selector Enter opens the owner-bound frozen frame with launch metadata using hidden job identity");
   current_new_launch = "GPT-5.6 Luna · thinking default";
-  discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(149));
-  expect(inspect_calls == 1 && list_calls == 1, "subagent workspace never polls faster than 150ms");
-  discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(150));
-  // R7: timer dispatch must leave frontend reads for application servicing.
-  expect(inspect_calls == 1 && list_calls == 1 && subagents_dialog.known_generation() == std::optional<std::uint64_t>{1} &&
-             controller_snapshot.subagent_inspector && controller_snapshot.subagent_inspector->messages.size() == 1 &&
-             controller_snapshot.subagent_inspector->launch_detail == "GPT-5.6 Terra · thinking default",
-         "workspace timer leaves frontend reads and published content for application servicing");
-  expect(subagents_dialog.service_if_due() && workspace_renderer.request_render(),
-         "application servicing refreshes the changed workspace and schedules its frame");
+  expect(subagents_dialog.refresh() && workspace_renderer.request_render(), "a change notification refreshes the changed workspace and schedules its frame");
   expect(inspect_calls == 2 && list_calls == 2 && inspected_generations.back() == std::optional<std::uint64_t>{1} &&
              subagents_dialog.known_generation() == std::optional<std::uint64_t>{2} && controller_snapshot.subagent_inspector &&
              controller_snapshot.subagent_inspector->messages.size() == 2 &&
@@ -1951,22 +1941,14 @@ void run_tui_selector_tests()
   auto paged_up = subagents_dialog.handle_input(page_up);
   expect(paged_up.changed && controller_snapshot.subagent_inspector && before_page >= controller_snapshot.subagent_inspector->scroll_offset + 5,
          "workspace PageUp scrolls exactly five rendered rows within bounds");
-  // Finish prior invalidation so a not-modified discovery must leave no new
-  // frame timer due before the next 150 ms discovery deadline.
-  expect(workspace_renderer.paint_for_handoff(), "workspace paints its prior update before checking unchanged discovery");
+  // Finish the prior update, so that the unchanged refresh below starts from a painted frame.
+  expect(workspace_renderer.paint_for_handoff(), "workspace paints its prior update before checking an unchanged refresh");
   auto const unchanged_generation = subagents_dialog.known_generation();
-  discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(300));
-  expect(inspect_calls == 2 && list_calls == 2 && subagents_dialog.known_generation() == unchanged_generation,
-         "unchanged discovery also waits for application servicing");
-  expect(!subagents_dialog.service_if_due(), "unchanged workspace servicing does not ask Session for a frame");
-  expect(!discovery_tui_timeout_handler.has_due_work(time_zero + std::chrono::milliseconds(300)) &&
-             subagents_dialog.known_generation() == unchanged_generation && inspect_calls == 3 &&
-             inspected_generations.back() == std::optional<std::uint64_t>{2},
-         "not-modified inspector polls retain the frozen frame without requesting redraw");
+  expect(!subagents_dialog.refresh(), "an unchanged workspace refresh does not ask Session for a frame");
+  expect(subagents_dialog.known_generation() == unchanged_generation && inspect_calls == 3 && inspected_generations.back() == std::optional<std::uint64_t>{2},
+         "not-modified inspector reads retain the frozen frame without requesting redraw");
   list_refresh_failure = true;
-  discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(450));
-  expect(subagents_dialog.service_if_due() && workspace_renderer.request_render(),
-         "application servicing publishes and schedules a newly unavailable workspace");
+  expect(subagents_dialog.refresh() && workspace_renderer.request_render(), "a refresh publishes and schedules a newly unavailable workspace");
   expect(controller_snapshot.subagent_inspector && controller_snapshot.subagent_inspector->refresh_unavailable &&
              controller_snapshot.subagent_inspector->messages.size() == 2 && inspect_calls == 3,
          "metadata refresh failures retain the frozen child frame and expose only a fixed unavailable state");
@@ -1977,8 +1959,7 @@ void run_tui_selector_tests()
   expect(refresh_failure_screen.find("Live refresh unavail") != std::string::npos && refresh_failure_screen.find("private backend detail") == std::string::npos,
          "poll failure rendering is truthful and sanitized");
   list_refresh_failure = false;
-  discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(600));
-  expect(subagents_dialog.service_if_due() && workspace_renderer.request_render(), "application servicing publishes and schedules workspace recovery");
+  expect(subagents_dialog.refresh() && workspace_renderer.request_render(), "a refresh publishes and schedules workspace recovery");
   expect(controller_snapshot.subagent_inspector && !controller_snapshot.subagent_inspector->refresh_unavailable && inspect_calls == 4,
          "a successful metadata and known-generation refresh clears transient unavailable state");
   ava::tui::InputEvent escape_workspace;
@@ -2044,35 +2025,17 @@ void run_tui_selector_tests()
              control_screen.find("secret/path") == std::string::npos && control_screen.find("job-old") == std::string::npos &&
              control_screen.find("PermissionDenied") == std::string::npos && control_screen.find("Cancel requested") == std::string::npos,
          "workspace control failures stay sanitized, use fixed notices, and never leak backend text or ids");
-  // Closing must retire a pending read so later application passes cannot
-  // refresh a closed view or carry that work into a newly opened selector.
+  // A closed dialog ignores change notifications: it reads nothing and asks for no frame.
   auto const reads_before_close = list_calls;
-  discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(750));
-  expect(list_calls == reads_before_close, "pending workspace discovery does not read before close");
   static_cast<void>(subagents_dialog.handle_input(escape_workspace));
   static_cast<void>(subagents_dialog.handle_input(escape_workspace));
-  expect(!subagents_dialog.service_if_due() && list_calls == reads_before_close,
-         "closing clears pending workspace discovery without another frontend read");
+  expect(!subagents_dialog.refresh() && list_calls == reads_before_close, "a change notification after closing does not read the frontend");
   expect(!subagents_dialog.active() && controller_snapshot.input == "parent draft" && controller_snapshot.status == "parent status" &&
              controller_snapshot.transcript_generation == parent_generation && controller_snapshot.transcript.size() == 1,
          "closing the shared workspace restores the exact parent draft, status, transcript, and generation");
 
-  // Several elapsed ticks represent one pending refresh. Reopening starts a new
-  // cadence and must not inherit work from the retired inspector.
-  expect(subagents_dialog.open(time_zero + std::chrono::milliseconds(800)), "workspace selector reopens after pending discovery was cleared");
-  auto const reads_after_reopen = list_calls;
-  expect(!subagents_dialog.service_if_due() && list_calls == reads_after_reopen, "reopening does not replay the prior pending read");
-  discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(950));
-  discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(1100));
-  expect(list_calls == reads_after_reopen, "multiple timer ticks only mark one workspace refresh due");
-  expect(!subagents_dialog.service_if_due() && list_calls == reads_after_reopen + 1,
-         "one application pass coalesces pending ticks and preserves the unchanged selector");
-  expect(!subagents_dialog.service_if_due() && list_calls == reads_after_reopen + 1, "consumed workspace discovery cannot run twice without another tick");
-  // Reopening an already open selector must clear a pending tick as well.
-  discovery_tui_timeout_handler.expire(time_zero + std::chrono::milliseconds(1250));
-  expect(subagents_dialog.open(time_zero + std::chrono::milliseconds(1300)), "workspace can replace its selector while discovery is pending");
-  auto const reads_after_replace = list_calls;
-  expect(!subagents_dialog.service_if_due() && list_calls == reads_after_replace, "new selector ownership discards the older due tick");
+  expect(subagents_dialog.open(), "workspace selector reopens after it was closed");
+  expect(subagents_dialog.open(), "workspace can replace its open selector");
   subagents_dialog.close();
 
   auto prompt_precedence_snapshot = ava::tui::ComposerSnapshot{};
@@ -2088,7 +2051,7 @@ void run_tui_selector_tests()
   prompt_precedence_snapshot.question_prompt = std::move(prompt_view);
   prompt_precedence_snapshot.width = 64;
   prompt_precedence_snapshot.height = 16;
-  auto const prompt_precedence_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), prompt_precedence_snapshot));
+  auto const prompt_precedence_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(prompt_precedence_snapshot));
   expect(prompt_precedence_screen.find("Continue parent prompt?") != std::string::npos &&
              prompt_precedence_screen.find("Committed result line.") == std::string::npos,
          "question prompts render ahead of the jobs workspace");
@@ -2102,8 +2065,7 @@ void run_tui_selector_tests()
   permission_precedence_snapshot.permission_prompt = std::move(permission_view);
   permission_precedence_snapshot.width = 64;
   permission_precedence_snapshot.height = 16;
-  auto const permission_precedence_screen =
-      tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), permission_precedence_snapshot));
+  auto const permission_precedence_screen = tui_test_support::join_visible_lines(ava::tui::render_composer(permission_precedence_snapshot));
   expect(permission_precedence_screen.find("Permission required") != std::string::npos &&
              permission_precedence_screen.find("Committed result line.") == std::string::npos,
          "permission prompts render ahead of the jobs workspace");
@@ -2134,7 +2096,7 @@ void run_tui_selector_tests()
     short_snapshot.select_list = view;
     short_snapshot.width = 48;
     short_snapshot.height = 8;
-    auto frame = ava::tui::render_composer(frontend.frontend(), short_snapshot);
+    auto frame = ava::tui::render_composer(short_snapshot);
     expect(std::ranges::any_of(frame, [](std::string const& line) { return strip_sgr(line).find("Startup overview") != std::string::npos; }) &&
                std::ranges::any_of(frame, [](std::string const& line) { return strip_sgr(line).find("Mode") != std::string::npos; }),
            "overview select-list remains usable at short heights");
@@ -2146,7 +2108,7 @@ void run_tui_selector_tests()
     hit_snapshot.select_list = view;
     hit_snapshot.width = 48;
     hit_snapshot.height = 12;
-    auto const hit_frame = ava::tui::render_composer(frontend.frontend(), hit_snapshot);
+    auto const hit_frame = ava::tui::render_composer(hit_snapshot);
     auto const mode_line = std::ranges::find_if(hit_frame, [](std::string const& line) { return strip_sgr(line).find("Mode") != std::string::npos; });
     expect(mode_line != hit_frame.end(), "overview short frame exposes a Mode row for hit-testing");
     if (mode_line != hit_frame.end())

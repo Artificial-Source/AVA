@@ -516,43 +516,17 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     send_literal(tmux_exe, session, "!pwd")
     wait_for(tmux_exe, session, r"│  !pwd(?:\s|$)", "bang shell command draft")
     send_keys(tmux_exe, session, "Enter")
-    bang_permission = wait_for(
-        tmux_exe,
-        session,
-        r"(?s)! Permission required.*Shell command.*\$ pwd.*risk critical.*› Reject.*Allow once",
-        "bang shell critical permission",
-    )
-    bang_dimensions = tmux(
-        tmux_exe, "display-message", "-p", "-t", session, "#{window_width},#{window_height}"
-    ).stdout.strip()
-    bang_lines = bang_permission.splitlines()
-    if (
-        bang_dimensions != "120,36"
-        or len(bang_lines) != 36
-        or any(len(line) > 120 for line in bang_lines)
-        or "reason " not in bang_permission
-        or "permreq_" in bang_permission
-        or "[" in bang_permission
-        or "]" in bang_permission
-        or "---" in bang_permission
-        or "Always allow" in bang_permission
-        or ("Always reject" not in bang_permission and "Never" not in bang_permission)
-        or "\x1b" in bang_permission
-        or any(ord(character) < 32 and character != "\n" for character in bang_permission)
-    ):
-        raise RuntimeError(
-            f"raw ! shell helper did not render a clean one-shot shell permission dock at 120x36\nscreen:\n{bang_permission}"
-        )
-    send_keys(tmux_exe, session, "A", "Enter")
+    # The user typed the command, so it runs without a permission prompt; the command and its bash tool card
+    # are appended to the transcript.
     bang_shell = wait_for(
         tmux_exe,
         session,
-        r"(?s)Command !.*exit: 0",
-        "allowed bang shell helper command output",
+        r"(?s)› !pwd.*bash · exit 0.*output:.*workspace",
+        "bang shell command and its tool card in the transcript",
         timeout=30.0,
     )
-    if "Permission required" in bang_shell or "PERMISSION REQUIRED" in bang_shell or "!pwd" in bang_shell:
-        raise RuntimeError(f"allowed ! shell helper leaked its invocation or left its permission prompt open\nscreen:\n{bang_shell}")
+    if "Permission required" in bang_shell or "PERMISSION REQUIRED" in bang_shell:
+        raise RuntimeError(f"! shell helper asked for permission to run the user's own command\nscreen:\n{bang_shell}")
 
     # After path/reference proofs, seed one durable rule and prove explain completions lead with the
     # human summary while selection still drafts the exact permrule id (no raw id / [complete] chrome).

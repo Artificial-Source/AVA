@@ -120,18 +120,18 @@ void apply_session_start(ava::tui::TuiEventState& state, ava::core::Mode mode, s
 [[nodiscard]] std::vector<std::string> render_processing_with_event_activity(ava::tui::TuiEventState const& state)
 {
   tui_test_support::TuiFrontEndFixture frontend;
-  return ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                   //.provider = "openai",
-                                                                                   //.model = "gpt-5.5",
-                                                                                   .session_id = "session_test",
-                                                                                   .input = "",
-                                                                                   .status = "thinking...",
-                                                                                   .processing = true,
-                                                                                   .active_run_hint = ava::tui::ActiveRunHint{.interrupt = "Esc"},
-                                                                                   .transcript = {},
-                                                                                   .width = 88,
-                                                                                   .height = 12,
-                                                                                   .sidebar = ava::tui::SidebarSnapshot{.activity = state.activity}});
+  return ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                              //.provider = "openai",
+                                                              //.model = "gpt-5.5",
+                                                              .session_id = "session_test",
+                                                              .input = "",
+                                                              .status = "thinking...",
+                                                              .processing = true,
+                                                              .active_run_hint = ava::tui::ActiveRunHint{.interrupt = "Esc"},
+                                                              .transcript = {},
+                                                              .width = 88,
+                                                              .height = 12,
+                                                              .sidebar = ava::tui::SidebarSnapshot{.activity = state.activity}});
 }
 
 [[nodiscard]] ava::event::RetryPayload sample_retry_payload(std::size_t remaining_ms = 0)
@@ -331,15 +331,15 @@ void test_tui_event_state_reduces_runtime_events()
              ava::tui::to_plain_text(reasoning_state.transcript[0].thinking_model) == "checking options",
          "tui event state commits reasoning and answer as one assistant transcript item");
 
-  auto const thinking_render = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                         //.provider = "openai",
-                                                                                                         //.model = "gpt-5.5",
-                                                                                                         .session_id = "session_test",
-                                                                                                         .input = "",
-                                                                                                         .status = "ready",
-                                                                                                         .transcript = reasoning_state.transcript,
-                                                                                                         .width = 60,
-                                                                                                         .height = 10});
+  auto const thinking_render = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                    //.provider = "openai",
+                                                                                    //.model = "gpt-5.5",
+                                                                                    .session_id = "session_test",
+                                                                                    .input = "",
+                                                                                    .status = "ready",
+                                                                                    .transcript = reasoning_state.transcript,
+                                                                                    .width = 60,
+                                                                                    .height = 10});
   expect(std::ranges::any_of(thinking_render, [](std::string const& line) { return strip_sgr(line).find("Thinking: checking options") != std::string::npos; }),
          "tui renders reasoning content as an inline thinking transcript block with a stable prefix");
   expect(std::ranges::any_of(thinking_render,
@@ -357,16 +357,16 @@ void test_tui_event_state_reduces_runtime_events()
          "tui transcript role headers stay hidden for compact chat rendering");
   expect(std::ranges::none_of(thinking_render, [](std::string const& line) { return strip_sgr(line).find("╭─ Thinking") != std::string::npos; }),
          "tui thinking transcript block avoids the normal boxed message header");
-  auto const hidden_thinking_render = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                                //.provider = "openai",
-                                                                                                                //.model = "gpt-5.5",
-                                                                                                                .session_id = "session_test",
-                                                                                                                .input = "",
-                                                                                                                .status = "ready",
-                                                                                                                .transcript = reasoning_state.transcript,
-                                                                                                                .width = 60,
-                                                                                                                .height = 10,
-                                                                                                                .thinking_visible = false});
+  auto const hidden_thinking_render = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                           //.provider = "openai",
+                                                                                           //.model = "gpt-5.5",
+                                                                                           .session_id = "session_test",
+                                                                                           .input = "",
+                                                                                           .status = "ready",
+                                                                                           .transcript = reasoning_state.transcript,
+                                                                                           .width = 60,
+                                                                                           .height = 10,
+                                                                                           .thinking_visible = false});
   expect(std::ranges::none_of(hidden_thinking_render,
                               [](std::string const& line) { return strip_sgr(line).find("Thinking: checking options") != std::string::npos; }) &&
              std::ranges::any_of(hidden_thinking_render, [](std::string const& line) { return strip_sgr(line).find("answer") != std::string::npos; }),
@@ -378,15 +378,15 @@ void test_tui_event_state_reduces_runtime_events()
   redacted_reasoning_payload.reasoning_redacted = true;
   ava::tui::apply_runtime_event(redacted_reasoning_state, reasoning_delta_event(redacted_reasoning_payload));
   auto redacted_snapshot = ava::tui::event_state_transcript_snapshot(redacted_reasoning_state);
-  auto const redacted_render = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                         //.provider = "openai",
-                                                                                                         //.model = "gpt-5.5",
-                                                                                                         .session_id = "session_test",
-                                                                                                         .input = "",
-                                                                                                         .status = "ready",
-                                                                                                         .transcript = redacted_snapshot,
-                                                                                                         .width = 60,
-                                                                                                         .height = 10});
+  auto const redacted_render = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                    //.provider = "openai",
+                                                                                    //.model = "gpt-5.5",
+                                                                                    .session_id = "session_test",
+                                                                                    .input = "",
+                                                                                    .status = "ready",
+                                                                                    .transcript = redacted_snapshot,
+                                                                                    .width = 60,
+                                                                                    .height = 10});
   expect(
       redacted_snapshot.size() == 1 && redacted_snapshot[0].thinking == "[reasoning redacted]" &&
           std::ranges::none_of(redacted_render, [](std::string const& line) { return strip_sgr(line).find("provider-private-secret") != std::string::npos; }),
@@ -786,15 +786,15 @@ void test_tui_event_state_reduces_runtime_events()
   permission_tool_context.correlation_id = "call_permission_tool";
   ava::tui::apply_runtime_event(permission_tool_state, permission_tool_result, permission_tool_context);
   auto permission_tool_snapshot = ava::tui::event_state_transcript_snapshot(permission_tool_state);
-  auto const permission_tool_render = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                                //.provider = "openai",
-                                                                                                                //.model = "gpt-5.5",
-                                                                                                                .session_id = "session_test",
-                                                                                                                .input = "",
-                                                                                                                .status = "ready",
-                                                                                                                .transcript = permission_tool_snapshot,
-                                                                                                                .width = 90,
-                                                                                                                .height = 18});
+  auto const permission_tool_render = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                           //.provider = "openai",
+                                                                                           //.model = "gpt-5.5",
+                                                                                           .session_id = "session_test",
+                                                                                           .input = "",
+                                                                                           .status = "ready",
+                                                                                           .transcript = permission_tool_snapshot,
+                                                                                           .width = 90,
+                                                                                           .height = 18});
   expect(permission_tool_snapshot.size() == 1 && permission_tool_snapshot.back().tool && permission_tool_snapshot.back().tool->permissions.size() == 1 &&
              permission_tool_snapshot.back().tool->permissions[0].permission_request_id == "permreq_push" &&
              permission_tool_snapshot.back().tool->permissions[0].decision == "deny" && permission_tool_snapshot.back().tool->permissions[0].risk == "high" &&
@@ -1076,27 +1076,27 @@ void test_tui_event_state_reduces_runtime_events()
              streaming_error_state.transcript[1].text.find("output: event:") == std::string::npos,
          "tui event state commits partial assistant text before compact provider error messages");
   auto const collapsed_streaming_error =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .transcript = ava::tui::event_state_transcript_snapshot(streaming_error_state),
-                                                                                .width = 88,
-                                                                                .height = 12,
-                                                                                .tool_presentation = ava::tui::ToolPresentation::Compact});
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "ready",
+                                                           .transcript = ava::tui::event_state_transcript_snapshot(streaming_error_state),
+                                                           .width = 88,
+                                                           .height = 12,
+                                                           .tool_presentation = ava::tui::ToolPresentation::Compact});
   auto const expanded_streaming_error =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .transcript = ava::tui::event_state_transcript_snapshot(streaming_error_state),
-                                                                                .width = 88,
-                                                                                .height = 16,
-                                                                                .tool_presentation = ava::tui::ToolPresentation::Expanded});
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "ready",
+                                                           .transcript = ava::tui::event_state_transcript_snapshot(streaming_error_state),
+                                                           .width = 88,
+                                                           .height = 16,
+                                                           .tool_presentation = ava::tui::ToolPresentation::Expanded});
   expect(std::ranges::any_of(collapsed_streaming_error, [](std::string const& line) { return strip_sgr(line).find("partial answer") != std::string::npos; }) &&
              std::ranges::any_of(collapsed_streaming_error,
                                  [](std::string const& line) { return strip_sgr(line).find("! provider: curl transport failed") != std::string::npos; }) &&
@@ -1196,16 +1196,15 @@ void test_tui_event_state_reduces_runtime_events()
                                           activity.detail == "retry completed";
                                  }),
          "tui event state renders backend retry, retry countdown, and compaction markers with backend-provided detail");
-  auto const compaction_render =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .transcript = ava::tui::event_state_transcript_snapshot(lifecycle_state),
-                                                                                .width = 88,
-                                                                                .height = 12});
+  auto const compaction_render = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                      //.provider = "openai",
+                                                                                      //.model = "gpt-5.5",
+                                                                                      .session_id = "session_test",
+                                                                                      .input = "",
+                                                                                      .status = "ready",
+                                                                                      .transcript = ava::tui::event_state_transcript_snapshot(lifecycle_state),
+                                                                                      .width = 88,
+                                                                                      .height = 12});
   expect(std::ranges::any_of(compaction_render,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -1334,26 +1333,26 @@ void test_tui_event_state_reduces_runtime_events()
     ava::tui::apply_runtime_event(live_state, event);
     ava::tui::apply_runtime_event(context_state, event, parity_context);
   }
-  auto const live_render = tui_test_support::plain_lines(
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .transcript = ava::tui::event_state_transcript_snapshot(live_state),
-                                                                                .width = 72,
-                                                                                .height = 20}));
-  auto const context_render = tui_test_support::plain_lines(
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .transcript = ava::tui::event_state_transcript_snapshot(context_state),
-                                                                                .width = 72,
-                                                                                .height = 20}));
+  auto const live_render =
+      tui_test_support::plain_lines(ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                         //.provider = "openai",
+                                                                                         //.model = "gpt-5.5",
+                                                                                         .session_id = "session_test",
+                                                                                         .input = "",
+                                                                                         .status = "ready",
+                                                                                         .transcript = ava::tui::event_state_transcript_snapshot(live_state),
+                                                                                         .width = 72,
+                                                                                         .height = 20}));
+  auto const context_render =
+      tui_test_support::plain_lines(ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                         //.provider = "openai",
+                                                                                         //.model = "gpt-5.5",
+                                                                                         .session_id = "session_test",
+                                                                                         .input = "",
+                                                                                         .status = "ready",
+                                                                                         .transcript = ava::tui::event_state_transcript_snapshot(context_state),
+                                                                                         .width = 72,
+                                                                                         .height = 20}));
   expect(live_render == context_render && context_state.active_run_id == "run_1" && context_state.active_turn_id == "turn_1" &&
              context_state.active_message_id == "message_1" && context_state.active_request_id == "request_1" &&
              context_state.active_correlation_id == "correlation_1" && context_state.current_mode == ava::core::Mode::Plan &&
@@ -1657,7 +1656,7 @@ void test_tui_active_nonblocking_command_lane()
 void test_tui_selector_authority_dispatch_paints_before_callback()
 {
   tui_test_support::TuiFrontEndFixture frontend;
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   auto const& snapshot = presentation.screen();
   ava::tui::Composer composer;
   ava::tui::SelectorHost selectors(presentation);
@@ -2157,7 +2156,6 @@ void test_tui_retry_activity_settles_and_restores_contextual_hint()
 // Protect todo projection through both streamed events and committed snapshot hydration.
 void test_tui_todowrite_event_state_and_snapshot_hydration()
 {
-  tui_test_support::TuiFrontEndFixture frontend;
   auto const success_json =
       R"({"schema_version":1,"tool":"todowrite","ok":true,"todos":[{"id":"a","content":"First","status":"completed"},{"id":"b","content":"Second","status":"in_progress"},{"id":"c","content":"Third","status":"pending"}],"counts":{"total":3,"pending":1,"in_progress":1,"completed":1}})";
   auto make_todo_payload = [](std::string text, std::string call_id, std::string result_json, std::string status) {
@@ -2193,7 +2191,7 @@ void test_tui_todowrite_event_state_and_snapshot_hydration()
 
   tui_test_support::TuiFrontEndFixture options_frontend;
   options_frontend.seed_committed_todos({ava::agent::TodoItem{.id = "seed", .content = "Hydrated", .status = ava::agent::TodoStatus::Pending}});
-  ava::tui::RuntimePresentationState presentation(options_frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*options_frontend.frontend(), {});
   expect(presentation.sidebar().todos.size() == 1 && presentation.sidebar().todos.front().id == "seed",
          "committed backend todos hydrate the sidebar at startup");
   options_frontend.seed_committed_todos({ava::agent::TodoItem{.id = "switched", .content = "After switch", .status = ava::agent::TodoStatus::InProgress}});
@@ -2269,7 +2267,7 @@ void test_runtime_initialization_preserves_local_and_retained_inputs()
   options.app_version = "boundary-test-version";
   options.initial_transcript = {{.label = "ava", .text = "onboarding instructions"}};
   tui_test_support::TuiFrontEndFixture frontend(options);
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), "keybinding load warning");
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), "keybinding load warning");
   expect(presentation.sidebar().version == "boundary-test-version" && presentation.screen().status == "keybinding load warning" &&
              presentation.screen().transcript.size() == 1 && presentation.screen().transcript.front().text == "onboarding instructions",
          "immutable version, startup diagnostics and retained onboarding content survive initialization without backend-state transport");

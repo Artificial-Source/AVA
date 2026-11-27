@@ -308,7 +308,7 @@ class EnqueueDeadline final
 {
  public:
   // Timer dispatch records timeout without running any coordinator operation.
-  void expire(ava::tui::TuiTimeoutHandler::Clock::time_point) { expired_ = true; }
+  void expire() { expired_ = true; }
   // TUI-only observation after actual loop waiting and timer service.
   [[nodiscard]] bool expired() const { return expired_; }
   // Internal-linkage timer targets have no generated printer.
@@ -325,9 +325,9 @@ class PromptFixture final
  public:
   // Bind real UI owners before enabling the worker-facing resolver APIs.
   PromptFixture()
-      : presentation_(frontend_.frontend(), {}),
-        renderer_(event_loop_.tui_timeout_handler(), frontend_.frontend(), presentation_, composer_),
-        coordinator_(*frontend_.frontend(), presentation_, grants_, renderer_, event_loop_.tui_timeout_handler(), event_loop_.wakeup())
+      : presentation_(*frontend_.frontend(), {}),
+        renderer_(tui_test_support::ignore_frame_due, presentation_, composer_),
+        coordinator_(presentation_, grants_, renderer_, event_loop_.wakeup())
   {
     coordinator_.open_admission();
   }
@@ -340,8 +340,9 @@ class PromptFixture final
   {
     auto& tui_timeout_handler = event_loop_.tui_timeout_handler();
     EnqueueDeadline deadline;
-    auto timeout = tui_timeout_handler.create_timer(deadline, &EnqueueDeadline::expire);
-    timeout.arm_after(kGuard);
+    // Ends the wait when no enqueue notification arrives in time; destroyed (and stopped) before deadline.
+    ava::tui::TuiTimer timeout([&deadline]() { deadline.expire(); });
+    timeout.start(kGuard);
     event_loop_.wait();
     tui_timeout_handler.expire(std::chrono::steady_clock::now());
     return !deadline.expired() && !event_loop_.terminal_hangup() && !event_loop_.terminal_error() && coordinator_.has_pending_requests();
@@ -350,10 +351,10 @@ class PromptFixture final
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
-  // Must precede every owner registering a member timer.
-  tui_test_support::TuiEventLoopFixture event_loop_;
-  // Backend/frontend session ownership outlives its display projection and renderer.
+  // Backend/frontend session ownership outlives its display projection and renderer; also owns the timeout handler.
   tui_test_support::TuiFrontEndFixture frontend_;
+  // Must precede every owner registering a member timer.
+  tui_test_support::TuiEventLoopFixture event_loop_{frontend_.tui_timeout_handler()};
   // TUI-only projection borrowed by both renderer and coordinator.
   ava::tui::RuntimePresentationState presentation_;
   // TUI-only editor borrowed until renderer destruction.

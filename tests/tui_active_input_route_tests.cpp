@@ -236,8 +236,6 @@ void run_tui_active_input_route_tests()
   auto& terminal_context = ava::core::Application::instance().terminal_context();
   static_cast<void>(ava::tui::terminal::Context::resizeterm(24, 120));
   auto descriptors = make_active_input_pipe();
-  tui_test_support::TuiEventLoopFixture event_loop(descriptors.first.get());
-  ava::tui::TuiTimeoutHandler& tui_timeout_handler = event_loop.tui_timeout_handler();
   std::vector<std::string> follow_ups;
   std::promise<void> finish_run;
   auto run_release = finish_run.get_future().share();
@@ -249,6 +247,8 @@ void run_tui_active_input_route_tests()
     transcript += "\nretained line " + std::to_string(line);
   options.initial_transcript = {{.label = "ava", .text = std::move(transcript)}};
   tui_test_support::TuiFrontEndFixture frontend(std::move(options));
+  // The real loop uses the timeout handler of the frontend.
+  tui_test_support::TuiEventLoopFixture event_loop(frontend.tui_timeout_handler(), descriptors.first.get());
   // Queue acceptance is synchronous on the TUI thread. The vector precedes the
   // frontend and run, so each copied pointer remains valid until their hooks retire.
   frontend.hooks().create_active_run_queues = [follow_ups = &follow_ups](ava::event::EventEnvelopeSink) {
@@ -271,33 +271,30 @@ void run_tui_active_input_route_tests()
   };
 
   // Explicit local construction follows production borrowing order; no test owner bundle escapes this function.
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   presentation.publish_visible_sidebar(presentation.sidebar());
   ava::tui::PendingAttachments attachments(presentation);
   ava::tui::TuiSessionGrantRegistry grants;
   ava::tui::Composer composer;
-  ava::tui::RuntimeRenderer renderer(tui_timeout_handler, frontend.frontend(), presentation, composer);
-  ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, composer, renderer);
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer);
+  ava::tui::RuntimeNavigationController navigation(presentation, composer, renderer);
   ava::tui::SelectorHost selectors(presentation);
   ava::tui::TranscriptSearchController search(presentation, renderer, navigation, selectors);
   ava::tui::SessionSelector sessions(*frontend.frontend(), presentation, selectors, renderer, terminal_context);
-  ava::tui::RuntimePromptCoordinator prompts(*frontend.frontend(), presentation, grants, renderer, tui_timeout_handler, event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator prompts(presentation, grants, renderer, event_loop.wakeup());
   ava::tui::RuntimePromptStashController stash(presentation, composer, renderer, selectors, frontend.frontend()->key_bindings(), attachments);
-  ava::tui::RuntimePluginUiCoordinator plugin_ui(tui_timeout_handler, event_loop.wakeup(), presentation);
+  ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
   ava::tui::RuntimeActionController actions(*frontend.frontend(), presentation, composer, renderer, selectors, sessions, attachments);
-  actions.create_timers(tui_timeout_handler);
-  ava::tui::SubagentsDialog workspace(*frontend.frontend(), presentation, selectors);
-  workspace.create_timers(tui_timeout_handler);
+  ava::tui::SubagentsDialog workspace(presentation, selectors);
   ava::tui::SessionTransitionCoordinator transitions(presentation, composer, renderer, search, workspace, selectors, attachments, grants);
   ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, search, {});
-  mermaid.create_timers(tui_timeout_handler, event_loop.wakeup());
-  ava::tui::ActiveRun active_run(tui_timeout_handler, event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompts, plugin_ui, search, workspace,
-                                 transitions, mermaid, attachments, terminal_context);
+  mermaid.register_completion_notifier(event_loop.wakeup());
+  ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompts, plugin_ui, search, workspace, transitions, mermaid,
+                                 attachments, terminal_context);
   // This guard is destroyed before ActiveRun, including failed setup and assertion unwinding, so joining cannot strand the worker.
   auto release_run = at_scope_end([&finish_run] { finish_run.set_value(); });
   ava::tui::CommandOutput command_output(presentation);
-  ava::tui::ActiveRunInput input(*frontend.frontend(), presentation, composer, renderer, stash, navigation, actions, search, workspace, active_run,
-                                 command_output, terminal_context);
+  ava::tui::ActiveRunInput input(presentation, composer, renderer, stash, navigation, actions, search, workspace, active_run, command_output, terminal_context);
   if (!ava::tests::require(active_run.start("keep the fake active run open"), "active input fixture starts its real lifecycle owner"))
     return;
   if (!ava::tests::require(renderer.paint_ready_frame(), "active input fixture paints its initial transcript layout"))

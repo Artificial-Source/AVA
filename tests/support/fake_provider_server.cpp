@@ -651,6 +651,17 @@ ProviderResponse response_for(std::string_view scenario, int request_index, std:
   {
     return ProviderResponse{.body = request_index == 0 ? terminal_tool_body() : text_body("after ACP terminal")};
   }
+  if (scenario == "bash-permission-tool")
+  {
+    // The model asks twice to run a critical command: the first call shows the permission dock,
+    // the second runs into the rule that the user remembered while denying the first.
+    if (request_index == 0 || request_index == 2)
+    {
+      return ProviderResponse{.body = tool_body("call_push_" + std::to_string(request_index / 2 + 1), "bash",
+                                                R"({"command":"git push origin main","timeout_ms":5000,"max_lines":20})")};
+    }
+    return ProviderResponse{.body = text_body(request_index == 1 ? "after denied push" : "after remembered denial")};
+  }
   if (scenario == "question-tool")
   {
     return ProviderResponse{.body = request_index == 0 ? question_tool_body() : text_body("after question reply")};
@@ -752,6 +763,7 @@ int main(int argc, char** argv)
       : scenario == "read-tool-twice"          ? 4
       : scenario == "read-tool-thrice"         ? 6
       : scenario == "subagents-dialog"       ? 4
+      : scenario == "bash-permission-tool"     ? 4
       : (scenario == "read-tool" || scenario == "read-missing-tool" || scenario == "grep-tool" || scenario == "write-tool" || scenario == "bash-timeout-tree" ||
          scenario == "question-tool" || scenario == "question-tool-multi" || scenario == "skill-tool" || scenario == "websearch-tool" ||
          scenario == "webfetch-tool" || scenario == "mcp-tool" || scenario == "terminal-tool" || scenario == "compact" || scenario == "compact-delayed")

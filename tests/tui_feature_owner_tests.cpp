@@ -35,18 +35,17 @@ using ava::tui::terminal::Key;
 class FeatureOwnerFixture final
 {
  public:
-  // Construct every borrowed dependency before attaching renderer and summary
-  // timers. All methods and returned references are used on this test thread.
+  // Construct every borrowed dependency before the renderer and the summary.
+  // All methods and returned references are used on this test thread.
   FeatureOwnerFixture()
-      : presentation_(frontend_.frontend(), {}),
-        renderer_(tui_timeout_handler_, frontend_.frontend(), presentation_, composer_, &ava::core::Application::instance().terminal_context()),
+      : presentation_(*frontend_.frontend(), {}),
+        renderer_(tui_test_support::ignore_frame_due, presentation_, composer_, &ava::core::Application::instance().terminal_context()),
         selectors_(presentation_),
         selector_input_(*frontend_.frontend(), presentation_, selectors_, renderer_, ava::core::Application::instance().terminal_context()),
         summary_(*frontend_.frontend(), presentation_, selectors_, renderer_, ava::core::Application::instance().terminal_context())
   {
     auto const [width, height] = ava::tui::terminal_size();
     presentation_.publish_dimensions(width, height);
-    summary_.create_timers(tui_timeout_handler_);
   }
 
   // Borrow the registered frontend fixture until this enclosing fixture dies.
@@ -57,19 +56,16 @@ class FeatureOwnerFixture final
   ava::tui::SelectorHost& selectors() { return selectors_; }
   // Borrow the catalog input owner whose public contract the cases exercise.
   ava::tui::SelectorInputController& input() { return selector_input_; }
-  // Borrow the summary owner; it cannot outlive its frontend or attached loop.
+  // Borrow the summary owner; it cannot outlive its frontend.
   ava::tui::BranchSummaryOperation& summary() { return summary_; }
-  // Borrow the real timer registry for one explicit, deterministic due batch.
-  ava::tui::TuiTimeoutHandler& tui_timeout_handler() { return tui_timeout_handler_; }
 
   // Fixture contents include arbitrary selector text and frontend authority.
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
-  // Own registered offline backend data until all dependent owners are gone.
+  // Own registered offline backend data until all dependent owners are gone. Its frontend also owns the
+  // TuiTimeoutHandler that the TuiTimers of the renderer (its frame timer) use.
   tui_test_support::TuiFrontEndFixture frontend_;
-  // Own timers after dependencies attach and before they retire.
-  ava::tui::TuiTimeoutHandler tui_timeout_handler_;
   // Own the projection; feature owners publish only through named operations.
   ava::tui::RuntimePresentationState presentation_;
   // Supply the renderer's editor dependency for this fixture's full lifetime.
@@ -119,7 +115,7 @@ ava::tui::SelectListView one_row_view(std::string title, std::string value, std:
 // coordinate. This is a bounded text search on the test thread, not event polling.
 std::optional<ava::tui::InputEvent> click_on_label(FeatureOwnerFixture& fixture, std::string_view label)
 {
-  auto const frame = ava::tui::render_composer(fixture.frontend().frontend(), fixture.presentation().screen());
+  auto const frame = ava::tui::render_composer(fixture.presentation().screen());
   for (std::size_t row = 0; row < frame.size(); ++row)
   {
     auto const line = strip_sgr(frame[row]);
@@ -132,7 +128,7 @@ std::optional<ava::tui::InputEvent> click_on_label(FeatureOwnerFixture& fixture,
 }
 
 // An unavailable backend source must settle synchronously, preserve the user's
-// session selector checkpoint, and never arm discovery or claim later input.
+// session selector checkpoint, and not react to later notifications or claim later input.
 void test_branch_summary_prepare_failure_preserves_selector()
 {
   FeatureOwnerFixture fixture;
@@ -154,14 +150,13 @@ void test_branch_summary_prepare_failure_preserves_selector()
              screen.select_list->selected_item_index == 1 && screen.select_list->items[1].value == "second" && screen.select_list->query == "OWNER" &&
              screen.select_list->subtitle == screen.status,
          "failed summary preserves session rows, selected identity, and query while updating the subtitle");
-  fixture.tui_timeout_handler().expire(ava::tui::TuiTimeoutHandler::Clock::now() + std::chrono::seconds{1});
-  expect(!fixture.summary().service_if_due(), "failed preparation leaves no discovery result after a future timer batch");
-  expect(!fixture.summary().service_if_due() && !fixture.summary().active(), "consuming an absent summary result leaves it inactive");
+  expect(fixture.summary().state_changed() == ava::tui::BranchSummaryOutcome::Inactive && !fixture.summary().active(),
+         "a change notification after failed preparation finds no active summary");
   expect(fixture.summary().handle_input({.key = Key::Escape}) == ava::tui::BranchSummaryOutcome::Inactive,
          "failed preparation releases subsequent cancellation input to the session");
 }
 
-// Protect generation filtering, confirmation and catalog restoration through real discovery callbacks.
+// Protect generation filtering, confirmation and catalog restoration through real change notifications.
 void test_branch_summary_discovery_and_settlement()
 {
   FeatureOwnerFixture fixture;
@@ -188,11 +183,11 @@ void test_branch_summary_discovery_and_settlement()
     operation.phase = ava::tui::TuiBranchSummaryPhase::Generating;
     return ava::core::Result<bool>{true};
   };
-  fixture.frontend().hooks().on_branch_summary_refresh_catalog = [&] {
+  fixture.frontend().hooks().branch_summary_session_view = [&] {
     ++refreshes;
     auto refreshed = selector_view();
     std::swap(refreshed.items[0], refreshed.items[1]);
-    return ava::core::Result<ava::tui::SelectListView>{std::move(refreshed)};
+    return refreshed;
   };
 
   expect(fixture.summary().start(prior, 1, "second") == ava::tui::BranchSummaryOutcome::Pending && fixture.summary().active() &&
@@ -202,23 +197,20 @@ void test_branch_summary_discovery_and_settlement()
          "confirmation is followed by a fresh application snapshot without retiring the summary");
 
   // A terminal result for another generation must not restore this modal's selector.
-  auto const now = ava::tui::TuiTimeoutHandler::Clock::now();
   operation.generation = 8;
   operation.phase = ava::tui::TuiBranchSummaryPhase::Succeeded;
-  operation.refresh_required = true;
-  fixture.tui_timeout_handler().expire(now + std::chrono::seconds{1});
-  expect(fixture.summary().service_if_due() == ava::tui::BranchSummaryOutcome::Pending && fixture.summary().active() && refreshes == 0,
-         "discovery rejects a terminal snapshot from a different summary generation");
+  operation.catalog_refresh = ava::tui::TuiBranchSummaryCatalogRefresh::Refreshed;
+  expect(fixture.summary().state_changed() == ava::tui::BranchSummaryOutcome::Pending && fixture.summary().active() && refreshes == 0,
+         "a notification ignores a terminal snapshot from a different summary generation");
   operation.generation = 7;
-  fixture.tui_timeout_handler().expire(now + std::chrono::seconds{2});
   auto const& restored = fixture.selectors().view();
-  expect(fixture.summary().service_if_due() == ava::tui::BranchSummaryOutcome::Settled && !fixture.summary().active() && refreshes == 1 &&
+  expect(fixture.summary().state_changed() == ava::tui::BranchSummaryOutcome::Settled && !fixture.summary().active() && refreshes == 1 &&
              fixture.selectors().kind() == ActiveSelectList::Session && restored && restored->query == "OWNER" && restored->selected_item_index == 0 &&
              restored->items[restored->selected_item_index].value == "second",
          "settlement refreshes catalog rows and restores the selected identity and query");
   auto const settled_reads = reads;
-  fixture.tui_timeout_handler().expire(now + std::chrono::seconds{3});
-  expect(!fixture.summary().service_if_due() && reads == settled_reads, "settlement retires discovery and its result is consumed only once");
+  expect(fixture.summary().state_changed() == ava::tui::BranchSummaryOutcome::Inactive && reads == settled_reads,
+         "a notification after settlement reads no snapshot: the result is consumed only once");
 }
 
 // Protect sticky exit intent when cancellation is refused and settlement arrives later.
@@ -240,14 +232,11 @@ void test_branch_summary_exit_waits_for_settlement()
              fixture.summary().active() && fixture.selectors().kind() == ActiveSelectList::BranchSummary,
          "refused cancellation retains modal ownership and does not permit early exit");
 
-  // Only a terminal snapshot releases the exit gate; a timer cannot invent worker completion.
+  // Only a terminal snapshot releases the exit gate; a notification cannot invent worker completion.
   operation.phase = ava::tui::TuiBranchSummaryPhase::Canceled;
-  auto const now = ava::tui::TuiTimeoutHandler::Clock::now();
-  fixture.tui_timeout_handler().expire(now + std::chrono::seconds{1});
-  expect(fixture.summary().service_if_due() == ava::tui::BranchSummaryOutcome::ExitReady && !fixture.summary().active() && !fixture.selectors().view(),
+  expect(fixture.summary().state_changed() == ava::tui::BranchSummaryOutcome::ExitReady && !fixture.summary().active() && !fixture.selectors().view(),
          "later settlement honors sticky exit intent and closes the restored selector");
-  fixture.tui_timeout_handler().expire(now + std::chrono::seconds{2});
-  expect(!fixture.summary().service_if_due(), "exit settlement retires its discovery timer and result");
+  expect(fixture.summary().state_changed() == ava::tui::BranchSummaryOutcome::Inactive, "exit settlement produces its outcome only once");
 }
 
 // Scoped-model keys must classify before generic session shortcuts, preserve
@@ -333,7 +322,7 @@ void test_selector_routing_and_owned_draft()
   expect(fixture.selectors().kind() == ActiveSelectList::None && !fixture.presentation().screen().select_list &&
              fixture.presentation().screen().status == "keybinding edit command drafted",
          "hotkey resolution closes its selector before handing the draft to composition");
-  fixture.presentation().initialize_startup_overview(*fixture.frontend().frontend(), {});
+  fixture.presentation().initialize_startup_overview({});
   fixture.selectors().open(ActiveSelectList::Overview, selector_view());
   expect(fixture.input().handle(cancel) == ava::tui::SelectorInputOutcome{SelectorInputRequest::Handled} && !fixture.presentation().screen().startup_overview &&
              !fixture.selectors().view() && fixture.presentation().screen().status == "view canceled",

@@ -76,11 +76,14 @@ class TestTuiFrontEnd final : public ava::app::TuiFrontEnd
 {
  public:
   // Bind stable fixture owners before any session or worker borrows this frontend.
-  TestTuiFrontEnd(ava::app::runtime::session_ts& session, ava::app::ApplicationCatalogCache&& cache, ava::tui::TuiRuntimeOptions&& options,
+  TestTuiFrontEnd(ava::app::runtime::session_ts& session, ava::app::ApplicationCatalogCoordinator& catalog, ava::tui::TuiRuntimeOptions&& options,
                   TuiFrontEndTestHooks& hooks)
-      : ava::app::TuiFrontEnd(session, std::move(cache), 0, std::move(options)), hooks_(hooks)
+      : ava::app::TuiFrontEnd(session, catalog, std::move(options)), hooks_(hooks)
   {
   }
+
+  // Test thread: the TuiTimeoutHandler of this frontend, for a TuiEventLoopFixture to borrow.
+  ava::tui::TuiTimeoutHandler& tui_timeout_handler() noexcept { return timeout_handler_; }
 
   // TUI thread: supply a trust projection without changing backend permission policy.
   ava::tui::ProjectTrustSnapshot read_project_trust() const override
@@ -99,7 +102,7 @@ class TestTuiFrontEnd final : public ava::app::TuiFrontEnd
                                            : ava::app::TuiFrontEnd::create_active_run_queues(std::move(sink));
   }
   // Submission worker: replace provider execution with controlled publication; captures live until the session joins it.
-  ava::tui::TuiSubmitResult on_submit(std::string const& submitted, ava::tui::TuiSubmitContext context) override
+  ava::tui::TuiSubmitResult on_submit(std::string const& submitted, ava::tui::TuiSubmitContext context) /*threadsafe-*/ const override
   {
     return hooks_.on_submit ? hooks_.on_submit(submitted, std::move(context)) : ava::app::TuiFrontEnd::on_submit(submitted, std::move(context));
   }
@@ -123,35 +126,36 @@ class TestTuiFrontEnd final : public ava::app::TuiFrontEnd
   {
     return hooks_.mermaid_bridge ? hooks_.mermaid_bridge() : ava::app::TuiFrontEnd::mermaid_bridge();
   }
-  // TUI thread: distinguish applied, unchanged and failed discovery without changing owner cadence.
-  ava::core::Result<std::optional<ava::tui::TuiLocalDisplaySettingsResult>> on_maybe_reload_display_settings() override
-  {
-    return hooks_.on_maybe_reload_display_settings ? hooks_.on_maybe_reload_display_settings() : ava::app::TuiFrontEnd::on_maybe_reload_display_settings();
-  }
+  // The branch-summary functions of ava::app::TuiFrontEnd reach app::Application::interactive(), which the test
+  // application does not have. Without a hook the overrides below therefore behave as if no branch summary can be made:
+  // preparation fails like it does for an unknown source session, and there is never an operation to confirm or cancel.
+
   // TUI thread: let the fixture select the generation before the summary owner captures its checkpoint.
   ava::core::Result<ava::tui::TuiBranchSummarySnapshot> on_branch_summary_prepare(std::string_view source) const override
   {
-    return hooks_.on_branch_summary_prepare ? hooks_.on_branch_summary_prepare(source) : ava::app::TuiFrontEnd::on_branch_summary_prepare(source);
+    if (hooks_.on_branch_summary_prepare)
+      return hooks_.on_branch_summary_prepare(source);
+    return std::unexpected(ava::core::Error(ava::core::ErrorCategory::NotFound, "selected parent session is unavailable"));
   }
-  // TUI thread: exercise the real discovery callback with a controlled application snapshot.
+  // TUI thread: exercise the real state read with a controlled application snapshot.
   ava::tui::TuiBranchSummarySnapshot branch_summary_snapshot() const override
   {
-    return hooks_.branch_summary_snapshot ? hooks_.branch_summary_snapshot() : ava::app::TuiFrontEnd::branch_summary_snapshot();
+    return hooks_.branch_summary_snapshot ? hooks_.branch_summary_snapshot() : ava::tui::TuiBranchSummarySnapshot{};
+  }
+  // TUI thread: supply the session rows that the application refreshed before a settled summary restores them.
+  ava::tui::SelectListView branch_summary_session_view() const override
+  {
+    return hooks_.branch_summary_session_view ? hooks_.branch_summary_session_view() : ava::app::TuiFrontEnd::branch_summary_session_view();
   }
   // TUI thread: preserve generation validation at the test boundary without invoking a provider.
   ava::core::Result<bool> on_branch_summary_confirm(std::uint64_t generation) const override
   {
-    return hooks_.on_branch_summary_confirm ? hooks_.on_branch_summary_confirm(generation) : ava::app::TuiFrontEnd::on_branch_summary_confirm(generation);
+    return hooks_.on_branch_summary_confirm ? hooks_.on_branch_summary_confirm(generation) : ava::core::Result<bool>{false};
   }
   // TUI thread: record a stop request separately from the snapshot that eventually settles it.
   ava::core::Result<bool> on_branch_summary_cancel(std::uint64_t generation) const override
   {
-    return hooks_.on_branch_summary_cancel ? hooks_.on_branch_summary_cancel(generation) : ava::app::TuiFrontEnd::on_branch_summary_cancel(generation);
-  }
-  // TUI thread: allow refresh success/failure after commitment while the real owner restores selection.
-  ava::core::Result<ava::tui::SelectListView> on_branch_summary_refresh_catalog() override
-  {
-    return hooks_.on_branch_summary_refresh_catalog ? hooks_.on_branch_summary_refresh_catalog() : ava::app::TuiFrontEnd::on_branch_summary_refresh_catalog();
+    return hooks_.on_branch_summary_cancel ? hooks_.on_branch_summary_cancel(generation) : ava::core::Result<bool>{false};
   }
   // TUI thread: control a local settings action before the real owner publishes its outcome.
   ava::core::Result<ava::tui::TuiLocalDisplaySettingsResult> on_local_display_settings_action(std::string_view action) override
@@ -196,6 +200,16 @@ class TestTuiFrontEnd final : public ava::app::TuiFrontEnd
   TuiFrontEndTestHooks& hooks_;
 };
 
+namespace {
+// The frontend of the TuiFrontEndFixture that currently exists; set and reset by TuiFrontEndFixture::Impl.
+ava::tui::TuiFrontEnd* s_current_tui_frontend = nullptr;
+} // namespace
+
+ava::tui::TuiFrontEnd* current_tui_frontend() noexcept
+{
+  return s_current_tui_frontend;
+}
+
 // Own the frontend and its registered session data at stable addresses until the rendering fixture is destroyed.
 // Most projection tests use empty runtime options; runtime-state tests can provide the options that the frontend owns.
 // The temporary configuration root outlives both objects and no provider requests are made.
@@ -208,14 +222,28 @@ struct TuiFrontEndFixture::Impl
   Impl(ava::tui::TuiRuntimeOptions options, TuiTestModel model, ava::app::ApplicationCatalogCache catalog_cache)
       : root(ScopedTestDirectory::create_unique(temp_root(), "tui-frontend")),
         session(open_frontend_test_session(root.path())),
-        frontend(session, std::move(catalog_cache), std::move(options), hooks)
+        catalog(std::move(catalog_cache)),
+        frontend(session, catalog, std::move(options), hooks)
   {
+    // Paranoia check: a second TuiFrontEnd would already have failed on its TuiTimeoutHandler.
+    ASSERT(s_current_tui_frontend == nullptr);
+    s_current_tui_frontend = &frontend;
     select_frontend_test_model(session, model);
     frontend.register_frontend_data(session);
   }
 
+  ~Impl()
+  {
+    s_current_tui_frontend = nullptr;
+  }
+
+  Impl(Impl const&) = delete;
+  Impl& operator=(Impl const&) = delete;
+
   ScopedTestDirectory root;
   ava::app::runtime::session_ts session;
+  // The application catalog that the frontend borrows; constructed before and destroyed after it.
+  ava::app::ApplicationCatalogCoordinator catalog;
   TuiFrontEndTestHooks hooks;
   TestTuiFrontEnd frontend;
 };
@@ -238,6 +266,11 @@ TuiFrontEndFixture::~TuiFrontEndFixture() = default;
 ava::tui::TuiFrontEnd* TuiFrontEndFixture::frontend() noexcept
 {
   return &impl_->frontend;
+}
+
+ava::tui::TuiTimeoutHandler& TuiFrontEndFixture::tui_timeout_handler() noexcept
+{
+  return impl_->frontend.tui_timeout_handler();
 }
 
 TuiFrontEndTestHooks& TuiFrontEndFixture::hooks() noexcept

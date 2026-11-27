@@ -146,17 +146,17 @@ void test_prompt_stash_runtime_controller()
     ++backend_submit_calls;
     return ava::tui::TuiSubmitResult{};
   };
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   ava::tui::PendingAttachments attachments(presentation);
   ava::tui::TuiSessionGrantRegistry grants;
   ava::tui::Composer draft_state;
-  tui_test_support::TuiEventLoopFixture event_loop;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
+  tui_test_support::TuiEventLoopFixture event_loop(frontend.tui_timeout_handler());
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
   ava::tui::SelectorHost active_list(presentation);
   ava::tui::RuntimePromptStashController controller(presentation, draft_state, renderer, active_list, key_bindings, attachments);
-  ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
+  ava::tui::RuntimeNavigationController navigation(presentation, draft_state, renderer);
   ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active_list);
-  ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active_list);
+  ava::tui::SubagentsDialog subagents_dialog(presentation, active_list);
   ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_list,
                                                             attachments, grants);
   auto const transcript_unchanged = [&]() {

@@ -682,16 +682,23 @@ void test_app_rpc_direct_command_rejects_prompt_only_queue_commands()
     result = ava::app::run_rpc_loop(unlocked_session, open_context, provider, transport, runtime_options, in, out, [&] noexcept { input_buffer.close(); });
   });
 
-  input_buffer.push("{\"id\":\"bash\",\"type\":\"run_bash\",\"command\":\"printf direct\"}\n");
-  bool const requested = output_buffer.wait_contains("\"name\":\"permission_requested\"", std::chrono::seconds(2));
-  auto const resolver_id = extract_json_string_field(output_buffer.str(), "resolver_request_id");
-  expect(requested && !resolver_id.empty(), "RPC direct queue rejection test observes command permission wait");
+  // The user's command runs without a permission prompt; it stays active until the test creates the release file.
+  auto const started_marker = workspace / "started";
+  auto const release_marker = workspace / "release";
+  input_buffer.push("{\"id\":\"bash\",\"type\":\"run_bash\",\"command\":\"touch started; while [ ! -e release ]; do sleep 0.02; done\"}\n");
+  bool started = false;
+  for (auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5); !started && std::chrono::steady_clock::now() < deadline;)
+  {
+    started = std::filesystem::exists(started_marker);
+    if (!started)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  expect(started, "RPC direct queue rejection test observes its direct command running");
   input_buffer.push("{\"id\":\"steer-direct\",\"type\":\"steer\",\"message\":\"no\"}\n");
   input_buffer.push("{\"id\":\"follow-direct\",\"type\":\"follow_up\",\"message\":\"no\"}\n");
   bool const rejected = output_buffer.wait_contains("\"code\":\"active_run\"", std::chrono::seconds(2));
-  input_buffer.push("{\"id\":\"deny\",\"type\":\"permission_reply\",\"request_id\":\"" + resolver_id +
-                    "\",\"correlation_id\":\"bash\",\"decision\":\"deny\"}\n");
-  bool const completed = output_buffer.wait_contains("\"id\":\"bash\"", std::chrono::seconds(2));
+  std::ofstream(release_marker).close();
+  bool const completed = output_buffer.wait_contains("\"id\":\"bash\"", std::chrono::seconds(5));
   input_buffer.close();
   rpc_thread.join();
 

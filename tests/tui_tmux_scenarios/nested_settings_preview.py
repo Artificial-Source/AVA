@@ -8,7 +8,6 @@ import time
 from tui_smoke_helpers import (
     SmokeContext,
     capture,
-    capture_styled,
     save_evidence,
     send_keys,
     send_literal,
@@ -16,7 +15,6 @@ from tui_smoke_helpers import (
     wait_for,
     wait_for_absent,
     wait_for_screen_change,
-    wait_for_styled_screen_change,
 )
 from .common import clear_settings_filter, close_settings, open_settings_root, open_settings_section, wait_for_settings_root
 
@@ -70,6 +68,18 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         env_prefix,
     )
     wait_for(tmux_exe, session, r"Type a message|live session", "nested-settings initial TUI frame")
+
+    def reload_display_settings(label: str) -> None:
+        # Apply hand edits of display.json and of custom theme files, like a user would.
+        send_keys(tmux_exe, session, "C-u")
+        send_literal(tmux_exe, session, "/reload theme")
+        wait_for(tmux_exe, session, r"/reload theme", f"{label}: reload draft")
+        # Dismiss the reload-target completion, so that Enter submits the command instead of accepting a completion.
+        send_keys(tmux_exe, session, "Escape")
+        wait_for_absent(tmux_exe, session, r"(?m)^\s*│\s+›\s+theme\s+Reload", f"{label}: reload completion dismissed")
+        send_keys(tmux_exe, session, "Enter")
+        wait_for(tmux_exe, session, r"display theme reloaded", label)
+        send_keys(tmux_exe, session, "C-u")
 
     def close_nested_settings(label: str) -> None:
         """Close settings with an unambiguous key after explicit Escape behavior has been asserted.
@@ -214,45 +224,34 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, session, "Escape")
     wait_for_settings_root(tmux_exe, session, "esc after external rebase")
     close_nested_settings("closed after external rebase")
-    # Settings intentionally cover the status dock. Once closed, AVA's
-    # auto-reload status becomes an observable acknowledgement from the file
-    # watcher, unlike the disk content that Python itself wrote.
-    wait_for(tmux_exe, session, r"display theme auto-reloaded", "external display edit applied")
-    send_keys(tmux_exe, session, "C-u")
+    # Hand edits of display.json are not reloaded automatically: apply the external edit explicitly.
+    reload_display_settings("external display edit applied")
 
-    # W2-002: while configured theme is dark, a valid edit to an unconfigured previewed custom
-    # theme must reload through the catalog watch and refresh the staged overlay.
+    # A custom theme file that appears while the configured theme is dark is listed for preview
+    # after /reload theme (there is no automatic reload), and previewing it does not write display.json.
     themes_dir = ava_config / "themes"
     themes_dir.mkdir(parents=True, exist_ok=True)
     sunrise_path = themes_dir / "sunrise.json"
-
-    def write_sunrise(composer_bg: int) -> None:
-        sunrise_path.write_text(
-            "{\n"
-            '  "name": "sunrise",\n'
-            '  "vars": {"primary": "#0066cc", "paper": 255},\n'
-            '  "colors": {\n'
-            '    "text": "",\n'
-            '    "muted": 242,\n'
-            '    "success": 34,\n'
-            '    "warning": "#ffaa00",\n'
-            '    "error": "#ff0000",\n'
-            '    "accent": "primary",\n'
-            '    "screenBg": "paper",\n'
-            f'    "composerBg": {composer_bg},\n'
-            '    "toolBg": 235,\n'
-            '    "questionBg": 234\n'
-            "  }\n"
-            "}\n",
-            encoding="utf-8",
-        )
-
-    write_sunrise(236)
-    # Ensure configured authority stays dark (unconfigured sunrise is only a preview candidate).
-    display_config.write_text(
-        '{\n  "theme": "dark",\n  "show_images": true,\n  "image_width_cells": 60\n}\n',
+    sunrise_path.write_text(
+        "{\n"
+        '  "name": "sunrise",\n'
+        '  "vars": {"primary": "#0066cc", "paper": 255},\n'
+        '  "colors": {\n'
+        '    "text": "",\n'
+        '    "muted": 242,\n'
+        '    "success": 34,\n'
+        '    "warning": "#ffaa00",\n'
+        '    "error": "#ff0000",\n'
+        '    "accent": "primary",\n'
+        '    "screenBg": "paper",\n'
+        '    "composerBg": 236,\n'
+        '    "toolBg": 235,\n'
+        '    "questionBg": 234\n'
+        "  }\n"
+        "}\n",
         encoding="utf-8",
     )
+    reload_display_settings("custom theme catalog reloaded")
     open_settings_section(
         tmux_exe,
         session,
@@ -260,45 +259,17 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         r"Settings › Theme|Dark|Light|Plain|sunrise",
         "display section before unconfigured custom theme preview",
     )
-    # Opening settings is not proof that the earlier file notification was
-    # consumed. The authoritative current row is the user-visible completion
-    # event and replaces the former fixed 600 ms delay.
     wait_for(tmux_exe, session, r"Dark[^\n]*current", "dark authority applied before sunrise preview")
+    before_sunrise_preview = display_config.read_text(encoding="utf-8")
     send_literal(tmux_exe, session, "sunrise")
     sunrise_row = wait_for(tmux_exe, session, r"Search\s{2}sunrise|sunrise", "sunrise custom theme staged")
     if "sunrise" not in sunrise_row.lower():
         raise RuntimeError(f"sunrise custom theme was not listed for preview\nscreen:\n{sunrise_row}")
-    before_sunrise_edit = display_config.read_text(encoding="utf-8")
-    before_sunrise_style = capture_styled(tmux_exe, session)
-    write_sunrise(238)
-    wait_for_styled_screen_change(tmux_exe, session, before_sunrise_style, "custom theme catalog edit applied to preview")
-    sunrise_reloaded = capture(tmux_exe, session)
-    if display_config.read_text(encoding="utf-8") != before_sunrise_edit:
-        raise RuntimeError("unconfigured custom theme edit wrote display.json during preview")
-    if "Settings › Theme" not in sunrise_reloaded:
-        raise RuntimeError(
-            f"custom theme catalog reload discarded the settings display frame\nscreen:\n{sunrise_reloaded}"
-        )
-    save_evidence(root, "nested-settings-custom-theme-catalog-reload", sunrise_reloaded)
-
-    # Invalidating the previewed custom theme must keep the session open and must not persist sunrise.
-    before_invalid_style = capture_styled(tmux_exe, session)
-    sunrise_path.write_text(
-        '{\n  "name": "sunrise",\n  "colors": {"text":"","muted":242,"success":34,"warning":220,"error":196,"accent":39,"screenBg":235}\n}\n',
-        encoding="utf-8",
-    )
-    wait_for_styled_screen_change(tmux_exe, session, before_invalid_style, "invalid custom theme removed from preview")
-    sunrise_invalid = capture(tmux_exe, session)
-    disk = display_config.read_text(encoding="utf-8")
-    if '"theme": "sunrise"' in disk:
-        raise RuntimeError("invalid custom theme edit/confirm path persisted sunrise into display.json")
-    if '"theme": "dark"' not in disk:
-        raise RuntimeError(f"invalid custom theme path disturbed configured dark theme\npath text:\n{disk}")
-    save_evidence(root, "nested-settings-custom-theme-invalid-retained", sunrise_invalid)
-    close_nested_settings("closed after custom theme catalog reload")
+    if display_config.read_text(encoding="utf-8") != before_sunrise_preview:
+        raise RuntimeError("unconfigured custom theme preview wrote display.json")
+    save_evidence(root, "nested-settings-custom-theme-preview", sunrise_row)
+    close_nested_settings("closed after custom theme preview")
     send_keys(tmux_exe, session, "C-u")
-    # Restore a valid sunrise file so later image checks are unaffected.
-    write_sunrise(236)
 
     # Image visibility/width preview and persistence.
     open_settings_section(

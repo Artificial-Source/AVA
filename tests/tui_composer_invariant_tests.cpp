@@ -254,7 +254,7 @@ void test_composer_history_stash_and_replacement_projection()
 void test_run_publications_distinguish_progress_from_summary()
 {
   tui_test_support::TuiFrontEndFixture frontend;
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   ava::tui::TuiEventState progress;
   progress.queued_messages = {{.id = "next", .kind = "follow-up", .text = "queued"}};
   progress.activity = {{.id = "tool", .label = "editing", .detail = "current work"}};
@@ -294,10 +294,10 @@ void test_interrupt_clear_publishes_before_caller_work()
   options.file_references = {{.value = "alpha.txt", .description = "Alpha"}, {.value = "alpine.txt", .description = "Alpine"}};
   // All borrowers die before their preceding owners. This case registers real timers but does not paint or dispatch them.
   tui_test_support::TuiFrontEndFixture frontend(options);
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   Composer composer;
-  tui_test_support::TuiEventLoopFixture event_loop;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, composer);
+  tui_test_support::TuiEventLoopFixture event_loop(frontend.tui_timeout_handler());
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer);
   ava::tui::SelectorHost selectors(presentation);
   ava::tui::PendingAttachments attachments(presentation);
   ava::tui::SessionSelector sessions(*frontend.frontend(), presentation, selectors, renderer, ava::core::Application::instance().terminal_context());

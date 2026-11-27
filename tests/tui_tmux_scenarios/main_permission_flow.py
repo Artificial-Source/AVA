@@ -1,4 +1,4 @@
-"""The tmux TUI smoke scenario for permissioned local command output."""
+"""The tmux TUI smoke scenario for model permission prompts and local command output."""
 
 from __future__ import annotations
 
@@ -17,49 +17,42 @@ from tui_smoke_helpers import (
     wait_for_screen_change,
     wait_for_screen_state,
 )
-from .common import _finish_main, _main_session
-
-
-def _bash_modal_viewport(screen: str) -> tuple[int, int, int] | None:
-    """Read the spill modal's range at the wheel probe's restored 120x32 size."""
-
-    # command_output_geometry gives a 28-row modal: title at 2, footer at 29.
-    # Ranges in output text or the composer are not modal viewport evidence.
-    lines = screen.splitlines()
-    if len(lines) <= 29 or lines[2].strip() != "Command /bash":
-        return None
-    footer = re.fullmatch(r"[ \t]*(\d+)-(\d+)/(\d+) · ↑↓/PgUp/PgDn scroll · Enter close[ \t]*", lines[29])
-    if footer is None:
-        return None
-    first, last, total = map(int, footer.groups())
-    if not (1 <= first <= last <= total and last - first + 1 == 26):
-        return None
-    return first, last, total
-
-
-def _wait_for_bash_modal_viewport(
-    tmux_exe: object,
-    session: str,
-    label: str,
-    *,
-    after: tuple[int, int, int] | None = None,
-    timeout: float = 8.0,
-) -> str:
-    def viewport_ready(screen: str) -> bool:
-        viewport = _bash_modal_viewport(screen)
-        if viewport is None:
-            return False
-        if after is None:
-            return re.search(r"(?s)Command /bash.*exit: 0", screen) is not None
-        return viewport[2] == after[2] and viewport[0] > after[0]
-
-    if after is not None:
-        label += f" past {after[0]}-{after[1]}/{after[2]}"
-    return wait_for_screen_state(tmux_exe, session, viewport_ready, label, timeout=timeout)
+from .common import _finish_main
 
 
 def scenario_main_permission_flow(ctx: SmokeContext) -> None:
-    tmux_exe, root, workspace, ava_config, env_prefix, session = _main_session(ctx)
+    # Like _main_session, but connected to a fake provider whose model asks to run a critical shell command:
+    # a command that the user types runs without a permission prompt, so only the model can open one.
+    tmux_exe = ctx.tmux
+    root = ctx.root
+    workspace = ctx.workspace
+    ava_config = ctx.ava_config
+    provider = ctx.start_fake_provider("permission", delay_ms=0, scenario="bash-permission-tool")
+    # Use the fake model, as the active_* configuration does; this scenario owns its configuration directory.
+    ava_config.joinpath("models.json").write_text(
+        ctx.active_ava_config.joinpath("models.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    env_prefix = ctx.pane_command(
+        home=ctx.home,
+        config=ctx.config,
+        state=ctx.state,
+        data=ctx.data,
+        extra={
+            "NO_COLOR": "1",
+            "COLORFGBG": "",
+            "VISUAL": "",
+            "EDITOR": ctx.editor_command,
+            "AVA_CLIPBOARD_IMAGE_FILE": workspace / "screen.png",
+            "MOONSHOT_API_KEY": "test-key",
+            "MOONSHOT_BASE_URL": f"http://127.0.0.1:{provider.port}",
+            # Session titles would take a scripted provider response.
+            "AVA_SESSION_TITLES": "off",
+        },
+    )
+    session = ctx.session_name("main")
+    ava_config.joinpath("keybinds.json").write_text('{"tui.editor.cursorLineStart":["Home","Ctrl+A"]}\n', encoding="utf-8")
+    ctx.launch_ava(session, workspace=workspace, command=env_prefix)
+    wait_for(tmux_exe, session, r"Type a message|live session", "permission scenario initial TUI frame")
 
     def assert_exact_frame(screen: str, width: int, height: int, label: str, *, allow_trimmed_blank_tail: bool = False) -> None:
         dimensions = tmux(
@@ -102,6 +95,8 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
     def submit_report(command: str, output_pattern: str, label: str) -> str:
         send_keys(tmux_exe, session, "C-u")
         send_literal(tmux_exe, session, command)
+        # Enter only submits the draft once the TUI has processed it.
+        wait_for(tmux_exe, session, rf"(?m)^\s*│\s+{re.escape(command)}\s*$", f"{label} draft")
         send_keys(tmux_exe, session, "Enter")
         report = wait_for(
             tmux_exe,
@@ -113,25 +108,20 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
         return report
 
     # Preserve the release-gate prompt geometry, truthful risk metadata, exact
-    # choices, and wheel burst governor while command events are buffered.
+    # choices, and wheel burst governor while the model's tool call waits.
     send_keys(tmux_exe, session, "C-u")
-    denied_command = "/bash git push origin main"
-    send_literal(tmux_exe, session, denied_command)
+    send_literal(tmux_exe, session, "push the branch")
     send_keys(tmux_exe, session, "Enter")
     permission = wait_for(
         tmux_exe,
         session,
-        r"(?s)! Permission required.*Shell command.*\$ git push origin main.*risk critical.*reason sealed.*› Reject.*Allow once",
+        r"(?s)! Permission required.*Shell command.*\$ git push origin main.*risk high.*reason sealed.*"
+        r"› Reject\s+Allow once\s+Allow session\s+Always reject\s+Always allow",
         "permission prompt risk metadata",
     )
     assert_exact_frame(permission, 120, 32, "roomy permission prompt")
-    if (
-        "Command /bash" in permission
-        or "permreq_" in permission
-        or "Always allow" in permission
-        or ("Always reject" not in permission and "Never" not in permission)
-    ):
-        raise RuntimeError(f"critical raw-shell prompt did not expose only truthful one-shot/deny choices\nscreen:\n{permission}")
+    if "Command /bash" in permission or "permreq_" in permission:
+        raise RuntimeError(f"model shell command prompt leaked a command modal or a raw request id\nscreen:\n{permission}")
     save_evidence(root, "frontend-f5-permission-prompt-roomy", permission)
     save_evidence(root, "permission-prompt-risk-reason", permission)
 
@@ -141,50 +131,39 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
     permission_burst = wait_for(
         tmux_exe,
         session,
-        r"(?s)! Permission required.*Reject.*› Allow once",
+        r"(?s)! Permission required.*Reject\s+› Allow once",
         "permission same-direction wheel burst governed to one choice",
     )
     if "› Allow once" not in permission_burst:
         raise RuntimeError(f"permission wheel burst did not settle on Allow once\nscreen:\n{permission_burst}")
-    send_literal(tmux_exe, session, "x")
+    # A reversed wheel report is accepted at once.
     send_literal(tmux_exe, session, wheel_up)
     deliberate_wheel = wait_for(
         tmux_exe,
         session,
-        r"(?s)! Permission required.*› Reject.*Allow once",
-        "permission wheel accepted after the non-wheel reset boundary",
+        r"(?s)! Permission required.*› Reject\s+Allow once",
+        "permission wheel reversal accepted",
     )
     save_evidence(root, "permission-wheel-burst-governed", deliberate_wheel)
     send_keys(tmux_exe, session, "R", "Enter")
     wait_for_absent(tmux_exe, session, r"Permission required", "permission prompt denied and remembered")
-
     denied = wait_for(
         tmux_exe,
         session,
-        r"(?s)Command /bash.*command permission denied.*x bash.*\$ <redacted one-shot command>",
-        "permission denial command-output modal",
+        r"(?s)› push the branch.*x bash · sealed command has sensitive capabilities.*\$ git push origin main.*"
+        r"result: error: command requires permission.*after denied push",
+        "denied model tool card and the model's reply",
     )
-    assert_token_only_title(denied, "/bash", denied_command, "permission denial command output")
-    denied_primary_rows = [line for line in denied.splitlines() if re.search(r"[~+x] bash ·", line)]
-    if (
-        len(denied_primary_rows) != 1
-        or "x bash · command permission denied" not in denied_primary_rows[0]
-        or "permission: deny" in denied
-        or "resolver:" in denied
-    ):
-        raise RuntimeError(f"permission denial did not render one safe Rich modal tool card\nscreen:\n{denied}")
+    if "Command /bash" in denied or "permission: deny" in denied or "resolver:" in denied:
+        raise RuntimeError(f"permission denial did not render one safe tool card in the transcript\nscreen:\n{denied}")
     save_evidence(root, "frontend-f5-denied-tool-card", denied)
-    close_command_output(
-        r"Command /bash|command permission denied|<redacted one-shot command>",
-        (denied_command, "command permission denied", "<redacted one-shot command>"),
-        "denied local command output",
-    )
+    # The reply appears before the run settles; until then Enter would queue the next draft.
+    wait_for_absent(tmux_exe, session, r"Esc stop", "denied run settled")
 
-    # The remembered deny remains backend/session authority. Its listing is a
-    # local report modal and the raw command body never enters transcript.
+    # The remembered deny remains backend/session authority. Its listing is a local report modal.
     remembered_rule = submit_report(
         "/permissions list",
-        r"Permission rules:.*1\. Block Exact command · \. · Workspace · Build",
+        r"Permission rules:.*1\. Block recipe · sensitive-remote_git_mutation",
         "remembered permission rule listing",
     )
     list_match = re.search(
@@ -192,39 +171,27 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
         remembered_rule,
     )
     list_section = list_match.group(0) if list_match else ""
-    if (
-        not list_section
-        or "1. Block Exact command · . · Workspace · Build" not in list_section
-        or "git push origin main" in list_section
-        or "permrule_" in list_section
-        or 'command="' in list_section
-    ):
-        raise RuntimeError(
-            "remembered deny rule was not a path-qualified human summary without raw command body\n"
-            f"screen:\n{remembered_rule}"
-        )
+    if not list_section or "1. Block recipe · sensitive-remote_git_mutation" not in list_section or "permrule_" in list_section:
+        raise RuntimeError(f"remembered deny rule was not listed as a human summary without a raw rule id\nscreen:\n{remembered_rule}")
     close_command_output(
         r"Command /permissions|Permission rules:",
-        ("/permissions list", "Permission rules:", denied_command),
+        ("/permissions list", "Permission rules:"),
         "permission rule report",
     )
 
-    send_literal(tmux_exe, session, denied_command)
+    # The model tries again: the remembered rule denies the call without a new prompt.
+    send_keys(tmux_exe, session, "C-u")
+    send_literal(tmux_exe, session, "push it again")
     send_keys(tmux_exe, session, "Enter")
     repeated_denial = wait_for(
         tmux_exe,
         session,
-        r"(?s)Command /bash.*x bash\s+·\s+command permission denied.*\$ <redacted one-shot command>",
-        "remembered denial result modal",
+        r"(?s)› push it again.*x bash · error: command requires permission.*\$ git push origin main.*after remembered denial",
+        "remembered denial of the model's repeated tool call",
     )
     if "Permission required" in repeated_denial or "PERMISSION REQUIRED" in repeated_denial:
         raise RuntimeError(f"remembered deny rule did not suppress a repeated prompt\nscreen:\n{repeated_denial}")
-    assert_token_only_title(repeated_denial, "/bash", denied_command, "remembered denial command output")
-    close_command_output(
-        r"Command /bash|command permission denied|<redacted one-shot command>",
-        (denied_command, "command permission denied", "<redacted one-shot command>"),
-        "remembered denial output",
-    )
+    wait_for_absent(tmux_exe, session, r"Esc stop", "repeated denial run settled")
 
     # Explicit audit is TUI-only rich output. Reuse its request id for copy and
     # every release report surface, closing each modal before the next command.
@@ -403,8 +370,8 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
     report_cases = (
         (
             f"/permissions audit {permission_request_prefix}",
-            r"request=permreq_.*<redacted one-shot command>",
-            ("request=permreq_", "<redacted one-shot command>"),
+            r"request=permreq_.*remote_git_mutation",
+            ("request=permreq_", "remote_git_mutation"),
             "permission audit command output",
         ),
         (
@@ -415,20 +382,20 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
         ),
         (
             f"/permissions audit export {permission_request_prefix}",
-            r"<redacted one-shot command>.*```",
-            ("<redacted one-shot command>", "```"),
+            r"```markdown.*remote_git_mutation",
+            ("```markdown", "remote_git_mutation"),
             "permission audit export command output",
         ),
         (
             f"/permissions diagnose {permission_request_prefix}",
-            r"Recent permission denials:.*<redacted one-shot command>",
-            ("Recent permission denials:", "<redacted one-shot command>"),
+            r"Recent permission denials:.*remote_git_mutation",
+            ("Recent permission denials:", "remote_git_mutation"),
             "permission denial diagnostics command output",
         ),
         (
             f"/permissions audit show {permission_request_prefix}",
-            r"command: <redacted one-shot command>",
-            ("command: <redacted one-shot command>", "Related commands"),
+            r"command: sensitive-remote_git_mutation",
+            ("command: sensitive-remote_git_mutation", "Related commands"),
             "permission audit detail command output",
         ),
     )
@@ -453,121 +420,45 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
             label,
         )
 
-    # Exercise bounded local shell spill output in the command modal. Expanded
-    # tool metadata must remain truthful, scrollable, and dimension-safe at all
-    # release terminal sizes without ever becoming transcript history.
+    # Exercise bounded user shell spill output. The user's command runs without a permission prompt and,
+    # like its tool card, ends up in the transcript; expanded tool details keep the retained tail and the
+    # truncation metadata truthful at different terminal sizes.
     set_details("expanded")
     seq_command = "/bash seq 1 20000"
+    send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, seq_command)
+    wait_for(tmux_exe, session, rf"(?m)^\s*│\s+{re.escape(seq_command)}\s*$", "bounded user bash draft")
     send_keys(tmux_exe, session, "Enter")
-    wait_for(
-        tmux_exe,
-        session,
-        r"Permission required",
-        "bounded local bash spill permission",
-        timeout=12.0,
+    spill_pattern = (
+        r"(?s)20000\n.*… 19800 lines hidden.*truncation: truncated 200/20000 lines; omitted 19800 lines.*"
+        r"bytes: \d+/\d+ bytes retained.*full output: bash-call-spill_"
     )
-    send_literal(tmux_exe, session, "a")
-    seq_result = _wait_for_bash_modal_viewport(
-        tmux_exe,
-        session,
-        "allowed bounded local bash spill modal",
-        timeout=30.0,
-    )
-    assert_token_only_title(seq_result, "/bash", seq_command, "bounded bash command output")
-    if re.search(r"(?m)^\s*(?:1|10000)\s*$", seq_result) or "output truncated to last 200/20000 lines" not in seq_result:
-        raise RuntimeError(f"bounded local spill modal did not expose only its retained tail with truthful summary\nscreen:\n{seq_result}")
 
-    initial_footer = _bash_modal_viewport(seq_result)
-    send_literal(tmux_exe, session, "\x1b[<65;4;6M" * 8)
-    # Unrelated footer updates or partial repaints do not prove wheel delivery.
-    # Keep the accepted viewport frame rather than racing another capture.
-    wheel_scrolled = _wait_for_bash_modal_viewport(
-        tmux_exe, session, "bounded local bash modal wheel scroll redraw", after=initial_footer
-    )
-    wheel_footer = _bash_modal_viewport(wheel_scrolled)
-    if not initial_footer or not wheel_footer or wheel_footer[0] <= initial_footer[0]:
-        raise RuntimeError(f"command-output mouse wheel did not advance the bounded viewport\nscreen:\n{wheel_scrolled}")
-    send_keys(tmux_exe, session, "End")
-    seq_expanded = wait_for(
-        tmux_exe,
-        session,
-        r"(?s)Command /bash.*truncation:.*full output:",
-        "expanded bounded local bash spill metadata",
-        timeout=10.0,
-    )
-    if (
-        "… 19800 lines hidden" not in seq_expanded
-        or "20001 lines" in seq_expanded
-        or "19801 lines hidden" in seq_expanded
-        or "truncation:" not in seq_expanded
-        or "bytes" not in seq_expanded
-        or "full output:" not in seq_expanded
-    ):
-        raise RuntimeError(f"expanded local spill modal lacked bounded truthful metadata\nscreen:\n{seq_expanded}")
-    save_evidence(root, "bounded-local-bash-spill-metadata", seq_expanded)
-
-    def resize_spill_modal(width: int, height: int, name: str) -> None:
-        """Wait for the resized modal to paint before jumping to its newly laid-out tail."""
-
-        previous = capture(tmux_exe, session)
-        tmux(tmux_exe, "resize-window", "-t", session, "-x", str(width), "-y", str(height))
-        if capture(tmux_exe, session) == previous:
-            wait_for_screen_change(tmux_exe, session, previous, f"{name} resize redraw")
-        modal_height = min(30, height - 4) if height >= 10 else height
-        top = (height - modal_height) // 2
-        footer_row = top + modal_height - 1
-
-        def resized_modal_painted(screen: str) -> bool:
-            lines = screen.splitlines()
-            return (
-                len(lines) > footer_row
-                and "Command /bash" in lines[top]
-                and re.search(r"\d+-\d+/\d+.*Enter(?:/Esc)? close", lines[footer_row]) is not None
-            )
-
-        # The title survives a resize unchanged; only the footer's new row
-        # proves the TUI has consumed the resize before it handles End.
-        wait_for_screen_state(tmux_exe, session, resized_modal_painted, f"{name} resized modal frame")
-        send_keys(tmux_exe, session, "End")
-
-        def bottom_spill_frame(screen: str) -> bool:
-            lines = screen.splitlines()
-            if len(lines) <= footer_row or not resized_modal_painted(screen):
-                return False
-            viewport = re.search(r"(\d+)-(\d+)/(\d+)", lines[footer_row])
-            return (
-                viewport is not None
-                and viewport.group(2) == viewport.group(3)
-                and "… 19800 lines hidden" in screen
-                and "truncation:" in screen
-                and "bytes" in screen
-                and "full output:" in screen
-            )
-
-        # Capturing while ncurses is painting can combine old and new rows.
-        # Require the complete final viewport, not merely a persistent title.
-        lifecycle = wait_for_screen_state(tmux_exe, session, bottom_spill_frame, f"{name} bottom spill frame")
-        assert_exact_frame(lifecycle, width, height, name, allow_trimmed_blank_tail=True)
-        if seq_command in lifecycle or "20001 lines" in lifecycle or "19801 lines hidden" in lifecycle:
-            raise RuntimeError(f"{name} leaked invocation arguments or displayed incorrect spill counts\nscreen:\n{lifecycle}")
+    def assert_spill_frame(screen: str, width: int, height: int, name: str) -> None:
+        assert_exact_frame(screen, width, height, name, allow_trimmed_blank_tail=True)
+        if "Permission required" in screen or "20001 lines" in screen or "19801 lines hidden" in screen:
+            raise RuntimeError(f"{name} asked for permission or displayed incorrect spill counts\nscreen:\n{screen}")
         styled = capture_styled(tmux_exe, session)
         if "\x1b[" in styled:
             raise RuntimeError(f"{name} violated the scenario NO_COLOR contract\nstyled screen:\n{styled!r}")
-        save_evidence(root, name, lifecycle)
+        save_evidence(root, name, screen)
 
-    resize_spill_modal(160, 48, "frontend-f5-lifecycle-wide")
-    resize_spill_modal(120, 36, "frontend-f5-lifecycle-ordinary")
-    resize_spill_modal(80, 24, "frontend-f5-lifecycle-narrow")
-    resize_spill_modal(100, 12, "frontend-f5-lifecycle-short")
-    tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "32")
-    wait_for(tmux_exe, session, r"Command /bash", "bounded spill baseline resize restore")
-    seq_closed = close_command_output(
-        r"Command /bash|truncation:|full output:|19800 lines hidden",
-        (seq_command, "truncation:", "full output:", "19800 lines hidden", "19999", "20000"),
-        "bounded local bash spill output",
+    seq_result = wait_for(tmux_exe, session, spill_pattern, "bounded user bash spill in the transcript", timeout=30.0)
+    assert_spill_frame(seq_result, 120, 32, "bounded-user-bash-spill-metadata")
+    tmux(tmux_exe, "resize-window", "-t", session, "-x", "80", "-y", "24")
+    narrow = wait_for_screen_state(
+        tmux_exe,
+        session,
+        lambda screen: len(screen.splitlines()) <= 24 and re.search(spill_pattern, screen) is not None,
+        "bounded user bash spill after a narrow resize",
     )
-    if any(text in seq_closed for text in (write_command, "/tool write", diff_command, denied_command)):
-        raise RuntimeError(f"prior local command invocations remained after the final modal closed\nscreen:\n{seq_closed}")
+    assert_spill_frame(narrow, 80, 24, "frontend-f5-lifecycle-narrow")
+    tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "32")
+    wait_for_screen_state(
+        tmux_exe,
+        session,
+        lambda screen: len(screen.splitlines()) > 24 and re.search(spill_pattern, screen) is not None,
+        "bounded user bash spill after restoring the size",
+    )
 
     _finish_main(tmux_exe, session)

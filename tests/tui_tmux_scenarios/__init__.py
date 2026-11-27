@@ -12,7 +12,7 @@ from .streaming_scroll import scenario_streaming_scroll
 from .mermaid import scenario_mermaid
 from .transcript_search import scenario_transcript_search
 from .transcript_selection import scenario_transcript_selection
-from .subagent_inspector import scenario_subagents_dialog
+from .subagents_dialog import scenario_subagents_dialog
 from .branch_summary import scenario_branch_summary
 from .main_startup_trust_keybinds import scenario_main_startup_trust_keybinds
 from .main_models_selectors import scenario_main_models_selectors

@@ -1,6 +1,7 @@
 // A one-shot or periodic timer whose callback is called by the TUI thread; TuiTimeoutHandler keeps the running ones.
 #pragma once
 
+#include "ava/debug/print_members_on.h"
 #include "utils/Badge.h"
 #include "utils/FuzzyBool.h"
 #include "threadsafe/threadsafe.h"
@@ -161,6 +162,8 @@ class TuiTimer
     // The interval and the expiration point are not stored here but in the running timers of TuiTimeoutHandler:
     // this struct is locked for as long as the callback is being called.
     std::function<void()> fn;
+
+    AVA_DEBUG_PRINT_MEMBERS_ON
   };
 
   using callback_ts = threadsafe::Unlocked<Callback, threadsafe::policy::Primitive<std::mutex>>;

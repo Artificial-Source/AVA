@@ -129,28 +129,7 @@ def scenario_theme_persisted(ctx: SmokeContext) -> None:
     )
     if "Plain" not in reloaded_theme_modal or "current" not in reloaded_theme_modal:
         raise RuntimeError(f"settings modal did not report reloaded display.json plain theme\nscreen:\n{reloaded_theme_modal}")
-    close_settings(tmux_exe, persisted_theme_session, "reloaded-theme settings modal canceled")
-    display_config.write_text('{\n  "theme": "light"\n}\n', encoding="utf-8")
-    auto_reloaded_theme = wait_for(
-        tmux_exe,
-        persisted_theme_session,
-        r"display theme auto-reloaded: ava-light",
-        "automatic display theme reload",
-    )
-    if "display theme auto-reloaded: ava-light" not in auto_reloaded_theme:
-        raise RuntimeError(f"display.json edit did not auto-reload the light theme\nscreen:\n{auto_reloaded_theme}")
-    send_keys(tmux_exe, persisted_theme_session, "C-u")
-    auto_reloaded_theme_modal = open_settings_section(
-        tmux_exe,
-        persisted_theme_session,
-        "Theme",
-        r"Settings › Theme|Dark|Light|Plain|ocean",
-        "settings modal after automatic display theme reload",
-    )
-    if "Light" not in auto_reloaded_theme_modal or "current" not in auto_reloaded_theme_modal:
-        raise RuntimeError(
-            f"settings modal did not report auto-reloaded display.json light theme\nscreen:\n{auto_reloaded_theme_modal}"
-        )
+    # There is no automatic reload of hand edits to display.json: /reload theme above is the only way.
     close_settings(tmux_exe, persisted_theme_session, "closed settings before backend reload")
     for command, expected in (
         ("/reload models", r"models: loaded"),

@@ -203,12 +203,12 @@ void test_runtime_projection_reconciliation_and_stale_fail_closed()
 {
   auto state = std::make_shared<FakeBridgeState>();
   tui_test_support::TuiFrontEndFixture frontend;
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   auto const& snapshot = presentation.screen();
   ava::tui::Composer composer;
-  tui_test_support::TuiEventLoopFixture event_loop;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, composer);
-  ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, composer, renderer);
+  tui_test_support::TuiEventLoopFixture event_loop(frontend.tui_timeout_handler());
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer);
+  ava::tui::RuntimeNavigationController navigation(presentation, composer, renderer);
   ava::tui::SelectorHost selectors(presentation);
   ava::tui::TranscriptSearchController search(presentation, renderer, navigation, selectors);
   ava::tui::RuntimeMermaidPresentationController controller(presentation, renderer, search, fake_bridge(state));
@@ -260,12 +260,12 @@ void test_runtime_projection_bounds_cap_and_detached_anchor_geometry()
 {
   auto state = std::make_shared<FakeBridgeState>();
   tui_test_support::TuiFrontEndFixture frontend;
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   auto const& snapshot = presentation.screen();
   ava::tui::Composer composer;
-  tui_test_support::TuiEventLoopFixture event_loop;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, composer);
-  ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, composer, renderer);
+  tui_test_support::TuiEventLoopFixture event_loop(frontend.tui_timeout_handler());
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer);
+  ava::tui::RuntimeNavigationController navigation(presentation, composer, renderer);
   ava::tui::SelectorHost selectors(presentation);
   ava::tui::TranscriptSearchController search(presentation, renderer, navigation, selectors);
   ava::tui::RuntimeMermaidPresentationController controller(presentation, renderer, search, fake_bridge(state));
@@ -327,11 +327,9 @@ struct B5BridgeState
   std::vector<ava::tui::TuiMermaidRenderCompletion> completions;
   // Registered producer notification, cleared by controller shutdown.
   std::function<void()> notify;
-  // Independently configurable enqueue outcome distinguishes capacity from contention.
+  // Independently configurable enqueue outcome.
   ava::tui::TuiMermaidEnqueueResult enqueue_result = ava::tui::TuiMermaidEnqueueResult::Accepted;
-  // Contention leaves completions untouched and returns nullopt.
-  bool drain_busy = false;
-  // Attempt counts detect bridge work in callbacks and premature retries.
+  // Attempt counts detect bridge work in callbacks and unrequested retries.
   unsigned enqueues = 0;
   // Test-thread drain attempts distinguish notified work from periodic polling.
   unsigned drains = 0;
@@ -352,10 +350,8 @@ ava::tui::TuiMermaidRenderBridge b5_bridge(std::shared_ptr<B5BridgeState> state)
     return state->enqueue_result;
   };
   bridge.cancel = [](std::uint64_t, std::uint64_t) { return true; };
-  bridge.drain = [state]() -> std::optional<std::vector<ava::tui::TuiMermaidRenderCompletion>> {
+  bridge.drain = [state]() {
     ++state->drains;
-    if (state->drain_busy)
-      return std::nullopt;
     return std::exchange(state->completions, {});
   };
   bridge.set_completion_notifier = [state](std::function<void()> notify) {
@@ -382,20 +378,20 @@ struct B5AttachedMermaidFixture
   std::shared_ptr<B5BridgeState> state = std::make_shared<B5BridgeState>();
   // Readiness descriptors belong to this fixture.
   std::pair<ava::core::UniqueFd, ava::core::UniqueFd> descriptors = b5_loop_pipe();
+  // Frontend owns registered session data for all following presentation objects, and the timeout handler.
+  tui_test_support::TuiFrontEndFixture frontend;
   // Event loop outlives every attached presentation owner.
-  tui_test_support::TuiEventLoopFixture event_loop{descriptors.first.get()};
+  tui_test_support::TuiEventLoopFixture event_loop{frontend.tui_timeout_handler(), descriptors.first.get()};
   // Timer registry of event_loop.
   ava::tui::TuiTimeoutHandler& tui_timeout_handler = event_loop.tui_timeout_handler();
-  // Frontend owns registered session data for all following presentation objects.
-  tui_test_support::TuiFrontEndFixture frontend;
   // Presentation owns the snapshot borrowed by the remaining members.
-  ava::tui::RuntimePresentationState presentation{frontend.frontend(), {}};
+  ava::tui::RuntimePresentationState presentation{*frontend.frontend(), {}};
   // Composer is borrowed by renderer and navigation.
   ava::tui::Composer composer;
   // Renderer batches invalidation while attached to the loop.
-  ava::tui::RuntimeRenderer renderer{tui_timeout_handler, frontend.frontend(), presentation, composer};
+  ava::tui::RuntimeRenderer renderer{tui_test_support::ignore_frame_due, presentation, composer};
   // Navigation shares the stable presentation and renderer owners.
-  ava::tui::RuntimeNavigationController navigation{*frontend.frontend(), presentation, composer, renderer};
+  ava::tui::RuntimeNavigationController navigation{presentation, composer, renderer};
   // Selectors precede the search owner that borrows them.
   ava::tui::SelectorHost selectors{presentation};
   // Search consumes projection mutations without owning the controller.
@@ -406,7 +402,7 @@ struct B5AttachedMermaidFixture
   // Renderer is already registered; attach Mermaid and install one eligible block.
   B5AttachedMermaidFixture()
   {
-    controller.create_timers(tui_timeout_handler, event_loop.wakeup());
+    controller.register_completion_notifier(event_loop.wakeup());
     presentation.finish_session_transition("b5-attached");
     auto display = frontend.frontend()->display_settings_snapshot();
     display.mermaid_enabled = true;
@@ -418,7 +414,7 @@ struct B5AttachedMermaidFixture
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
 
-// A completion is consumed on notification without transcript mutation or a pending-work polling timer.
+// A completion is consumed on notification without transcript mutation or polling for pending work.
 void test_attached_mermaid_completion_without_transcript_change()
 {
   B5AttachedMermaidFixture fixture;
@@ -430,8 +426,6 @@ void test_attached_mermaid_completion_without_transcript_change()
           "attached controller admits a request and registers a completion notifier"))
     return;
   auto const drains = fixture.state->drains;
-  expect(!fixture.tui_timeout_handler.has_due_work(std::chrono::steady_clock::now() + std::chrono::hours(1)),
-         "outstanding accepted work arms no 16 ms discovery timer");
   fixture.tui_timeout_handler.expire(std::chrono::steady_clock::now() + std::chrono::hours(1));
   static_cast<void>(fixture.controller.service_if_changed());
   expect(fixture.state->drains == drains, "unchanged pending work performs no periodic drain");
@@ -447,68 +441,26 @@ void test_attached_mermaid_completion_without_transcript_change()
          "unchanged transcript consumes a notified completion and publishes its projection");
 }
 
-// Queue capacity by itself must wait for notification rather than arm a contention retry timer.
+// Queue capacity by itself must wait for notification rather than retry.
 void test_attached_mermaid_queue_full_does_not_poll()
 {
   B5AttachedMermaidFixture fixture;
   fixture.state->enqueue_result = ava::tui::TuiMermaidEnqueueResult::QueueFull;
   static_cast<void>(fixture.controller.service_if_changed());
   auto const attempts = fixture.state->enqueues;
-  expect(attempts == 1 && !fixture.tui_timeout_handler.has_due_work(std::chrono::steady_clock::now() + std::chrono::hours(1)),
-         "QueueFull is distinct from Busy and has no retry timer");
+  expect(attempts == 1, "QueueFull submits the request once");
   fixture.tui_timeout_handler.expire(std::chrono::steady_clock::now() + std::chrono::hours(1));
   static_cast<void>(fixture.controller.service_if_changed());
   expect(fixture.state->enqueues == attempts, "unchanged full-queue work is not retried by loop polling");
 }
 
-// Busy enqueue and Busy drain share 100 then 250 ms backoff, unaffected by unrelated service calls.
-void test_attached_mermaid_busy_backoff(bool busy_drain)
-{
-  using namespace std::chrono_literals;
-  using Clock = std::chrono::steady_clock;
-  B5AttachedMermaidFixture fixture;
-  fixture.state->drain_busy = busy_drain;
-  fixture.state->enqueue_result = busy_drain ? ava::tui::TuiMermaidEnqueueResult::Accepted : ava::tui::TuiMermaidEnqueueResult::Busy;
-  auto const before_first = Clock::now();
-  static_cast<void>(fixture.controller.service_if_changed());
-  auto const after_first = Clock::now();
-  auto const first_attempts = busy_drain ? fixture.state->drains : fixture.state->enqueues;
-  expect(first_attempts > 0 && !fixture.tui_timeout_handler.has_due_work(before_first + 99ms) && fixture.tui_timeout_handler.has_due_work(after_first + 100ms),
-         "first Busy result arms a 100 ms retry");
-
-  // Force an unrelated transcript observation; no source changes and no readiness notification justify another bridge attempt.
-  fixture.presentation.invalidate_transcript_layout();
-  static_cast<void>(fixture.controller.service_if_changed());
-  static_cast<void>(fixture.controller.service());
-  expect((busy_drain ? fixture.state->drains : fixture.state->enqueues) == first_attempts && !fixture.tui_timeout_handler.has_due_work(before_first + 99ms),
-         "unrelated changed and unconditional service calls do not shorten Busy backoff");
-
-  fixture.tui_timeout_handler.expire(after_first + 100ms);
-  expect((busy_drain ? fixture.state->drains : fixture.state->enqueues) == first_attempts, "due retry callback sets readiness without executing bridge work");
-  auto const before_second = Clock::now();
-  static_cast<void>(fixture.controller.service_if_changed());
-  auto const after_second = Clock::now();
-  auto const second_attempts = busy_drain ? fixture.state->drains : fixture.state->enqueues;
-  expect(second_attempts > first_attempts && !fixture.tui_timeout_handler.has_due_work(before_second + 249ms) &&
-             fixture.tui_timeout_handler.has_due_work(after_second + 250ms),
-         "repeated Busy result backs off to 250 ms");
-  static_cast<void>(fixture.controller.service());
-  expect((busy_drain ? fixture.state->drains : fixture.state->enqueues) == second_attempts, "repeated service does not bypass the longer retry");
-
-  fixture.state->drain_busy = false;
-  fixture.state->enqueue_result = ava::tui::TuiMermaidEnqueueResult::Accepted;
-  fixture.tui_timeout_handler.expire(after_second + 250ms);
-  static_cast<void>(fixture.controller.service_if_changed());
-  expect(!fixture.tui_timeout_handler.has_due_work(Clock::now() + 1h), "successful empty drain and accepted pending work cancel contention retries");
-}
-
-// Shutdown unregisters and cancels Busy retry; copied notifications remain safe after controller and loop destruction.
+// Shutdown unregisters the notifier; copied notifications remain safe after controller and loop destruction.
 void test_attached_mermaid_late_notification_lifetime()
 {
   std::function<void()> late_notification;
   {
     B5AttachedMermaidFixture fixture;
-    fixture.state->enqueue_result = ava::tui::TuiMermaidEnqueueResult::Busy;
+    fixture.state->enqueue_result = ava::tui::TuiMermaidEnqueueResult::QueueFull;
     static_cast<void>(fixture.controller.service_if_changed());
     late_notification = fixture.state->notify;
     if (!ava::tests::require(static_cast<bool>(late_notification), "attached controller provides a copyable notification"))
@@ -519,9 +471,9 @@ void test_attached_mermaid_late_notification_lifetime()
     late_notification();
     fixture.tui_timeout_handler.expire(std::chrono::steady_clock::now() + std::chrono::hours(1));
     auto const result = fixture.controller.service_if_changed();
-    expect(!fixture.state->notify && !fixture.tui_timeout_handler.has_due_work(std::chrono::steady_clock::now() + std::chrono::hours(1)) &&
-               result == ava::tui::MermaidServiceOutcome::Unchanged && fixture.state->drains == drains && fixture.state->enqueues == enqueues,
-           "shutdown unregisters and cancels retry while late notifications perform no bridge work");
+    expect(!fixture.state->notify && result == ava::tui::MermaidServiceOutcome::Unchanged && fixture.state->drains == drains &&
+               fixture.state->enqueues == enqueues,
+           "shutdown unregisters the notifier, and late notifications perform no bridge work");
   }
   late_notification();
   late_notification = {};
@@ -530,13 +482,11 @@ void test_attached_mermaid_late_notification_lifetime()
 
 }  // namespace
 
-// Run diagram projection and notification/backoff regressions through the TUI owner.
+// Run diagram projection and notification regressions through the TUI owner.
 void run_tui_mermaid_tests()
 {
   test_attached_mermaid_completion_without_transcript_change();
   test_attached_mermaid_queue_full_does_not_poll();
-  test_attached_mermaid_busy_backoff(false);
-  test_attached_mermaid_busy_backoff(true);
   test_attached_mermaid_late_notification_lifetime();
   test_mermaid_fence_scanner_matrix();
   test_projection_rendering_is_nonrecursive_and_shared_by_geometry();

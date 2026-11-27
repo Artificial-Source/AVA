@@ -19,7 +19,9 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <istream>
+#include <iterator>
 #include <ostream>
 #include <ranges>
 #include <sstream>
@@ -31,7 +33,9 @@
 
 namespace ava::tests::app_rpc_test {
 
-void test_app_rpc_direct_run_command_permission_reply_executes_and_audits()
+// A command that the user sends directly (run_command, run_bash) was authorized by sending it: it runs at once,
+// without a permission request, as a one-shot bash operation.
+void test_app_rpc_direct_run_command_executes_without_permission_request()
 {
   auto const root = create_empty_root("app-rpc-direct-run-command");
 
@@ -63,108 +67,35 @@ void test_app_rpc_direct_run_command_permission_reply_executes_and_audits()
                                     [&] noexcept { input_buffer.close(); });
   });
 
-  input_buffer.push(R"JSON({"id":"cmd-allow","type":"run_command","command":"printf rpc-direct"})JSON"
+  input_buffer.push(R"JSON({"id":"cmd-run","type":"run_command","command":"printf rpc-direct > ran.txt"})JSON"
                     "\n");
-  bool const permission_requested = output_buffer.wait_contains("\"name\":\"permission_requested\"", std::chrono::seconds(2));
-  auto const request_id = rpc_string_field_from_output(output_buffer.str(), "resolver_request_id");
-  expect(permission_requested && request_id, "RPC direct command emits an Operation::RunCommand permission request before execution");
-  if (request_id)
-  {
-    input_buffer.push("{\"id\":\"allow\",\"type\":\"permission_reply\",\"request_id\":\"" + *request_id +
-                      "\",\"correlation_id\":\"cmd-allow\",\"decision\":\"allow\",\"reason\":\"approved direct rpc\"}\n");
-  }
-  bool const completed = wait_for_rpc_response(output_buffer, "cmd-allow", std::chrono::seconds(2));
+  bool const completed = wait_for_rpc_response(output_buffer, "cmd-run", std::chrono::seconds(5));
   input_buffer.close();
   rpc_thread.join();
 
   SCOPED_CRITICAL_AREA_R(session_r, unlocked_session);
   auto const jsonl = output_buffer.str();
   auto entries = session_r->store.load();
-  auto const audited_allow = entries && std::ranges::any_of(*entries, [](ava::session::SessionEntry const& entry) {
-                               return entry.type == ava::session::EntryType::PermissionDecision &&
-                                      entry.data_json.find("\"operation\":\"bash\"") != std::string::npos &&
-                                      entry.data_json.find("\"command\":\"<redacted one-shot command>\"") != std::string::npos &&
-                                      entry.data_json.find("\"resolution\":\"allow\"") != std::string::npos;
-                             });
+  auto const permission_decision_recorded = !entries || std::ranges::any_of(*entries, [](ava::session::SessionEntry const& entry) {
+    return entry.type == ava::session::EntryType::PermissionDecision;
+  });
+  auto const response = rpc_response_line(jsonl, "cmd-run").value_or("");
+  auto const command_result = ava::core::json::object_field(response, "result");
+  auto const timeline = command_result ? ava::core::json::objects_in_array_field(*command_result, "tool_timeline") : std::vector<std::string>{};
+  bool const bash_succeeded = std::ranges::any_of(timeline, [](std::string const& entry) {
+    return ava::core::json::string_field(entry, "tool") == "bash" && ava::core::json::string_field(entry, "status") == "success";
+  });
+  std::ifstream ran(workspace / "ran.txt");
+  std::string const ran_text((std::istreambuf_iterator<char>(ran)), std::istreambuf_iterator<char>());
   expect(result.has_value(), "RPC direct command loop completes successfully");
   expect(transport.requests().empty(), "RPC direct command execution does not dispatch provider requests");
-  expect(completed && jsonl.find("\"id\":\"cmd-allow\"") != std::string::npos && jsonl.find("\"success\":true") != std::string::npos &&
-             jsonl.find("\"operation\":\"bash\"") != std::string::npos && jsonl.find("\"command\":\"printf rpc-direct\"") != std::string::npos &&
-             jsonl.find("\"family\":\"raw_shell\"") != std::string::npos && jsonl.find("\"backend_maximum_scope\":\"once\"") != std::string::npos &&
-             jsonl.find("\"tool\":\"bash\"") != std::string::npos && jsonl.find("\"permission_request_ids\":[\"permreq_") != std::string::npos,
-         "RPC direct command is a one-shot raw-shell bash operation linked to its permission request");
-  expect(audited_allow, "RPC direct command persists permission audit decisions in the session");
-}
-
-void test_app_rpc_direct_run_command_permission_denial_blocks_execution()
-{
-  auto const root = create_empty_root("app-rpc-direct-run-command-deny");
-
-  auto const workspace = root / "workspace";
-  auto const paths = app_test_paths(root);
-  std::filesystem::create_directories(workspace);
-  expect(::chmod(root.c_str(), S_IRWXU) == 0 && ::chmod(workspace.c_str(), S_IRWXU) == 0,
-         "RPC direct command denial fixture workspace is owner-only for sealed command planning");
-
-  ava::app::runtime::OpenContext open_context;
-  open_context.workspace_dir = workspace;
-  open_context.current_dir = workspace;
-  open_context.paths = paths;
-  auto session = ava::app::runtime::Session::open(open_context);
-  expect(session.has_value(), "RPC direct command denial test opens runtime session");
-  if (!session)
-    return;
-
-  ava::provider::OpenAIProvider const provider("https://api.example.test");
-  ava::tests::FakeTransport transport({});
-  BlockingInputBuf input_buffer;
-  std::istream in(&input_buffer);
-  ThreadSafeStringBuf output_buffer;
-  std::ostream out(&output_buffer);
-  ava::core::VoidResult result;
-  ava::app::runtime::session_ts unlocked_session(std::move(*session));
-  ava::core::JoinThread rpc_thread = ava::core::JoinThread::create("rpc_thread", [&] {
-    result = ava::app::run_rpc_loop(unlocked_session, open_context, provider, transport, ava::app::runtime::RunOptions{}, in, out,
-                                    [&] noexcept { input_buffer.close(); });
-  });
-
-  std::string const secret = "RPC_DENIED_COMMAND_SECRET_SENTINEL";
-  input_buffer.push("{\"id\":\"cmd-deny\",\"type\":\"run_bash\",\"command\":\"printf " + secret + " > denied.txt\"}\n");
-  bool const permission_requested = output_buffer.wait_contains("\"name\":\"permission_requested\"", std::chrono::seconds(2));
-  auto const request_id = rpc_string_field_from_output(output_buffer.str(), "resolver_request_id");
-  expect(permission_requested && request_id && output_buffer.str().find(secret) != std::string::npos,
-         "RPC direct command denial emits a permission prompt that retains the authorized user's exact command");
-  if (request_id)
-  {
-    input_buffer.push("{\"id\":\"deny\",\"type\":\"permission_reply\",\"request_id\":\"" + *request_id +
-                      "\",\"correlation_id\":\"cmd-deny\",\"decision\":\"deny\",\"reason\":\"not approved\"}\n");
-  }
-  bool const denied = wait_for_rpc_response(output_buffer, "cmd-deny", std::chrono::seconds(2));
-  input_buffer.close();
-  rpc_thread.join();
-
-  SCOPED_CRITICAL_AREA_R(session_r, unlocked_session);
-  auto const jsonl = output_buffer.str();
-  auto entries = session_r->store.load();
-  auto const audited_deny = entries && std::ranges::any_of(*entries, [](ava::session::SessionEntry const& entry) {
-                              return entry.type == ava::session::EntryType::PermissionDecision &&
-                                     entry.data_json.find("\"operation\":\"bash\"") != std::string::npos &&
-                                     entry.data_json.find("\"command\":\"<redacted one-shot command>\"") != std::string::npos &&
-                                     entry.data_json.find("\"resolution\":\"deny\"") != std::string::npos;
-                            });
-  expect(result.has_value(), "RPC direct command denial loop completes successfully");
-  auto const session_secret_absent =
-      entries && std::ranges::all_of(*entries, [&](ava::session::SessionEntry const& entry) { return entry.data_json.find(secret) == std::string::npos; });
-  auto const denied_response = rpc_response_line(jsonl, "cmd-deny").value_or("");
-  auto const command_result = ava::core::json::object_field(denied_response, "result");
-  auto const timeline = command_result ? ava::core::json::objects_in_array_field(*command_result, "tool_timeline") : std::vector<std::string>{};
-  bool const bash_failed = std::ranges::any_of(timeline, [](std::string const& entry) {
-    return ava::core::json::string_field(entry, "tool") == "bash" && ava::core::json::string_field(entry, "status") == "error";
-  });
-  expect_all("RPC direct denial returns its failed bash result without leaking command arguments",
-             {{"terminal response", denied}, {"bash error status", bash_failed}, {"argument only in permission prompt", count_substrings(jsonl, secret) == 1}});
-  expect(!std::filesystem::exists(workspace / "denied.txt"), "RPC direct command denial blocks process execution before side effects");
-  expect(audited_deny && session_secret_absent, "RPC direct command denial persists redacted session audits without command arguments");
+  expect_all("RPC direct command runs the user's command as a one-shot bash operation without a permission request",
+             {{"terminal response", completed},
+              {"success", response.find("\"success\":true") != std::string::npos},
+              {"bash succeeded", bash_succeeded},
+              {"command ran", ran_text == "rpc-direct"},
+              {"no permission request", jsonl.find("\"name\":\"permission_requested\"") == std::string::npos},
+              {"no permission decision", !permission_decision_recorded}});
 }
 
 void test_app_rpc_direct_run_command_active_rejects_and_cancels_process()

@@ -620,11 +620,8 @@ void test_tui_bridge_epoch_reload_and_callback_lifetime()
   auto const deadline = ava::tests::now_plus_seconds(10);
   while (!completion && std::chrono::steady_clock::now() < deadline)
   {
-    // Busy is not an empty queue: retain the wait until a successful drain.
     auto drained = callbacks.drain();
-    if (!drained)
-      continue;
-    for (auto& candidate : *drained)
+    for (auto& candidate : drained)
     {
       if (candidate.identity == 2)
         completion = std::move(candidate);

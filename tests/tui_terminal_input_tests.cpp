@@ -1415,7 +1415,7 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
                                    .input_cursor = ime_sensitive_input.size()};
     auto const canvas = ava::tui::composer_canvas_layout(snapshot);
     auto const expected_column = canvas.left + ava::tui::detail::input_cursor_column(snapshot, canvas.content_width);
-    result.base_drawn = ava::tui::draw_screen(frontend.frontend(), snapshot);
+    result.base_drawn = ava::tui::draw_screen(snapshot);
     // Check the terminal-default background on the isolated dark baseline screen.
     if (!profile.no_color && profile.name == "xterm baseline" && terminal_context.has_colors())
     {
@@ -1440,9 +1440,9 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
                                                           .placeholder = "Search profiles",
                                                           .empty_text = "No profiles",
                                                           .footer_hint = "Esc closes"};
-    result.modal_drawn = ava::tui::draw_screen(frontend.frontend(), modal_snapshot);
+    result.modal_drawn = ava::tui::draw_screen(modal_snapshot);
 
-    auto const restored_drawn = ava::tui::draw_screen(frontend.frontend(), snapshot);
+    auto const restored_drawn = ava::tui::draw_screen(snapshot);
     auto const cursor = terminal_context.stdscr().getyx();
     result.cursor_restored_after_modal = restored_drawn && cursor.col() == expected_column - 1 && cursor.row() < terminal_context.rows();
 
@@ -1457,8 +1457,8 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
       ava::tui::detail::CompletionMatchCache completion_cache;
       ava::tui::detail::TranscriptLayoutCache transcript_cache;
       ava::tui::detail::ScreenRowCache screen_cache;
-      if (!ava::tui::detail::draw_screen_cached(frontend.frontend(), cached_snapshot, completion_cache, cached_snapshot.file_references_generation,
-                                                transcript_cache, cached_snapshot.transcript_generation, screen_cache))
+      if (!ava::tui::detail::draw_screen_cached(cached_snapshot, completion_cache, cached_snapshot.file_references_generation, transcript_cache,
+                                                cached_snapshot.transcript_generation, screen_cache))
       {
         return false;
       }
@@ -1475,8 +1475,8 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
         return false;
 
       cached_snapshot.input.replace(0, std::string_view("UPPER-CACHE-ROW").size(), "EDITD-CACHE-ROW");
-      if (!ava::tui::detail::draw_screen_cached(frontend.frontend(), cached_snapshot, completion_cache, cached_snapshot.file_references_generation,
-                                                transcript_cache, cached_snapshot.transcript_generation, screen_cache))
+      if (!ava::tui::detail::draw_screen_cached(cached_snapshot, completion_cache, cached_snapshot.file_references_generation, transcript_cache,
+                                                cached_snapshot.transcript_generation, screen_cache))
       {
         return false;
       }
@@ -1509,8 +1509,8 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
           return std::nullopt;
         auto const before = std::ftell(output);
         if (before < 0 ||
-            !ava::tui::detail::draw_screen_cached(frontend.frontend(), graphic_snapshot, completion_cache, graphic_snapshot.file_references_generation,
-                                                  transcript_cache, graphic_snapshot.transcript_generation, screen_cache) ||
+            !ava::tui::detail::draw_screen_cached(graphic_snapshot, completion_cache, graphic_snapshot.file_references_generation, transcript_cache,
+                                                  graphic_snapshot.transcript_generation, screen_cache) ||
             std::fflush(output) != 0)
         {
           return std::nullopt;
@@ -1553,7 +1553,7 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
                                                               .base64_data = std::make_shared<std::string const>("FOOTER_ONLY_KITTY_MARKER"),
                                                               .dimensions = ava::tui::ImageDimensions{.width_px = 20, .height_px = 20},
                                                               .image_id = 31337}}};
-      if (!ava::tui::draw_screen(frontend.frontend(), footer_snapshot))
+      if (!ava::tui::draw_screen(footer_snapshot))
         return false;
       static_cast<void>(std::fflush(output));
       auto const output_before_footer = std::ftell(output);
@@ -1565,8 +1565,8 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
       for (std::size_t frame = 0; frame != 4; ++frame)
       {
         footer_snapshot.spinner_frame = frame;
-        if (!ava::tui::detail::draw_processing_footer_cached(frontend.frontend(), footer_snapshot, completion_cache, footer_snapshot.file_references_generation,
-                                                             transcript_cache, footer_snapshot.transcript_generation, screen_cache))
+        if (!ava::tui::detail::draw_processing_footer_cached(footer_snapshot, completion_cache, footer_snapshot.file_references_generation, transcript_cache,
+                                                             footer_snapshot.transcript_generation, screen_cache))
         {
           return false;
         }
@@ -1822,7 +1822,7 @@ class InputReadDeadline
 {
  public:
   // A real timer callback ends the fixture wait without reading the terminal.
-  void expire(ava::tui::TuiTimeoutHandler::Clock::time_point) { expired_ = true; }
+  void expire() { expired_ = true; }
   // Test thread: observe the real timer result without advancing or servicing it.
   [[nodiscard]] bool expired() const noexcept { return expired_; }
   // This anonymous test helper has internal linkage and no generated printer.
@@ -1840,7 +1840,6 @@ class InputReadDeadline
 ava::tui::runtime_input::InputPollResult wait_for_decoded_input(std::chrono::milliseconds timeout)
 {
   using namespace ava::tui;
-  auto const deadline = TuiTimeoutHandler::Clock::now() + timeout;
   auto input = runtime_input::poll_curses_input();
   if (input.kind == runtime_input::InputPollKind::Input)
     return input;
@@ -1848,8 +1847,9 @@ ava::tui::runtime_input::InputPollResult wait_for_decoded_input(std::chrono::mil
   tui_test_support::TuiEventLoopFixture event_loop(::fileno(terminal_context.input_stream()));
   TuiTimeoutHandler& tui_timeout_handler = event_loop.tui_timeout_handler();
   InputReadDeadline expired;
-  auto timer = tui_timeout_handler.create_timer(expired, &InputReadDeadline::expire);
-  timer.arm_at(deadline);
+  // Ends the wait after timeout; destroyed (and stopped) before expired.
+  TuiTimer timer([&expired]() { expired.expire(); });
+  timer.start(timeout);
   while (!expired.expired() && !event_loop.terminal_hangup() && !event_loop.terminal_error())
   {
     tui_timeout_handler.expire(TuiTimeoutHandler::Clock::now());
@@ -2019,7 +2019,7 @@ void test_osc11_handler_arming_and_virtual_probe()
                                                      .width = 80,
                                                      .height = 14,
                                                      .input_cursor = queued->text.size()};
-    expect(ava::tui::draw_screen(frontend.frontend(), snapshot), "first rendered frame after OSC 11 detection draws successfully");
+    expect(ava::tui::draw_screen(snapshot), "first rendered frame after OSC 11 detection draws successfully");
     auto& terminal_context = ava::core::Application::instance().terminal_context();
     if (terminal_context.has_colors())
     {

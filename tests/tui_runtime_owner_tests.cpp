@@ -89,8 +89,8 @@ class RuntimeOwnerPipe final
 class WakeDeadline final
 {
  public:
-  // Record a fallback deadline firing without depending on its wall-clock timestamp.
-  void expire(std::chrono::steady_clock::time_point) { ++expirations_; }
+  // Record a fallback deadline firing.
+  void expire() { ++expirations_; }
   // Return the number of fallback callbacks observed by the synchronous test.
   [[nodiscard]] std::size_t expirations() const { return expirations_; }
 
@@ -271,11 +271,12 @@ void test_inbox_publication_wakes_event_loop()
   tui_test_support::TuiEventLoopFixture event_loop(pipe.input());
   ava::tui::TuiTimeoutHandler& tui_timeout_handler = event_loop.tui_timeout_handler();
   WakeDeadline fallback;
-  auto deadline = tui_timeout_handler.create_timer(fallback, &WakeDeadline::expire);
+  // The fallback, in case the publication does not wake the loop; destroyed (and stopped) before fallback.
+  ava::tui::TuiTimer deadline([&fallback]() { fallback.expire(); });
   auto inbox = make_inbox(event_loop.wakeup());
   auto sink = inbox->event_sink();
   inbox->set_request_id("wake-request");
-  deadline.arm_at(ava::tests::now_plus_seconds(2));
+  deadline.start(std::chrono::seconds{2});
   expect(sink(message_event("wake event")).has_value(), "publish an event before the loop begins waiting");
   event_loop.wait();
   tui_timeout_handler.expire(std::chrono::steady_clock::now());
@@ -284,7 +285,8 @@ void test_inbox_publication_wakes_event_loop()
              is_message(events[0], "wake event", "wake-request"),
          "the event notification wakes the idle loop before its fallback with the exact publication available");
 
-  deadline.arm_at(ava::tests::now_plus_seconds(2));
+  deadline.force_idle();
+  deadline.start(std::chrono::seconds{2});
   ava::tui::TuiSubmitResult result;
   result.output = {"wake final result"};
   inbox->publish_result(std::move(result));

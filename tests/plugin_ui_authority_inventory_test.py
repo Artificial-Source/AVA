@@ -116,7 +116,8 @@ def main() -> int:
     frontend = (root / "app" / "tui" / "TuiFrontEnd.cpp").read_text(encoding="utf-8")
     if frontend.count("std::move(plugin_ui_capability)") != 1:
         raise AssertionError("the TUI capability must attach to exactly the first canonical handle_interactive_submission call")
-    if not re.search(r"follow_up\.message[\s\S]{0,700}?context\.on_subagent_launch,\s*nullptr\)", frontend):
+    # The null plugin UI authority may be followed by later arguments (such as wake_frontend).
+    if not re.search(r"follow_up\.message[\s\S]{0,700}?context\.on_subagent_launch,\s*nullptr\s*[,)]", frontend):
         raise AssertionError("every queued TUI follow-up must call handle_interactive_submission with explicit null UI authority")
 
     tui_files = source_files(root / "tui")

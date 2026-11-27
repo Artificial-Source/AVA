@@ -86,7 +86,7 @@ using LoopWait = EventLoopFixture::Wait;
 struct LoopWaitDeadline
 {
   // The timer only ends the fixture wait; it never consumes application work.
-  void expire(ava::tui::TuiTimeoutHandler::Clock::time_point) { expired = true; }
+  void expire() { expired = true; }
   // Test-thread timeout latch; only expire sets it, and the waiting test reads it.
   bool expired = false;
 
@@ -106,8 +106,8 @@ bool wait_for_pending_prompt(ava::tui::RuntimePromptCoordinator& coordinator, Ev
 {
   auto& tui_timeout_handler = event_loop.tui_timeout_handler();
   LoopWaitDeadline deadline;
-  auto timeout = tui_timeout_handler.create_timer(deadline, &LoopWaitDeadline::expire);
-  timeout.arm_at(ava::tests::now_plus_seconds(2));
+  ava::tui::TuiTimer timeout([&deadline]() { deadline.expire(); });
+  timeout.start(std::chrono::seconds{2});
   // Publication unlocks the queue before notifying. Recheck after every wake;
   // consuming a wake does not remove the pending request or claim its input.
   while (!coordinator.has_pending_requests() && !deadline.expired && !loop_wait_failed(event_loop))
@@ -139,8 +139,8 @@ std::optional<ava::tui::ActiveRunOutcome> complete_active_run_for_test(ava::tui:
 {
   auto& tui_timeout_handler = event_loop.tui_timeout_handler();
   LoopWaitDeadline deadline;
-  auto timeout = tui_timeout_handler.create_timer(deadline, &LoopWaitDeadline::expire);
-  timeout.arm_at(ava::tests::now_plus_seconds(2));
+  ava::tui::TuiTimer timeout([&deadline]() { deadline.expire(); });
+  timeout.start(std::chrono::seconds{2});
   while (!deadline.expired && !loop_wait_failed(event_loop))
   {
     tui_timeout_handler.expire(ava::tui::TuiTimeoutHandler::Clock::now());
@@ -157,8 +157,9 @@ std::optional<ava::tui::ActiveRunOutcome> complete_active_run_for_test(ava::tui:
     if (deadline.expired || loop_wait_failed(event_loop))
       break;
     // A bounded consume may leave a real inbox backlog. Keep that work runnable;
-    // otherwise wait for its producer or the next timer, including the fallback.
-    bool const pending = active_run.has_pending_updates() || tui_timeout_handler.has_due_work();
+    // otherwise wait for its producer or the next timer, including the fallback
+    // (a timer that is due already makes the blocking wait return at once).
+    bool const pending = active_run.has_pending_updates();
     event_loop.wait(pending ? LoopWait::ReadyOnly : LoopWait::Block);
   }
   active_run.shutdown();
@@ -196,7 +197,7 @@ bool test_composer_draw_preserves_context_color_pair_allocations()
                                       .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = std::string(marker)}},
                                       .width = 80,
                                       .height = 10};
-  auto const rendered = ava::tui::render_composer(frontend.frontend(), snapshot);
+  auto const rendered = ava::tui::render_composer(snapshot);
   auto marker_row = rendered.size();
   std::size_t marker_column = 0;
   for (std::size_t row = 0; row < rendered.size(); ++row)
@@ -211,7 +212,7 @@ bool test_composer_draw_preserves_context_color_pair_allocations()
     }
   }
 
-  bool const drawn = ava::tui::draw_screen(frontend.frontend(), snapshot);
+  bool const drawn = ava::tui::draw_screen(snapshot);
   ava::tui::terminal::ComplexChar marker_cell;
   bool const marker_position_valid = marker_row < rendered.size() && marker_column < snapshot.width;
   if (marker_position_valid)
@@ -247,12 +248,12 @@ bool test_transcript_search_controller_tail_refresh_avoids_full_layout()
     options.initial_transcript.push_back(ava::tui::TranscriptItem{.label = "ava", .text = "retained item [" + std::to_string(index) + "]"});
   }
   tui_test_support::TuiFrontEndFixture frontend(options);
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   presentation.publish_visible_sidebar(presentation.sidebar());
-  EventLoopFixture event_loop;
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
   ava::tui::Composer draft_state;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
-  ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
+  ava::tui::RuntimeNavigationController navigation(presentation, draft_state, renderer);
   ava::tui::SelectorHost active_select_list(presentation);
   ava::tui::TranscriptSearchController controller(presentation, renderer, navigation, active_select_list);
 
@@ -293,11 +294,11 @@ bool test_transcript_search_controller_tail_refresh_avoids_full_layout()
   // The real frame timer must wake this wait. A separate fallback makes a lost
   // registration fail the test instead of blocking forever.
   LoopWaitDeadline deadline;
-  auto timeout = event_loop.tui_timeout_handler().create_timer(deadline, &LoopWaitDeadline::expire);
-  timeout.arm_at(ava::tests::now_plus_seconds(2));
+  ava::tui::TuiTimer timeout([&deadline]() { deadline.expire(); });
+  timeout.start(std::chrono::seconds{2});
   event_loop.wait(LoopWait::Block);
   event_loop.tui_timeout_handler().expire(ava::tui::TuiTimeoutHandler::Clock::now());
-  timeout.disarm();
+  timeout.force_idle();
   auto const flushed = renderer.paint_ready_frame();
   auto const after_flush = controller.diagnostics();
   auto const scheduled_render_passed =
@@ -343,7 +344,7 @@ bool test_changed_session_snapshot_resets_presentation()
     return view;
   };
 
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   presentation.publish_visible_sidebar(presentation.sidebar());
 
   ava::tui::PendingAttachments attachments(presentation);
@@ -382,12 +383,12 @@ bool test_changed_session_snapshot_resets_presentation()
   presentation.publish_composer(draft_state);
   draft_state.extend_selection_to(3);
   presentation.publish_composer(draft_state);
-  EventLoopFixture event_loop;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
-  ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
+  ava::tui::RuntimeNavigationController navigation(presentation, draft_state, renderer);
   ava::tui::SelectorHost active_select_list(presentation);
   ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active_select_list);
-  ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active_select_list);
+  ava::tui::SubagentsDialog subagents_dialog(presentation, active_select_list);
   ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                             attachments, grants);
 
@@ -559,7 +560,6 @@ bool test_changed_session_snapshot_resets_presentation()
 // Protect committed-session transitions from late events and retained keys belonging to the previous run.
 bool test_active_run_session_transition_discards_prior_session_events()
 {
-  EventLoopFixture event_loop;
   static_cast<void>(ava::core::Application::instance().terminal_context());
   static_cast<void>(ava::tui::terminal::Context::resizeterm(18, 96));
 
@@ -580,6 +580,7 @@ bool test_active_run_session_transition_discards_prior_session_events()
       ava::tui::TranscriptItem{.tool = ava::tui::ToolTimelineItem{.status = ava::tui::ToolTimelineStatus::Success, .name = "old_initial_tool"}},
   };
   tui_test_support::TuiFrontEndFixture frontend(options);
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
   frontend.hooks().create_active_run_queues = [&finish_called, &finish_throws, &queues_enabled](ava::event::EventEnvelopeSink sink) {
     if (!queues_enabled)
       return ava::tui::TuiActiveRunQueues{};
@@ -655,7 +656,7 @@ bool test_active_run_session_transition_discards_prior_session_events()
 
   frontend_fixture = &frontend;
   frontend.seed_committed_todos({{.id = "old-todo", .content = "OLD TODO", .status = ava::agent::TodoStatus::InProgress}});
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   presentation.publish_visible_sidebar(presentation.sidebar());
 
   ava::tui::PendingAttachments attachments(presentation);
@@ -668,33 +669,31 @@ bool test_active_run_session_transition_discards_prior_session_events()
   presentation.publish_run_progress(preloaded_run);
   ava::tui::Composer draft_state;
   draft_state.record_submission("OLD HISTORY PROMPT");
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
-  ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
+  ava::tui::RuntimeNavigationController navigation(presentation, draft_state, renderer);
   ava::tui::SelectorHost active_select_list(presentation);
   ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active_select_list);
   ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
                                              ava::core::Application::instance().terminal_context());
-  ava::tui::RuntimePromptCoordinator prompt_coordinator(*frontend.frontend(), presentation, grants, renderer, event_loop.tui_timeout_handler(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, event_loop.wakeup());
   ava::tui::RuntimePromptStashController prompt_stash(presentation, draft_state, renderer, active_select_list, frontend.frontend()->key_bindings(),
                                                       attachments);
-  ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.tui_timeout_handler(), event_loop.wakeup(), presentation);
+  ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
   ava::tui::RuntimeActionController action_controller(*frontend.frontend(), presentation, draft_state, renderer, active_select_list, session_selector,
                                                       attachments);
-  ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active_select_list);
+  ava::tui::SubagentsDialog subagents_dialog(presentation, active_select_list);
   ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                             attachments, grants);
   ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, transcript_search, {});
-  ava::tui::ActiveRun active_run(event_loop.tui_timeout_handler(), event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
+  ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
                                  subagents_dialog, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
 
   ava::tui::CommandOutput command_output(presentation);
-  ava::tui::ActiveRunInput active_input(*frontend.frontend(), presentation, draft_state, renderer, prompt_stash, navigation, action_controller,
-                                        transcript_search, subagents_dialog, active_run, command_output,
-                                        ava::core::Application::instance().terminal_context());
+  ava::tui::ActiveRunInput active_input(presentation, draft_state, renderer, prompt_stash, navigation, action_controller, transcript_search, subagents_dialog,
+                                        active_run, command_output, ava::core::Application::instance().terminal_context());
   ava::tui::SettingsDialog settings_dialog(*frontend.frontend(), presentation, active_select_list, ava::core::Application::instance().terminal_context());
-  ava::tui::RuntimeSubmitController submit_controller(*frontend.frontend(), presentation, draft_state, renderer, navigation, action_controller, active_run,
-                                                      prompt_stash, transcript_search, subagents_dialog, active_select_list, settings_dialog,
-                                                      session_selector);
+  ava::tui::RuntimeSubmitController submit_controller(presentation, draft_state, renderer, navigation, action_controller, active_run, prompt_stash,
+                                                      transcript_search, subagents_dialog, active_select_list, settings_dialog, session_selector);
   // Exercise the production history boundary now that lifecycle no longer owns the editor.
   auto const submitted = submit_controller.submit(std::string("OLD SUBMITTED PROMPT"));
   if (!ava::tests::require(submitted.disposition == ava::tui::RuntimeSubmitDisposition::ContinueLoop && active_run.active(),
@@ -768,10 +767,10 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
   for (bool permission : {false, true})
     for (bool already_visible : {false, true})
     {
-      EventLoopFixture event_loop;
       static_cast<void>(ava::core::Application::instance().terminal_context());
       static_cast<void>(ava::tui::terminal::Context::resizeterm(24, 120));
       tui_test_support::TuiFrontEndFixture frontend;
+      EventLoopFixture event_loop(frontend.tui_timeout_handler());
       std::promise<void> finish_run;
       auto run_release = finish_run.get_future();
       std::string invocation_id;
@@ -789,27 +788,27 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
                "fixture releases the provider before its emergency timeout");
         return ava::tui::TuiSubmitResult{};
       };
-      ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+      ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
       ava::tui::PendingAttachments attachments(presentation);
       ava::tui::TuiSessionGrantRegistry grants;
       ava::tui::Composer draft_state;
-      ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
-      ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
+      ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
+      ava::tui::RuntimeNavigationController navigation(presentation, draft_state, renderer);
       ava::tui::SelectorHost active_select_list(presentation);
       ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active_select_list);
       ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
                                                  ava::core::Application::instance().terminal_context());
-      ava::tui::RuntimePromptCoordinator prompt_coordinator(*frontend.frontend(), presentation, grants, renderer, event_loop.tui_timeout_handler(), event_loop.wakeup());
+      ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, event_loop.wakeup());
       ava::tui::RuntimePromptStashController prompt_stash(presentation, draft_state, renderer, active_select_list, frontend.frontend()->key_bindings(),
                                                           attachments);
-      ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.tui_timeout_handler(), event_loop.wakeup(), presentation);
+      ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
       ava::tui::RuntimeActionController action_controller(*frontend.frontend(), presentation, draft_state, renderer, active_select_list, session_selector,
                                                           attachments);
-      ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active_select_list);
+      ava::tui::SubagentsDialog subagents_dialog(presentation, active_select_list);
       ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                                 attachments, grants);
       ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, transcript_search, {});
-      ava::tui::ActiveRun active_run(event_loop.tui_timeout_handler(), event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
+      ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
                                      subagents_dialog, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
 
       // Declare after ActiveRun so every return or exception opens the worker's
@@ -839,8 +838,7 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
       request.kind = ava::tui::TuiPluginUiKind::Select;
       request.title = "Plugin choice";
       request.options = {{.id = "chosen", .label = "Choose me", .description = {}}};
-      auto plugin_worker = ava::core::make_async(
-          "plugin_prompt", [endpoint = *endpoint, request] { return endpoint.present(request, endpoint.deadline, [] { return false; }); });
+      auto plugin_worker = ava::core::make_async("plugin_prompt", [endpoint = *endpoint, request] { return endpoint.present(request, [] { return false; }); });
       // This guard must follow the future: cancellation then runs before that
       // future's destructor can join, and releases queued as well as visible UI.
       auto cancel_plugin = at_scope_end([ui = &plugin_ui] { ui->cancel_active(); });
@@ -906,8 +904,6 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
 // Completing either host prompt must wake the loop before a deferred plugin or spinner waits for an unrelated timer.
 bool test_prompt_completion_wakes_deferred_plugin(bool permission)
 {
-  EventLoopFixture event_loop;
-  auto& tui_timeout_handler = event_loop.tui_timeout_handler();
   auto& context = ava::core::Application::instance().terminal_context();
   static_cast<void>(ava::tui::terminal::Context::resizeterm(24, 120));
   std::promise<void> finish_run;
@@ -916,6 +912,8 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
   std::promise<std::optional<ava::tui::TuiPluginUiEndpoint>> endpoint_promise;
   auto endpoint_future = endpoint_promise.get_future();
   tui_test_support::TuiFrontEndFixture frontend;
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
+  auto& tui_timeout_handler = event_loop.tui_timeout_handler();
   // The endpoint future publishes the ID as well. All pointed-to objects outlive
   // the frontend, ActiveRun and its joined worker; the provider emits no events.
   frontend.hooks().on_submit = [id = &invocation_id, endpoint = &endpoint_promise, release = &run_release](std::string const&,
@@ -925,22 +923,22 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
     expect(release->wait_until(ava::tests::now_plus_seconds(30)) == std::future_status::ready, "wakeup fixture explicitly releases the held provider");
     return ava::tui::TuiSubmitResult{};
   };
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   ava::tui::PendingAttachments attachments(presentation);
   ava::tui::TuiSessionGrantRegistry grants;
   ava::tui::Composer composer;
-  ava::tui::RuntimeRenderer renderer(tui_timeout_handler, frontend.frontend(), presentation, composer);
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer);
 
-  ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, composer, renderer);
+  ava::tui::RuntimeNavigationController navigation(presentation, composer, renderer);
   ava::tui::SelectorHost selectors(presentation);
   ava::tui::TranscriptSearchController search(presentation, renderer, navigation, selectors);
-  ava::tui::RuntimePromptCoordinator prompts(*frontend.frontend(), presentation, grants, renderer, tui_timeout_handler, event_loop.wakeup());
-  ava::tui::RuntimePluginUiCoordinator plugin_ui(tui_timeout_handler, event_loop.wakeup(), presentation);
-  ava::tui::SubagentsDialog workspace(*frontend.frontend(), presentation, selectors);
+  ava::tui::RuntimePromptCoordinator prompts(presentation, grants, renderer, event_loop.wakeup());
+  ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
+  ava::tui::SubagentsDialog workspace(presentation, selectors);
   ava::tui::SessionTransitionCoordinator transitions(presentation, composer, renderer, search, workspace, selectors, attachments, grants);
   ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, search, {});
-  ava::tui::ActiveRun active_run(tui_timeout_handler, event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompts, plugin_ui, search, workspace, transitions, mermaid, attachments,
-                                 context);
+  ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompts, plugin_ui, search, workspace, transitions, mermaid,
+                                 attachments, context);
   // Every early return releases the provider before ActiveRun's destructor joins it.
   auto release_run = at_scope_end([finish = &finish_run] { finish->set_value(); });
   if (!ava::tests::require(active_run.start("/plugin run demo choose {}"), "start held run for prompt completion wake"))
@@ -956,18 +954,15 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
     return false;
 
   // Move the initial spinner tick past the setup watchdog, then clear its frame.
-  // Stay before plugin expiry even when debugging stretches test timeouts. No
-  // control timer or host request exists yet, and the provider remains held.
-  auto const setup_deadline = std::min(ava::tests::now_plus_seconds(2), endpoint->deadline - std::chrono::seconds(2));
-  if (!ava::tests::require(std::chrono::steady_clock::now() < setup_deadline, "plugin deadline leaves time for wakeup setup"))
-    return false;
+  // No control timer or host request exists yet, and the provider remains held.
+  auto const setup_deadline = ava::tests::now_plus_seconds(2);
   tui_timeout_handler.expire(setup_deadline + std::chrono::seconds(1));
   if (!ava::tests::require(renderer.paint_for_handoff(), "clear setup frame before measuring notifications"))
     return false;
   event_loop.wait(LoopWait::ReadyOnly);
   LoopWaitDeadline fallback;
-  auto timeout = tui_timeout_handler.create_timer(fallback, &LoopWaitDeadline::expire);
-  timeout.arm_at(setup_deadline);
+  ava::tui::TuiTimer timeout([&fallback]() { fallback.expire(); });
+  timeout.start(setup_deadline - std::chrono::steady_clock::now());
   auto prompt_worker = ava::core::make_async(
       "wake_host_prompt", [permission, permission_resolver = prompts.permission_resolver(), question_resolver = prompts.question_resolver()] {
         if (permission)
@@ -988,7 +983,7 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
   // This unconditional wait consumes the sole host-enqueue notification first.
   event_loop.wait(LoopWait::Block);
   tui_timeout_handler.expire(ava::tui::TuiTimeoutHandler::Clock::now());
-  timeout.disarm();
+  timeout.force_idle();
   if (!ava::tests::require(!fallback.expired && !loop_wait_failed(event_loop) && prompts.has_pending_requests(),
                            "host enqueue wakes setup before any timer and leaves its request pending"))
     return false;
@@ -1008,8 +1003,7 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
   request.kind = ava::tui::TuiPluginUiKind::Select;
   request.title = "Deferred choice";
   request.options = {{.id = "chosen", .label = "Choose me", .description = {}}};
-  auto plugin_worker = ava::core::make_async("wake_plugin_prompt",
-                                             [endpoint = *endpoint, request] { return endpoint.present(request, endpoint.deadline, [] { return false; }); });
+  auto plugin_worker = ava::core::make_async("wake_plugin_prompt", [endpoint = *endpoint, request] { return endpoint.present(request, [] { return false; }); });
   auto cancel_plugin = at_scope_end([ui = &plugin_ui] { ui->cancel_active(); });
   if (!ava::tests::require(enqueue_ready.wait_until(ava::tests::now_plus_seconds(2)) == std::future_status::ready,
                            "deferred plugin finishes enqueue notification before it is drained"))
@@ -1023,7 +1017,7 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
     return false;
   if (!ava::tests::require(prompts.input_drained(), "discard typeahead before the deliberate host answer"))
     return false;
-  timeout.arm_at(std::min(ava::tests::now_plus_seconds(2), endpoint->deadline - std::chrono::seconds(1)));
+  timeout.start(std::chrono::seconds{2});
   ava::tui::runtime_input::RuntimeInput enter;
   enter.event.key = ava::tui::terminal::Key::Enter;
   auto const answer = active_run.handle_modal_input(enter);
@@ -1034,7 +1028,7 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
   // completion should wake this wait; falling through to the watchdog is failure.
   event_loop.wait(LoopWait::Block);
   tui_timeout_handler.expire(ava::tui::TuiTimeoutHandler::Clock::now());
-  timeout.disarm();
+  timeout.force_idle();
   bool const woke = !fallback.expired && !loop_wait_failed(event_loop);
   expect(woke, "answering a host prompt wakes the loop before the fallback timer");
   static_cast<void>(active_run.consume());
@@ -1060,17 +1054,17 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
 // Attached prompt rendering deferred paint failure and previously let shutdown replace Io with cancellation.
 bool test_attached_prompt_render_failure_returns_io()
 {
-  EventLoopFixture event_loop;
   static_cast<void>(ava::core::Application::instance().terminal_context());
   static_cast<void>(ava::tui::terminal::Context::resizeterm(24, 120));
   tui_test_support::TuiFrontEndFixture frontend;
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   auto const& snapshot = presentation.screen();
   ava::tui::Composer composer;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, composer);
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer);
 
   ava::tui::TuiSessionGrantRegistry grants;
-  ava::tui::RuntimePromptCoordinator coordinator(*frontend.frontend(), presentation, grants, renderer, event_loop.tui_timeout_handler(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator coordinator(presentation, grants, renderer, event_loop.wakeup());
   bool passed = true;
   for (bool permission : {false, true})
   {
@@ -1108,14 +1102,14 @@ bool test_attached_prompt_render_failure_returns_io()
 // Queue cancellation must let the TUI finish a claimed automatic answer before releasing its worker.
 bool test_claimed_question_cancellation_keeps_automatic_answer()
 {
-  EventLoopFixture event_loop;
   tui_test_support::TuiFrontEndFixture frontend;
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   ava::tui::Composer composer;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, composer);
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer);
 
   ava::tui::TuiSessionGrantRegistry grants;
-  ava::tui::RuntimePromptCoordinator coordinator(*frontend.frontend(), presentation, grants, renderer, event_loop.tui_timeout_handler(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator coordinator(presentation, grants, renderer, event_loop.wakeup());
   bool passed = true;
   for (bool throws : {false, true})
   {
@@ -1160,19 +1154,19 @@ bool test_claimed_question_cancellation_keeps_automatic_answer()
 // Protect prompt priority when a key has already been decoded while transcript search is open.
 bool test_atomic_search_input_prompt_precedence()
 {
-  EventLoopFixture event_loop;
   tui_test_support::TuiFrontEndFixture frontend;
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
   static_cast<void>(ava::core::Application::instance().terminal_context());
   static_cast<void>(ava::tui::terminal::Context::resizeterm(12, 80));
 
   ava::tui::TuiRuntimeOptions options;
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   presentation.finish_session_transition("search_prompt_race");
   presentation.publish_dimensions(80, 12);
   ava::tui::Composer draft_state;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
   ava::tui::TuiSessionGrantRegistry session_grants;
-  ava::tui::RuntimePromptCoordinator coordinator(*frontend.frontend(), presentation, session_grants, renderer, event_loop.tui_timeout_handler(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator coordinator(presentation, session_grants, renderer, event_loop.wakeup());
   coordinator.open_admission();
   auto resolver = coordinator.question_resolver();
 
@@ -1256,8 +1250,8 @@ bool test_atomic_search_input_prompt_precedence()
     // Automatic resolution may require its normal retry timer. Block until that
     // timer or another notification makes progress; a fallback bounds regressions.
     LoopWaitDeadline deadline;
-    auto timeout = event_loop.tui_timeout_handler().create_timer(deadline, &LoopWaitDeadline::expire);
-    timeout.arm_at(ava::tests::now_plus_seconds(1));
+    ava::tui::TuiTimer timeout([&deadline]() { deadline.expire(); });
+    timeout.start(std::chrono::seconds{1});
     while (coordinator.has_active() && !deadline.expired && !loop_wait_failed(event_loop))
     {
       event_loop.tui_timeout_handler().expire(ava::tui::TuiTimeoutHandler::Clock::now());
@@ -1266,7 +1260,7 @@ bool test_atomic_search_input_prompt_precedence()
         break;
       event_loop.wait(LoopWait::Block);
     }
-    timeout.disarm();
+    timeout.force_idle();
     if (coordinator.has_active())
     {
       static_cast<void>(coordinator.cancel_active(ava::tui::PromptCancelReason::RunStop));
@@ -1357,14 +1351,14 @@ bool test_transcript_message_boundary_navigation_and_live_tail_reset()
   };
 
   tui_test_support::TuiFrontEndFixture frontend(options);
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   presentation.publish_visible_sidebar(presentation.sidebar());
   ava::tui::Composer draft_state;
   draft_state.replace_draft("NAV-DRAFT-KEEP");
   presentation.publish_composer(draft_state);
-  EventLoopFixture event_loop;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
-  ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
+  ava::tui::RuntimeNavigationController navigation(presentation, draft_state, renderer);
 
   navigation.jump_to_bottom("live tail");
   auto const live_before_wheel = renderer.transcript().scroll_offset();
@@ -1501,14 +1495,14 @@ bool test_message_boundary_navigation_on_empty_or_fitting_transcript_is_harmless
     options.initial_transcript = std::move(transcript);
 
     tui_test_support::TuiFrontEndFixture frontend(options);
-    ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+    ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
     presentation.publish_visible_sidebar(presentation.sidebar());
     ava::tui::Composer draft_state;
     draft_state.replace_draft("FIT-DRAFT-KEEP");
     presentation.publish_composer(draft_state);
-    EventLoopFixture event_loop;
-    ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
-    ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
+    EventLoopFixture event_loop(frontend.tui_timeout_handler());
+    ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
+    ava::tui::RuntimeNavigationController navigation(presentation, draft_state, renderer);
 
     auto const draft_before = draft_state.draft().text;
     auto const cursor_before = draft_state.draft().cursor;
@@ -1544,6 +1538,14 @@ bool test_selected_agent_projection_and_rendering()
   using ava::agent::AgentDefinitionProvenance;
   using ava::agent::AgentToolPreset;
 
+  // Only one TuiFrontEndFixture can exist at a time: check a separate, fresh frontend before creating the main one.
+  bool detached_is_fresh;
+  {
+    tui_test_support::TuiFrontEndFixture detached_fresh;
+    auto detached_agent = detached_fresh.frontend()->agent_selection().agent_refresh();
+    detached_is_fresh = detached_agent.changed && detached_agent.value == "none";
+  }
+
   tui_test_support::TuiFrontEndFixture frontend;
   auto initial_agent = frontend.frontend()->agent_selection().agent_refresh();
   auto initial_provenance = frontend.frontend()->agent_selection().provenance_refresh();
@@ -1570,10 +1572,6 @@ bool test_selected_agent_projection_and_rendering()
                                                   changed_tool_preset.changed && changed_tool_preset.value == "read-only" && changed_provenance.changed &&
                                                   changed_provenance.value == "project";
 
-  tui_test_support::TuiFrontEndFixture detached_fresh;
-  auto detached_agent = detached_fresh.frontend()->agent_selection().agent_refresh();
-  bool const detached_is_fresh = detached_agent.changed && detached_agent.value == "none";
-
   bool const replaced = frontend.replace_session_with_agent_metadata("replacement", AgentDefinitionProvenance::Global, AgentToolPreset::Inherit);
   auto replacement_agent = frontend.frontend()->agent_selection().agent_refresh();
   auto replacement_provenance = frontend.frontend()->agent_selection().provenance_refresh();
@@ -1589,12 +1587,12 @@ bool test_selected_agent_projection_and_rendering()
                                              .width = 176,
                                              .height = 40,
                                              .sidebar = ava::tui::SidebarSnapshot{.mode = "stale-mode"}};
-  auto const replacement_frame = tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), snapshot));
+  auto const replacement_frame = tui_test_support::join_visible_lines(ava::tui::render_composer(snapshot));
   frontend.set_selected_agent_metadata("canonical-next", AgentDefinitionProvenance::Builtin, AgentToolPreset::ReadOnly);
-  auto const refreshed_frame = tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), snapshot));
+  auto const refreshed_frame = tui_test_support::join_visible_lines(ava::tui::render_composer(snapshot));
   snapshot.width = 100;
   snapshot.sidebar_drawer_visible = true;
-  auto const drawer_frame = tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), snapshot));
+  auto const drawer_frame = tui_test_support::join_visible_lines(ava::tui::render_composer(snapshot));
   bool const renderer_uses_fresh_projection =
       replacement_frame.find("agent replacement") != std::string::npos && refreshed_frame.find("agent canonical-next") != std::string::npos &&
       refreshed_frame.find("agent replacement") == std::string::npos && drawer_frame.find("Agent") != std::string::npos &&
@@ -1602,7 +1600,7 @@ bool test_selected_agent_projection_and_rendering()
       drawer_frame.find("tool preset read-only") != std::string::npos;
 
   frontend.set_selected_agent_metadata("unsafe\x1b[31m\nreceiver", AgentDefinitionProvenance::Project, AgentToolPreset::ReadOnly);
-  auto const sanitized_frame = ava::tui::render_composer(frontend.frontend(), snapshot);
+  auto const sanitized_frame = ava::tui::render_composer(snapshot);
   auto const sanitized_visible = tui_test_support::join_visible_lines(sanitized_frame);
   bool const terminal_safe = sanitized_visible.find("unsafe") != std::string::npos && sanitized_visible.find("receiver") != std::string::npos &&
                              std::ranges::none_of(sanitized_frame, [](std::string const& line) { return line.find("unsafe\x1b[31m") != std::string::npos; });
@@ -1689,7 +1687,7 @@ bool test_local_slash_completion_composition_tracks_current_ui_facts()
   tui_test_support::TuiFrontEndFixture frontend(options, std::move(catalog_cache));
   frontend.frontend()->apply_key_bindings(bindings);
   frontend.hooks().display_settings_snapshot = [initial_display_settings] { return initial_display_settings; };
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   bool const initial =
       count_completion(presentation.screen(), "/theme", 0, "sunrise") == 1 && count_completion(presentation.screen(), "/theme", 0, "backend-theme-fact") == 1 &&
       count_completion(presentation.screen(), "/cursor", 1, "steady", {"bar"}) == 1 && count_completion(presentation.screen(), "/details", 0, "compact") == 1 &&
@@ -1704,7 +1702,6 @@ bool test_local_slash_completion_composition_tracks_current_ui_facts()
                             presentation.screen().file_references.size() == 1 && presentation.screen().file_references.front().value == "src/catalog.cpp" &&
                             count_completion(presentation.screen(), "/theme", 0, "backend-theme-fact") == 1;
   presentation.apply_catalog_delivery(
-      *frontend.frontend(),
       ava::tui::TuiCatalogDelivery{.slash_commands = backend_commands(), .slash_catalog_generation = 3, .workspace_catalog_generation = 2});
   bool const backend_refresh = count_completion(presentation.screen(), "/theme", 0, "sunrise") == 1 &&
                                count_completion(presentation.screen(), "/theme", 0, "backend-theme-fact") == 1 &&
@@ -1727,7 +1724,7 @@ bool test_local_slash_completion_composition_tracks_current_ui_facts()
       count_completion(presentation.screen(), "/theme", 0, "backend-theme-fact") == 1 &&
       count_completion(presentation.screen(), "/hotkeys", 1, "mode_toggle", {"set"}) == 1 && key_display(presentation.screen(), "/mode") == "Alt+Y";
   auto const before_empty = presentation.screen().file_references_generation;
-  presentation.apply_catalog_delivery(*frontend.frontend(), ava::tui::TuiCatalogDelivery{.slash_catalog_generation = 4, .workspace_catalog_generation = 3});
+  presentation.apply_catalog_delivery(ava::tui::TuiCatalogDelivery{.slash_catalog_generation = 4, .workspace_catalog_generation = 3});
   bool const known_empty = presentation.screen().file_references.empty() && count_completion(presentation.screen(), "/theme", 0, "backend-theme-fact") == 0 &&
                            presentation.screen().file_references_generation == before_empty + 1;
   expect(known_empty, "new catalog generations with empty vectors clear previous values rather than treating them as omitted unchanged payloads");
@@ -1742,12 +1739,12 @@ bool test_local_slash_completion_composition_tracks_current_ui_facts()
 // real selector dispatcher, while highlighting keeps the same row allocation.
 bool test_settings_archive_restores_preview_and_selector_storage()
 {
-  EventLoopFixture event_loop;
   tui_test_support::TuiFrontEndFixture frontend;
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
   auto& terminal = ava::core::Application::instance().terminal_context();
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   ava::tui::Composer composer;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, composer, &terminal);
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer, &terminal);
 
   auto display = frontend.frontend()->display_settings_snapshot();
   display.show_images = true;
@@ -1780,276 +1777,6 @@ bool test_settings_archive_restores_preview_and_selector_storage()
   return previewed && one_view && closed;
 }
 
-// Protect explicit reload outcomes and rebasing of an open settings preview.
-bool test_display_settings_reload_poll_outcome_and_preview_staging()
-{
-  EventLoopFixture event_loop;
-  // Reproduces W2-001 through RuntimeActionController + preview reapply: optional snapshot is the
-  // applied signal (no value inference), hydrate does not final-render, overlay is staged before paint.
-  ScopedEnvVar no_color_guard("NO_COLOR", "");
-  ScopedEnvVar theme_env_guard("AVA_TUI_THEME", "");
-  static_cast<void>(ava::core::Application::instance().terminal_context());
-  static_cast<void>(ava::tui::terminal::Context::resizeterm(24, 100));
-
-  ava::tui::clear_tui_theme_preview();
-  ava::tui::set_tui_config_theme("dark");
-
-  int applied_callback_count = 0;
-  ava::tui::TuiRuntimeOptions options;
-  //  options.provider = "openai";
-  //  options.model = "gpt-5.5";
-  ava::tui::TuiLocalDisplaySettings initial_display_settings;
-  initial_display_settings.show_images = true;
-  initial_display_settings.image_width_cells = 60;
-  initial_display_settings.custom_themes = {ava::tui::ThemeOptionItem{
-      .name = "sunrise",
-      .detail = "/tmp/ava/sunrise.json",
-      .palette =
-          ava::tui::TuiThemePalette{.text = -1, .muted = 242, .success = 34, .warning = 220, .error = 196, .accent = 39, .screen_bg = 255, .composer_bg = 236},
-      .revision = "sunrise-v1"}};
-  tui_test_support::TuiFrontEndFixture frontend(options);
-  frontend.hooks().display_settings_snapshot = [initial_display_settings] { return initial_display_settings; };
-  frontend.hooks().on_maybe_reload_display_settings = [&]() -> ava::core::Result<std::optional<ava::tui::TuiLocalDisplaySettingsResult>> {
-    ++applied_callback_count;
-    // Authoritative reload to show_images=false while an images-off overlay is already active
-    // (presentation already false). Applied must come from the optional snapshot, not value diffs.
-    return std::optional<ava::tui::TuiLocalDisplaySettingsResult>{
-        ava::tui::TuiLocalDisplaySettingsResult{
-            .settings =
-                ava::tui::TuiLocalDisplaySettings{
-                    .custom_themes = {ava::tui::ThemeOptionItem{
-                        .name = "sunrise",
-                        .detail = "/tmp/ava/sunrise.json",
-                        .palette =
-                            ava::tui::TuiThemePalette{
-                                .text = -1, .muted = 242, .success = 34, .warning = 220, .error = 196, .accent = 39, .screen_bg = 254, .composer_bg = 237},
-                        .revision = "sunrise-v2"}},
-                    .show_images = false,
-                    .image_width_cells = 60},
-            .status = "display theme auto-reloaded",
-            .output = {}}};
-  };
-
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
-  ava::tui::Composer draft_state;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
-  ava::tui::SelectorHost active_select_list(presentation);
-  ava::tui::PendingAttachments attachments(presentation);
-  ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
-                                             ava::core::Application::instance().terminal_context());
-  ava::tui::RuntimeActionController action_controller(*frontend.frontend(), presentation, draft_state, renderer, active_select_list, session_selector,
-                                                      attachments);
-  action_controller.create_timers(event_loop.tui_timeout_handler());
-  auto const discovery_started = std::chrono::steady_clock::now();
-
-  using ava::tui::runtime_views::DisplayPresentationBaseline;
-  using ava::tui::runtime_views::DisplayPreviewTransaction;
-  using ava::tui::runtime_views::settings_preview_overlay_for_action;
-
-  DisplayPreviewTransaction preview;
-  preview.begin(DisplayPresentationBaseline{.show_images = true, .image_width_cells = 60});
-  if (auto off = settings_preview_overlay_for_action("settings:images.off", presentation.screen()))
-    preview.update(std::move(*off));
-  presentation.publish_display_preview(preview);
-  // Stage sunrise so the applied custom-theme catalog refresh is visible before any final render.
-  if (auto sunrise = settings_preview_overlay_for_action("theme:sunrise", presentation.screen()))
-    preview.update(std::move(*sunrise));
-  presentation.publish_display_preview(preview);
-
-  auto const outcome = action_controller.maybe_reload_display_settings();
-  bool const applied_signal = outcome == ava::tui::DisplaySettingsReloadPollOutcome::Applied && applied_callback_count == 1 &&
-                              !presentation.screen().show_images && presentation.screen().custom_themes.size() == 1 &&
-                              presentation.screen().custom_themes.front().revision == "sunrise-v2";
-  // Hydrate-only: theme overlay must still be the pre-reapply staged identity until caller restages.
-  // set_tui_theme_preview appends a generation suffix to the live active revision.
-  bool const hydrate_kept_prior_overlay =
-      ava::tui::tui_theme_preview_active() && ava::tui::active_tui_theme().name == "sunrise" && ava::tui::active_tui_theme().revision.find("sunrise-v1") == 0;
-
-  presentation.reapply_display_preview(preview);
-  bool const staged_before_render = preview.authoritative.show_images == false && preview.active() && preview.overlay && preview.overlay->theme &&
-                                    preview.overlay->theme->revision == "sunrise-v2" && ava::tui::active_tui_theme().revision.find("sunrise-v2") == 0 &&
-                                    ava::tui::active_tui_theme().palette && ava::tui::active_tui_theme().palette->composer_bg == 237 &&
-                                    !presentation.screen().show_images;
-
-  // Final paint happens only after overlay staging (controller did not final-render on Applied).
-  bool const rendered = renderer.render() && renderer.paint_ready_frame();
-
-  preview.cancel();
-  presentation.publish_display_preview(preview);
-  bool const esc_restores_new_authority = !preview.active() && !presentation.screen().show_images && !ava::tui::tui_theme_preview_active();
-
-  // Unchanged poll uses explicit nullopt signal.
-  frontend.hooks().on_maybe_reload_display_settings = [&applied_callback_count]() -> ava::core::Result<std::optional<ava::tui::TuiLocalDisplaySettingsResult>> {
-    ++applied_callback_count;
-    return std::optional<ava::tui::TuiLocalDisplaySettingsResult>{};
-  };
-  auto const before_discovery_tick = action_controller.maybe_reload_display_settings();
-  bool const discovery_waits_for_timer = before_discovery_tick == ava::tui::DisplaySettingsReloadPollOutcome::Unchanged && applied_callback_count == 1;
-  event_loop.tui_timeout_handler().expire(discovery_started + std::chrono::milliseconds(500));
-  auto const unchanged_after_tick = action_controller.maybe_reload_display_settings();
-  bool const unchanged_signal = unchanged_after_tick == ava::tui::DisplaySettingsReloadPollOutcome::Unchanged && applied_callback_count == 2;
-
-  ava::tui::clear_tui_theme_preview();
-  ava::tui::set_tui_config_theme(std::nullopt);
-  return applied_signal && hydrate_kept_prior_overlay && staged_before_render && rendered && esc_restores_new_authority && discovery_waits_for_timer &&
-         unchanged_signal;
-}
-
-// Protect aligned reload deadlines and coalescing after a slow turn, without
-// counting delivered control callbacks as elapsed time or calling the frontend in a timer.
-bool test_display_reload_shares_control_deadlines()
-{
-  // This test-thread target counts actual dispatches. Its timer is destroyed
-  // first, so no callback can outlive the counter it updates.
-  struct TickCounter
-  {
-    // Timer stage only: record one delivered callback, without application work.
-    void tick(ava::tui::TuiTimer::Clock::time_point) { ++count; }
-    // Test thread reads this after `expire`; only tick increments it.
-    int count = 0;
-    AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
-  };
-
-  bool passed = true;
-  for (bool delayed : {false, true})
-  {
-    EventLoopFixture event_loop;
-    int reloads = 0;
-    tui_test_support::TuiFrontEndFixture frontend;
-    frontend.hooks().on_maybe_reload_display_settings = [&reloads]() -> ava::core::Result<std::optional<ava::tui::TuiLocalDisplaySettingsResult>> {
-      ++reloads;
-      return std::nullopt;
-    };
-    ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
-    ava::tui::PendingAttachments attachments(presentation);
-    ava::tui::Composer draft;
-    ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft);
-    ava::tui::SelectorHost selectors(presentation);
-    ava::tui::SessionSelector sessions(*frontend.frontend(), presentation, selectors, renderer, ava::core::Application::instance().terminal_context());
-    ava::tui::RuntimeActionController actions(*frontend.frontend(), presentation, draft, renderer, selectors, sessions, attachments);
-    auto const epoch = ava::tui::TuiTimer::Clock::time_point{};
-    actions.create_timers(event_loop.tui_timeout_handler(), epoch);
-    TickCounter ticks;
-    auto control = event_loop.tui_timeout_handler().create_timer(ticks, &TickCounter::tick);
-#if 0
-    control.arm_every(std::chrono::milliseconds(100), epoch);
-#endif
-    static_cast<void>(actions.maybe_reload_display_settings());
-    passed &= reloads == 1;
-
-    // Service each synthetic boundary once and consume application work afterward.
-    // No wall-clock sleep can change which deadlines are due in this fixture.
-    auto step = [&](int milliseconds, bool control_due, bool reload_due) {
-      int const before_reload = reloads;
-      int const before_ticks = ticks.count;
-      auto const now = epoch + std::chrono::milliseconds(milliseconds);
-      event_loop.tui_timeout_handler().expire(now);
-      passed &= reloads == before_reload && ticks.count == before_ticks + (control_due ? 1 : 0);
-      static_cast<void>(actions.maybe_reload_display_settings());
-      passed &= reloads == before_reload + (reload_due ? 1 : 0);
-      passed &= !event_loop.tui_timeout_handler().has_due_work(now);
-    };
-    if (delayed)
-    {
-      step(1150, true, true);
-      step(1150, false, false);
-      step(1199, false, false);
-      step(1200, true, false);
-      step(1499, true, false);
-      step(1500, true, true);
-    }
-    else
-    {
-      for (int tick = 1; tick <= 10; ++tick)
-      {
-        step(tick * 100 - 1, false, false);
-        step(tick * 100, true, tick % 5 == 0);
-      }
-    }
-  }
-  return passed;
-}
-
-// Protect an open overview from displaying stale settings after a reload.
-bool test_display_settings_reload_rebuilds_open_startup_overview()
-{
-  static_cast<void>(ava::core::Application::instance().terminal_context());
-  static_cast<void>(ava::tui::terminal::Context::resizeterm(24, 100));
-
-  ava::tui::clear_tui_theme_preview();
-  ava::tui::set_tui_config_theme("dark");
-
-  int applied_callback_count = 0;
-  ava::tui::TuiRuntimeOptions options;
-  //  options.provider = "openai";
-  //  options.model = "gpt-5.5";
-  tui_test_support::TuiFrontEndFixture frontend(options);
-  frontend.hooks().on_maybe_reload_display_settings = [&]() -> ava::core::Result<std::optional<ava::tui::TuiLocalDisplaySettingsResult>> {
-    ++applied_callback_count;
-    ava::tui::set_tui_config_theme(
-        "sunrise", ava::tui::TuiCustomTheme{
-                       .name = "sunrise",
-                       .path = "/tmp/ava/sunrise.json",
-                       .palette =
-                           ava::tui::TuiThemePalette{
-                               .text = -1, .muted = 242, .success = 34, .warning = 220, .error = 196, .accent = 39, .screen_bg = 254, .composer_bg = 237},
-                       .revision = "sunrise-v2"});
-    return std::optional<ava::tui::TuiLocalDisplaySettingsResult>{ava::tui::TuiLocalDisplaySettingsResult{
-        .settings =
-            ava::tui::TuiLocalDisplaySettings{
-                .custom_themes = {ava::tui::ThemeOptionItem{
-                    .name = "sunrise",
-                    .detail = "/tmp/ava/sunrise.json",
-                    .palette =
-                        ava::tui::TuiThemePalette{
-                            .text = -1, .muted = 242, .success = 34, .warning = 220, .error = 196, .accent = 39, .screen_bg = 254, .composer_bg = 237},
-                    .revision = "sunrise-v2"}}},
-        .status = "display theme auto-reloaded",
-        .output = {}}};
-  };
-
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
-  presentation.refresh_after_backend_action();
-  ava::tui::PendingAttachments attachments(presentation);
-  ava::tui::Composer draft_state;
-  EventLoopFixture event_loop;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
-  ava::tui::SelectorHost active_select_list(presentation);
-  ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
-                                             ava::core::Application::instance().terminal_context());
-  ava::tui::RuntimeActionController action_controller(*frontend.frontend(), presentation, draft_state, renderer, active_select_list, session_selector,
-                                                      attachments);
-
-  bool const no_read_during_snapshot_apply = !presentation.screen().startup_overview;
-  bool const opened = action_controller.toggle_startup_overview();
-  active_select_list.update_selection(0, "theme");
-  // A local display reload must recompose the open DTO without pulling changed backend facts.
-  frontend.set_model({.provider_id = "openai", .model_id = "gpt-fresh", .display_name = "gpt-fresh"});
-
-  auto const outcome = action_controller.maybe_reload_display_settings();
-  bool const rebuilt = opened && outcome == ava::tui::DisplaySettingsReloadPollOutcome::Applied && applied_callback_count == 1 &&
-                       active_select_list.kind() == ava::tui::ActiveSelectList::Overview && presentation.screen().startup_overview &&
-                       presentation.screen().startup_overview->model == "gpt-5.5" && presentation.screen().startup_overview->theme_name == "sunrise" &&
-                       presentation.screen().select_list && presentation.screen().select_list->query == "theme" &&
-                       std::ranges::any_of(presentation.screen().select_list->items,
-                                           [](auto const& item) { return item.group == "Display" && item.label == "Theme" && item.detail == "sunrise"; }) &&
-                       // Open overview suppresses the idle transcript receipt; status still updates.
-                       presentation.screen().status.starts_with("display theme auto-reloaded") &&
-                       std::ranges::none_of(presentation.screen().transcript,
-                                            [](auto const& item) { return item.text.find("display theme auto-reloaded") != std::string::npos; });
-
-  // Outer idle path still owns settings-preview rebase + single final paint after Applied.
-  bool const rendered = renderer.render() && renderer.paint_ready_frame();
-
-  bool const closed = action_controller.toggle_startup_overview();
-  bool const reopened = action_controller.toggle_startup_overview();
-  bool const fresh_reopen = closed && reopened && presentation.screen().startup_overview && presentation.screen().startup_overview->model == "gpt-fresh";
-
-  ava::tui::clear_tui_theme_preview();
-  ava::tui::set_tui_config_theme(std::nullopt);
-  return no_read_during_snapshot_apply && rebuilt && rendered && fresh_reopen;
-}
-
 // Protect local overview hint refresh from repeated growth or needless publication.
 bool test_local_overview_hint_refresh_is_idempotent_and_bounded()
 {
@@ -2058,21 +1785,6 @@ bool test_local_overview_hint_refresh_is_idempotent_and_bounded()
   ava::tui::clear_tui_theme_preview();
   ava::tui::set_tui_config_theme("dark");
 
-  ava::tui::TuiRuntimeOptions options;
-  tui_test_support::TuiFrontEndFixture frontend(options);
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
-  presentation.initialize_startup_overview(
-      *frontend.frontend(), ava::tui::StartupOverviewSnapshot{
-                                .theme_name = "ava-dark", .theme_badge = "display.json", .compact_line = "build · provider/model · ava-dark · /overview"});
-  bool const initial_ok =
-      presentation.screen().startup_overview && presentation.screen().startup_overview->compact_line == "build · provider/model · ava-dark · /overview";
-
-  ava::tui::set_tui_config_theme("light");
-  presentation.apply_local_display_settings({});
-  presentation.apply_local_display_settings({});
-  bool const theme_switch_ok =
-      presentation.screen().startup_overview && presentation.screen().startup_overview->compact_line == "build · provider/model · ava-light · /overview";
-
   auto bindings = ava::tui::parse_key_bindings_json(R"({"app.overview.toggle":"F6"})");
   if (!bindings)
   {
@@ -2080,26 +1792,46 @@ bool test_local_overview_hint_refresh_is_idempotent_and_bounded()
     ava::tui::set_tui_config_theme(std::nullopt);
     return false;
   }
-  presentation.apply_local_key_bindings(*bindings);
-  presentation.apply_local_key_bindings(*bindings);
-  bool const binding_refresh_ok =
-      presentation.screen().startup_overview && presentation.screen().startup_overview->compact_line == "build · provider/model · ava-light · F6 · /overview";
 
-  ava::tui::set_tui_config_theme("dark");
-  presentation.apply_local_display_settings({});
-  bool const stale_theme_removed =
-      presentation.screen().startup_overview && presentation.screen().startup_overview->compact_line == "build · provider/model · ava-dark · F6 · /overview";
+  bool initial_ok;
+  bool theme_switch_ok;
+  bool binding_refresh_ok;
+  bool stale_theme_removed;
+  // Destroyed before capped_frontend is created: only one TuiFrontEndFixture can exist at a time.
+  {
+    ava::tui::TuiRuntimeOptions options;
+    tui_test_support::TuiFrontEndFixture frontend(options);
+    ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
+    presentation.initialize_startup_overview(ava::tui::StartupOverviewSnapshot{
+        .theme_name = "ava-dark", .theme_badge = "display.json", .compact_line = "build · provider/model · ava-dark · /overview"});
+    initial_ok =
+        presentation.screen().startup_overview && presentation.screen().startup_overview->compact_line == "build · provider/model · ava-dark · /overview";
+
+    ava::tui::set_tui_config_theme("light");
+    presentation.apply_local_display_settings({});
+    presentation.apply_local_display_settings({});
+    theme_switch_ok =
+        presentation.screen().startup_overview && presentation.screen().startup_overview->compact_line == "build · provider/model · ava-light · /overview";
+
+    presentation.apply_local_key_bindings(*bindings);
+    presentation.apply_local_key_bindings(*bindings);
+    binding_refresh_ok =
+        presentation.screen().startup_overview && presentation.screen().startup_overview->compact_line == "build · provider/model · ava-light · F6 · /overview";
+
+    ava::tui::set_tui_config_theme("dark");
+    presentation.apply_local_display_settings({});
+    stale_theme_removed =
+        presentation.screen().startup_overview && presentation.screen().startup_overview->compact_line == "build · provider/model · ava-dark · F6 · /overview";
+  }
 
   auto const factual_suffix = std::string(" · 12 ctx · 2 skills");
   auto const capped_factual_line = std::string(160 - factual_suffix.size(), 'x') + factual_suffix;
   ava::tui::TuiRuntimeOptions capped_options;
   tui_test_support::TuiFrontEndFixture capped_frontend(capped_options);
   capped_frontend.frontend()->apply_key_bindings(*bindings);
-  ava::tui::RuntimePresentationState capped(capped_frontend.frontend(), {});
-  capped.initialize_startup_overview(
-      *capped_frontend.frontend(),
-      ava::tui::StartupOverviewSnapshot{
-          .theme_name = "ava-light", .theme_badge = "display.json", .overview_toggle_keys = "F6", .compact_line = capped_factual_line});
+  ava::tui::RuntimePresentationState capped(*capped_frontend.frontend(), {});
+  capped.initialize_startup_overview(ava::tui::StartupOverviewSnapshot{
+      .theme_name = "ava-light", .theme_badge = "display.json", .overview_toggle_keys = "F6", .compact_line = capped_factual_line});
   capped.apply_local_display_settings({});
   capped.apply_local_key_bindings(*bindings);
   bool const bounded_omission_ok = capped.screen().startup_overview && capped.screen().startup_overview->compact_line == capped_factual_line &&
@@ -2113,7 +1845,6 @@ bool test_local_overview_hint_refresh_is_idempotent_and_bounded()
 // Protect backend reload routing while retaining the local display-settings command path.
 bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
 {
-  EventLoopFixture event_loop;
   ScopedEnvVar term_guard("TERM", "xterm-256color");
   static_cast<void>(ava::tui::terminal::Context::resizeterm(18, 96));
 
@@ -2145,6 +1876,7 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
                                         .argument_completions = {ava::app::SlashCommandArgumentCompletionRecord{
                                             .value = "init", .description = "initialize keybindings", .category = "General", .argument_index = 0}}}};
   tui_test_support::TuiFrontEndFixture frontend(options, std::move(catalog_cache));
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
   frontend.hooks().on_reload_display_settings = [&display_reload_calls]() -> ava::core::Result<ava::tui::TuiLocalDisplaySettingsResult> {
     ++display_reload_calls;
     return ava::tui::TuiLocalDisplaySettingsResult{.settings = {}, .status = "display theme reloaded", .output = {}};
@@ -2191,32 +1923,31 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
     ++keybinding_reload_calls;
     return ava::tui::parse_key_bindings_json(R"({"mode_toggle":"Alt+Y","app.overview.toggle":"F6"})");
   };
-  ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   ava::tui::PendingAttachments attachments(presentation);
   ava::tui::TuiSessionGrantRegistry grants;
   ava::tui::Composer draft_state;
-  ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
-  ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
+  ava::tui::RuntimeNavigationController navigation(presentation, draft_state, renderer);
   ava::tui::SelectorHost active_select_list(presentation);
   ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active_select_list);
   ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
                                              ava::core::Application::instance().terminal_context());
-  ava::tui::RuntimePromptCoordinator prompt_coordinator(*frontend.frontend(), presentation, grants, renderer, event_loop.tui_timeout_handler(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, event_loop.wakeup());
   ava::tui::RuntimePromptStashController prompt_stash(presentation, draft_state, renderer, active_select_list, frontend.frontend()->key_bindings(),
                                                       attachments);
-  ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.tui_timeout_handler(), event_loop.wakeup(), presentation);
+  ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
   ava::tui::RuntimeActionController action_controller(*frontend.frontend(), presentation, draft_state, renderer, active_select_list, session_selector,
                                                       attachments);
-  ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active_select_list);
+  ava::tui::SubagentsDialog subagents_dialog(presentation, active_select_list);
   ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                             attachments, grants);
   ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, transcript_search, {});
-  ava::tui::ActiveRun active_run(event_loop.tui_timeout_handler(), event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
+  ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
                                  subagents_dialog, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
   ava::tui::SettingsDialog settings_dialog(*frontend.frontend(), presentation, active_select_list, ava::core::Application::instance().terminal_context());
-  ava::tui::RuntimeSubmitController submit_controller(*frontend.frontend(), presentation, draft_state, renderer, navigation, action_controller, active_run,
-                                                      prompt_stash, transcript_search, subagents_dialog, active_select_list, settings_dialog,
-                                                      session_selector);
+  ava::tui::RuntimeSubmitController submit_controller(presentation, draft_state, renderer, navigation, action_controller, active_run, prompt_stash,
+                                                      transcript_search, subagents_dialog, active_select_list, settings_dialog, session_selector);
 
   auto continued = [](ava::tui::RuntimeSubmitOutcome const& outcome) {
     return outcome.disposition == ava::tui::RuntimeSubmitDisposition::ContinueLoop && !outcome.terminal_write_failed;
@@ -2240,7 +1971,7 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
   active_select_list.close();
   bool const settings_popup_ok = settings_not_read_by_snapshot && first_settings_trust && fresh_settings_trust;
 
-  presentation.initialize_startup_overview(*frontend.frontend(), frontend.frontend()->read_startup_overview());
+  presentation.initialize_startup_overview(frontend.frontend()->read_startup_overview());
 
   auto const models = submit_controller.submit(std::string("/reload models"));
   auto const models_completion = complete_active_run_for_test(active_run, event_loop);
@@ -2357,24 +2088,13 @@ void run_tui_composer_rendering_terminal_test_case(std::string_view test_case)
            "message-prev/message-next on empty or fitting transcripts stay at offset 0 with truthful retained-user/live-tail status and leave the composer "
            "draft untouched");
   }
-  else if (test_case == "display_reload_poll")
+  else if (test_case == "settings_archive_and_color_pairs")
   {
-    expect(test_display_reload_shares_control_deadlines(),
-           "display reload shares each fifth control deadline and skips missed ticks without extra wakeups or timer-stage frontend calls");
     expect(test_settings_archive_restores_preview_and_selector_storage(),
            "Archive through SelectorHost restores nested Settings preview without copying selector rows");
     expect(test_composer_draw_preserves_context_color_pair_allocations(),
            "composer draw allocates its 4x6 semantic rendition table through Context after existing pairs, preserves a preallocated pair, and stores the "
            "custom text/default-background pair in the rendered cell");
-    expect(test_display_settings_reload_poll_outcome_and_preview_staging(),
-           "display reload poll uses optional snapshot as applied/unchanged signal, hydrates without final render, restages overlay before paint, and Esc "
-           "restores new authority even when overlay values equal the hydrated baseline");
-  }
-  else if (test_case == "display_reload_overview")
-  {
-    expect(test_display_settings_reload_rebuilds_open_startup_overview(),
-           "overview facts are not read by ordinary snapshots, are read once per open with a fresh value on reopen, and an applied local display reload "
-           "rebuilds the open popup while preserving query/selection and skipping the idle transcript receipt");
   }
   else
   {
@@ -2385,14 +2105,6 @@ void run_tui_composer_rendering_terminal_test_case(std::string_view test_case)
 // Run the first rendering group, including session and modal ordering regressions.
 void run_tui_composer_rendering_tests_part_1()
 {
-  tui_test_support::TuiFrontEndFixture frontend;
-  int shutdown_hook_calls = 0;
-  frontend.hooks().on_before_tui_shutdown = [&] { ++shutdown_hook_calls; };
-  frontend.frontend()->on_before_tui_shutdown();
-  expect(shutdown_hook_calls == 1, "the test frontend preserves virtual shutdown-hook dispatch after application override visibility changes");
-  auto const [fixture_provider, fixture_model] = frontend.selected_model_metadata();
-  expect(fixture_provider == "openai" && fixture_model == "gpt-5.5",
-         "TUI frontend fixture registers and initializes canonical session model selection metadata");
   expect(test_selected_agent_projection_and_rendering(),
          "selected-agent projection starts nonoptional and dirty, preserves independent field flags across no-op and replacement notifications, remains fresh "
          "for detached frontends, and drives sanitized composer, sidebar, and drawer metadata from canonical next-turn authority");
@@ -2412,6 +2124,15 @@ void run_tui_composer_rendering_tests_part_1()
   expect(test_local_slash_completion_composition_tracks_current_ui_facts(),
          "TUI initial hydration, backend catalog replacement, display reload, and keybinding reload compose local slash choices once while retaining backend "
          "facts and current key hints without backend generation changes");
+  // Constructed after the fixtures of the tests above were destroyed: only one TuiFrontEndFixture can exist at a time.
+  tui_test_support::TuiFrontEndFixture frontend;
+  int shutdown_hook_calls = 0;
+  frontend.hooks().on_before_tui_shutdown = [&] { ++shutdown_hook_calls; };
+  frontend.frontend()->on_before_tui_shutdown();
+  expect(shutdown_hook_calls == 1, "the test frontend preserves virtual shutdown-hook dispatch after application override visibility changes");
+  auto const [fixture_provider, fixture_model] = frontend.selected_model_metadata();
+  expect(fixture_provider == "openai" && fixture_model == "gpt-5.5",
+         "TUI frontend fixture registers and initializes canonical session model selection metadata");
   {
     using ava::tui::detail::ActiveRunCancelDisposition;
     expect(ava::tui::detail::active_run_cancel_disposition(true, false) == ActiveRunCancelDisposition::ClearDraftSelection &&
@@ -2445,8 +2166,7 @@ void run_tui_composer_rendering_tests_part_1()
     auto const reset_at = screen_line.find(reset);
     auto const reapplied_default_bg =
         reset_at == std::string::npos ? std::string::npos : screen_line.find(std::string(ava::tui::detail::kSgrScreenBg), reset_at + reset.size());
-    auto const ordinary_dock = ava::tui::detail::render_composer_block(frontend.frontend(),
-                                                                       ava::tui::ComposerSnapshot{.mode = "build",
+    auto const ordinary_dock = ava::tui::detail::render_composer_block(ava::tui::ComposerSnapshot{.mode = "build",
                                                                                                   //.provider = "openai",
                                                                                                   //.model = "gpt-5.5",
                                                                                                   .session_id = "session_ordinary_dock_bg",
@@ -2490,7 +2210,7 @@ void run_tui_composer_rendering_tests_part_1()
   {
     using Clock = ava::tui::FrameScheduler::Clock;
     auto const started_at = Clock::time_point{};
-    ava::tui::FrameScheduler scheduler;
+    ava::tui::FrameScheduler scheduler(tui_test_support::ignore_frame_due);
     scheduler.paint_completed(started_at, true);
     for (std::size_t index = 0; index < 100; ++index)
       scheduler.request(ava::tui::FrameRenderKind::Full, started_at + std::chrono::milliseconds(1));
@@ -2512,7 +2232,7 @@ void run_tui_composer_rendering_tests_part_1()
   {
     using Clock = ava::tui::FrameScheduler::Clock;
     auto const started_at = Clock::time_point{};
-    ava::tui::FrameScheduler scheduler;
+    ava::tui::FrameScheduler scheduler(tui_test_support::ignore_frame_due);
     scheduler.paint_completed(started_at, true);
     scheduler.request(ava::tui::FrameRenderKind::Footer, started_at + std::chrono::milliseconds(1));
     auto const lone_deadline = scheduler.deadline();
@@ -2541,14 +2261,14 @@ void run_tui_composer_rendering_tests_part_1()
         .height = 8};
     ava::tui::detail::CompletionMatchCache completion_cache;
     ava::tui::detail::TranscriptLayoutCache transcript_cache;
-    static_cast<void>(ava::tui::detail::render_composer_frame_cached(frontend.frontend(), detached, completion_cache, detached.file_references_generation,
-                                                                     &transcript_cache, detached.transcript_generation));
+    static_cast<void>(ava::tui::detail::render_composer_frame_cached(detached, completion_cache, detached.file_references_generation, &transcript_cache,
+                                                                     detached.transcript_generation));
     auto const initial_builds = transcript_cache.layout_build_count;
     detached.transcript.back().text += "\nprovider output deferred below";
     ++detached.transcript_generation;
     detached.input = "typed while detached";
-    static_cast<void>(ava::tui::detail::render_composer_frame_cached(frontend.frontend(), detached, completion_cache, detached.file_references_generation,
-                                                                     &transcript_cache, detached.transcript_generation, true, true, true));
+    static_cast<void>(ava::tui::detail::render_composer_frame_cached(detached, completion_cache, detached.file_references_generation, &transcript_cache,
+                                                                     detached.transcript_generation, true, true, true));
     auto const frozen_builds = transcript_cache.layout_build_count;
     static_cast<void>(ava::tui::detail::composer_max_transcript_scroll_offset_cached(
         detached, detached.width, detached.height, completion_cache, detached.file_references_generation, transcript_cache, detached.transcript_generation));
@@ -2556,55 +2276,52 @@ void run_tui_composer_rendering_tests_part_1()
     detached.transcript.back().text += "\nmore deferred output";
     ++detached.transcript_generation;
     detached.width = 62;
-    static_cast<void>(ava::tui::detail::render_composer_frame_cached(frontend.frontend(), detached, completion_cache, detached.file_references_generation,
-                                                                     &transcript_cache, detached.transcript_generation, true, true, true));
+    static_cast<void>(ava::tui::detail::render_composer_frame_cached(detached, completion_cache, detached.file_references_generation, &transcript_cache,
+                                                                     detached.transcript_generation, true, true, true));
     expect(initial_builds == 1 && frozen_builds == initial_builds && navigation_builds == initial_builds + 1 &&
                transcript_cache.layout_build_count == navigation_builds + 1,
            "detached draft redraws reuse the frozen transcript layout while first navigation and incompatible resize each rebuild exactly once");
   }
 
-  auto const lines =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "/help",
-                                                                                .status = "slash palette dismissed",
-                                                                                .transcript = {ava::tui::TranscriptItem{.label = "you", .text = "hello"},
-                                                                                               ava::tui::TranscriptItem{.label = "ava", .text = "world"}},
-                                                                                .width = 80,
-                                                                                .height = 14});
+  auto const lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "/help",
+      .status = "slash palette dismissed",
+      .transcript = {ava::tui::TranscriptItem{.label = "you", .text = "hello"}, ava::tui::TranscriptItem{.label = "ava", .text = "world"}},
+      .width = 80,
+      .height = 14});
   {
     ScopedEnvVar no_color_guard("NO_COLOR", "1");
-    auto const plain_lines = ava::tui::render_composer(
-        frontend.frontend(),
-        ava::tui::ComposerSnapshot{
-            .mode = "build",
-            //.provider = "openai",
-            //.model = "gpt-5.5",
-            .session_id = "session_plain",
-            .input = "/model",
-            .status = "ready",
-            .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "Plain output keeps **bold**, `code`, and colors out of the terminal"}},
-            .select_list = ava::tui::SelectListView{.title = "Select model",
-                                                    .subtitle = "NO_COLOR smoke",
-                                                    .items = {ava::tui::SelectListItemView{.value = "openai/gpt-5.5",
-                                                                                           .label = "GPT-5.5",
-                                                                                           .description = "openai/gpt-5.5",
-                                                                                           .group = "openai",
-                                                                                           .detail = "plain terminal",
-                                                                                           .badge = "current",
-                                                                                           .current = true,
-                                                                                           .enabled = true,
-                                                                                           .disabled_reason = {}}},
-                                                    .selected_item_index = 0,
-                                                    .query = {},
-                                                    .placeholder = "Search models",
-                                                    .empty_text = "No models",
-                                                    .footer_hint = "Enter choose · Esc cancel"},
-            .width = 88,
-            .height = 18,
-            .input_cursor = 6});
+    auto const plain_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+        .mode = "build",
+        //.provider = "openai",
+        //.model = "gpt-5.5",
+        .session_id = "session_plain",
+        .input = "/model",
+        .status = "ready",
+        .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "Plain output keeps **bold**, `code`, and colors out of the terminal"}},
+        .select_list = ava::tui::SelectListView{.title = "Select model",
+                                                .subtitle = "NO_COLOR smoke",
+                                                .items = {ava::tui::SelectListItemView{.value = "openai/gpt-5.5",
+                                                                                       .label = "GPT-5.5",
+                                                                                       .description = "openai/gpt-5.5",
+                                                                                       .group = "openai",
+                                                                                       .detail = "plain terminal",
+                                                                                       .badge = "current",
+                                                                                       .current = true,
+                                                                                       .enabled = true,
+                                                                                       .disabled_reason = {}}},
+                                                .selected_item_index = 0,
+                                                .query = {},
+                                                .placeholder = "Search models",
+                                                .empty_text = "No models",
+                                                .footer_hint = "Enter choose · Esc cancel"},
+        .width = 88,
+        .height = 18,
+        .input_cursor = 6});
     expect(std::ranges::all_of(plain_lines, [](std::string const& line) { return line.find('\x1b') == std::string::npos && visible_columns(line) <= 88; }) &&
                std::ranges::any_of(plain_lines, [](std::string const& line) { return line.find("Select model") != std::string::npos; }) &&
                std::ranges::any_of(plain_lines,
@@ -2660,7 +2377,6 @@ void run_tui_composer_rendering_tests_part_1()
   {
     ScopedEnvVar no_color_guard("NO_COLOR", "1");
     auto const plain_user_rows = ava::tui::render_composer(
-        frontend.frontend(),
         ava::tui::ComposerSnapshot{.mode = "build",
                                    //.provider = "openai",
                                    //.model = "gpt-5.5",
@@ -2689,7 +2405,7 @@ void run_tui_composer_rendering_tests_part_1()
                                                                 .transcript = {},
                                                                 .width = 80,
                                                                 .height = 10};
-  auto const idle_two_row_lines = ava::tui::render_composer(frontend.frontend(), idle_two_row_snapshot);
+  auto const idle_two_row_lines = ava::tui::render_composer(idle_two_row_snapshot);
   auto idle_input = strip_sgr(idle_two_row_lines[8]);
   auto idle_footer = strip_sgr(idle_two_row_lines[9]);
   while (!idle_input.empty() && idle_input.back() == ' ')
@@ -2703,7 +2419,6 @@ void run_tui_composer_rendering_tests_part_1()
          "tui empty composer is exactly two bottom screen-background rows with one boundary, quiet gutter, pure footer, and no prompt glyph");
   {
     auto const palette_frame = ava::tui::render_composer(
-        frontend.frontend(),
         ava::tui::ComposerSnapshot{.mode = "build",
                                    //.provider = "openai",
                                    //.model = "gpt-5.5",
@@ -2715,28 +2430,25 @@ void run_tui_composer_rendering_tests_part_1()
                                    .selected_slash_command_index = 0,
                                    .width = 80,
                                    .height = 12});
-    auto const select_frame =
-        ava::tui::render_composer(
-            frontend.frontend(),
-            ava::tui::ComposerSnapshot{
-                .mode = "build",
-                //.provider = "openai",
-                //.model = "gpt-5.5",
-                .session_id = "session_select_bg",
-                .input = {},
-                .status = "ready",
-                .transcript = {},
-                .select_list =
-                    ava::tui::SelectListView{
-                        .title = "Models",
-                        .subtitle = {},
-                        .items = {ava::tui::SelectListItemView{
-                            .value = "a", .label = "Alpha", .description = {}, .group = {}, .detail = {}, .badge = {}, .enabled = true, .disabled_reason = {}}},
-                        .selected_item_index = 0,
-                        .query = {},
-                        .footer_hint = {}},
-                .width = 80,
-                .height = 16});
+    auto const select_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+        .mode = "build",
+        //.provider = "openai",
+        //.model = "gpt-5.5",
+        .session_id = "session_select_bg",
+        .input = {},
+        .status = "ready",
+        .transcript = {},
+        .select_list =
+            ava::tui::SelectListView{
+                .title = "Models",
+                .subtitle = {},
+                .items = {ava::tui::SelectListItemView{
+                    .value = "a", .label = "Alpha", .description = {}, .group = {}, .detail = {}, .badge = {}, .enabled = true, .disabled_reason = {}}},
+                .selected_item_index = 0,
+                .query = {},
+                .footer_hint = {}},
+        .width = 80,
+        .height = 16});
     auto const palette_row = std::ranges::find_if(palette_frame, [](std::string const& line) { return strip_sgr(line).find("/help") != std::string::npos; });
     auto const select_row = std::ranges::find_if(select_frame, [](std::string const& line) { return strip_sgr(line).find("Alpha") != std::string::npos; });
     auto const dock_input = std::ranges::find_if(palette_frame, [](std::string const& line) { return strip_sgr(line).starts_with("│  /h"); });
@@ -2764,11 +2476,11 @@ void run_tui_composer_rendering_tests_part_1()
                                                           .width = 60,
                                                           .height = 10};
     ava::tui::set_tui_config_theme(std::nullopt);
-    auto const dark_lines = ava::tui::render_composer(frontend.frontend(), idle_snapshot);
+    auto const dark_lines = ava::tui::render_composer(idle_snapshot);
     {
       ScopedEnvVar light_theme("AVA_TUI_THEME", "light");
       ava::tui::set_tui_config_theme(std::nullopt);
-      auto const light_lines = ava::tui::render_composer(frontend.frontend(), idle_snapshot);
+      auto const light_lines = ava::tui::render_composer(idle_snapshot);
       expect(dock_uses_screen_bg(dark_lines) && dock_uses_screen_bg(light_lines),
              "tui ordinary composer dock keeps terminal-default screen background under built-in dark and light themes");
     }
@@ -2786,12 +2498,12 @@ void run_tui_composer_rendering_tests_part_1()
                                                                          .question_bg = 237},
                                     .revision = "test-dockbg"};
     ava::tui::set_tui_config_theme("dockbg", custom);
-    auto const custom_lines = ava::tui::render_composer(frontend.frontend(), idle_snapshot);
+    auto const custom_lines = ava::tui::render_composer(idle_snapshot);
     expect(dock_uses_screen_bg(custom_lines), "tui ordinary composer dock follows screen background semantics under a custom theme with distinct composerBg");
     ava::tui::set_tui_config_theme(std::nullopt);
     {
       ScopedEnvVar no_color_guard("NO_COLOR", "1");
-      auto const plain_lines = ava::tui::render_composer(frontend.frontend(), idle_snapshot);
+      auto const plain_lines = ava::tui::render_composer(idle_snapshot);
       expect(std::ranges::all_of(plain_lines, [](std::string const& line) { return line.find('\x1b') == std::string::npos; }) &&
                  std::ranges::any_of(plain_lines, [](std::string const& line) { return line.find("Type a message...") != std::string::npos; }),
              "tui ordinary composer dock stays SGR-free under NO_COLOR");
@@ -2812,15 +2524,15 @@ void run_tui_composer_rendering_tests_part_1()
     crowded_gap_snapshot.input = "draft 1\ndraft 2\ndraft 3\ndraft 4\ndraft 5\ndraft 6\ndraft 7";
     crowded_gap_snapshot.status = "invalid_argument: alert 1\nalert 2\nalert 3";
     crowded_gap_snapshot.reasoning_feedback = "reasoning feedback";
-    auto const roomy_gap_frame = ava::tui::render_composer(frontend.frontend(), roomy_gap_snapshot);
-    auto const compact_gap_frame = ava::tui::render_composer(frontend.frontend(), compact_gap_snapshot);
-    auto const crowded_gap_frame = ava::tui::render_composer(frontend.frontend(), crowded_gap_snapshot);
+    auto const roomy_gap_frame = ava::tui::render_composer(roomy_gap_snapshot);
+    auto const compact_gap_frame = ava::tui::render_composer(compact_gap_snapshot);
+    auto const crowded_gap_frame = ava::tui::render_composer(crowded_gap_snapshot);
     auto const roomy_max = ava::tui::composer_max_transcript_scroll_offset(roomy_gap_snapshot, 80, 13);
     auto const compact_max = ava::tui::composer_max_transcript_scroll_offset(compact_gap_snapshot, 80, 12);
     auto permission_policy_snapshot = roomy_gap_snapshot;
     permission_policy_snapshot.permission_prompt =
         ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "run command", .target = "tests", .reason = "test"};
-    auto const permission_policy_frame = ava::tui::render_composer(frontend.frontend(), permission_policy_snapshot);
+    auto const permission_policy_frame = ava::tui::render_composer(permission_policy_snapshot);
     expect(roomy_gap_frame.size() == 13 && strip_sgr(roomy_gap_frame[8]).find("gap item 19") != std::string::npos &&
                strip_sgr(roomy_gap_frame[9]).find_first_not_of(' ') == std::string::npos &&
                roomy_gap_frame[9].find("\x1b[48;2;26;31;46m") == std::string::npos && strip_sgr(roomy_gap_frame[10]).starts_with("│  ") &&
@@ -2856,7 +2568,7 @@ void run_tui_composer_rendering_tests_part_1()
     auto const policy = ava::tui::detail::composer_layout_policy(roomy_multiline_snapshot, roomy_multiline_snapshot.height);
     auto const layout = ava::tui::detail::composer_input_layout(9, 8, 0, policy.composer_top_padding_lines);
     auto const scrolled_layout = ava::tui::detail::composer_input_layout(9, 8, 2, policy.composer_top_padding_lines);
-    auto const elevated_draft = ava::tui::render_composer(frontend.frontend(), roomy_multiline_snapshot);
+    auto const elevated_draft = ava::tui::render_composer(roomy_multiline_snapshot);
     auto const first_visible_draft_cursor = ava::tui::composer_input_cursor_for_screen_position(roomy_multiline_snapshot, 8, 4);
     expect(layout.top_padding == 1 && layout.first_visible == 3 && layout.visible_input_lines == 6 && layout.hidden_above == 3 &&
                scrolled_layout.first_visible == 1 && elevated_draft.size() == 14 && strip_sgr(elevated_draft[6]).starts_with("│  ") &&
@@ -2868,19 +2580,18 @@ void run_tui_composer_rendering_tests_part_1()
            "tui roomy multiline drafts reserve the screen-background padding row before deriving their viewport, scrolling, cursor, and hit-test rows");
   }
 
-  auto const processing_lines =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "thinking...",
-                                                                                .processing = true,
-                                                                                .active_run_hint = ava::tui::ActiveRunHint{.interrupt = "Esc"},
-                                                                                .spinner_frame = 1,
-                                                                                .transcript = {},
-                                                                                .width = 80,
-                                                                                .height = 10});
+  auto const processing_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                     //.provider = "openai",
+                                                                                     //.model = "gpt-5.5",
+                                                                                     .session_id = "session_test",
+                                                                                     .input = "",
+                                                                                     .status = "thinking...",
+                                                                                     .processing = true,
+                                                                                     .active_run_hint = ava::tui::ActiveRunHint{.interrupt = "Esc"},
+                                                                                     .spinner_frame = 1,
+                                                                                     .transcript = {},
+                                                                                     .width = 80,
+                                                                                     .height = 10});
   auto const processing_meter_raw = std::string(ava::tui::detail::processing_indicator_frame(1));
   // Frame 1 is ▃▆▄▂: outer muted, inner pair accent blue.
   auto const muted_outer = std::string(ava::tui::detail::kSgrMuted) + "▃";
@@ -2928,7 +2639,7 @@ void run_tui_composer_rendering_tests_part_1()
                                                            .transcript = {},
                                                            .width = 20,
                                                            .height = 8};
-  auto const narrow_footer_lines = ava::tui::render_composer(frontend.frontend(), narrow_footer_snapshot);
+  auto const narrow_footer_lines = ava::tui::render_composer(narrow_footer_snapshot);
   expect(std::ranges::any_of(narrow_footer_lines,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -2939,7 +2650,7 @@ void run_tui_composer_rendering_tests_part_1()
   narrow_footer_snapshot.status = "thinking...";
   narrow_footer_snapshot.processing = true;
   narrow_footer_snapshot.spinner_frame = 1;
-  auto const narrow_processing_lines = ava::tui::render_composer(frontend.frontend(), narrow_footer_snapshot);
+  auto const narrow_processing_lines = ava::tui::render_composer(narrow_footer_snapshot);
   auto const narrow_meter_raw = std::string(ava::tui::detail::processing_indicator_frame(1));
   auto const narrow_muted_outer = std::string(ava::tui::detail::kSgrMuted) + "▃";
   auto const narrow_accent_inner = std::string(ava::tui::detail::kSgrAccent) + "▆";
@@ -2960,7 +2671,7 @@ void run_tui_composer_rendering_tests_part_1()
   combined_narrow_footer.height = 8;
   combined_narrow_footer.processing = true;
   combined_narrow_footer.spinner_frame = 1;
-  auto const combined_narrow_lines = ava::tui::render_composer(frontend.frontend(), combined_narrow_footer);
+  auto const combined_narrow_lines = ava::tui::render_composer(combined_narrow_footer);
   expect(std::ranges::any_of(combined_narrow_lines,
                              [&](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -2975,7 +2686,7 @@ void run_tui_composer_rendering_tests_part_1()
   //  normal_combined_footer.model = "gpt-5.5";
   normal_combined_footer.width = 80;
   normal_combined_footer.height = 10;
-  auto const normal_combined_lines = ava::tui::render_composer(frontend.frontend(), normal_combined_footer);
+  auto const normal_combined_lines = ava::tui::render_composer(normal_combined_footer);
   expect(std::ranges::any_of(normal_combined_lines,
                              [&](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -2988,7 +2699,7 @@ void run_tui_composer_rendering_tests_part_1()
     auto plain_processing = narrow_footer_snapshot;
     plain_processing.processing = true;
     plain_processing.spinner_frame = 2;
-    auto const plain_lines = ava::tui::render_composer(frontend.frontend(), plain_processing);
+    auto const plain_lines = ava::tui::render_composer(plain_processing);
     auto const plain_meter = std::string(ava::tui::detail::processing_indicator_frame(2));
     expect(std::ranges::all_of(plain_lines, [](std::string const& line) { return line.find('\x1b') == std::string::npos; }) &&
                std::ranges::any_of(plain_lines,
@@ -3003,9 +2714,9 @@ void run_tui_composer_rendering_tests_part_1()
     footer_snapshot.processing = true;
     auto const canvas = ava::tui::composer_canvas_layout(footer_snapshot);
     auto const composer_lines = ava::tui::detail::composer_block_line_count(footer_snapshot, footer_snapshot.height, canvas.content_width);
-    auto const direct_footer = ava::tui::detail::render_composer_footer_line(frontend.frontend(), footer_snapshot, canvas.content_width);
-    auto const input_footer = ava::tui::detail::render_composer_block(frontend.frontend(), footer_snapshot, canvas.content_width, composer_lines).back();
-    auto const full_footer = ava::tui::render_composer_frame(frontend.frontend(), footer_snapshot).lines.back();
+    auto const direct_footer = ava::tui::detail::render_composer_footer_line(footer_snapshot, canvas.content_width);
+    auto const input_footer = ava::tui::detail::render_composer_block(footer_snapshot, canvas.content_width, composer_lines).back();
+    auto const full_footer = ava::tui::render_composer_frame(footer_snapshot).lines.back();
     expect(direct_footer == input_footer && full_footer.find(direct_footer) != std::string::npos,
            "tui direct footer renderer matches the full composer footer for " + layout_name);
   };
@@ -3023,7 +2734,6 @@ void run_tui_composer_rendering_tests_part_1()
   expect_direct_footer_matches_frame(narrow_footer_snapshot, "narrow canvas");
 
   auto const queued_lines = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -3050,7 +2760,6 @@ void run_tui_composer_rendering_tests_part_1()
          "tui renders active-run queued steering/follow-up messages in a compact pending region");
 
   auto const attachment_lines = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -3085,8 +2794,8 @@ void run_tui_composer_rendering_tests_part_1()
                                                               .base64_data = std::make_shared<std::string const>("AAAA"),
                                                               .dimensions = ava::tui::ImageDimensions{.width_px = 20, .height_px = 20},
                                                               .image_id = 42}}}};
-  auto const attachment_preview_frame = ava::tui::render_composer_frame(frontend.frontend(), attachment_preview_snapshot);
-  auto const attachment_preview_lines = ava::tui::render_composer(frontend.frontend(), attachment_preview_snapshot);
+  auto const attachment_preview_frame = ava::tui::render_composer_frame(attachment_preview_snapshot);
+  auto const attachment_preview_lines = ava::tui::render_composer(attachment_preview_snapshot);
   expect(attachment_preview_frame.graphics.size() == 1 && attachment_preview_frame.graphics[0].protocol == ava::tui::TerminalImageProtocol::Kitty &&
              attachment_preview_frame.graphics[0].image_id == std::optional<std::size_t>{42} && attachment_preview_frame.graphics[0].rows > 1 &&
              attachment_preview_frame.graphics[0].sequence.starts_with("\x1b_G") &&
@@ -3095,8 +2804,8 @@ void run_tui_composer_rendering_tests_part_1()
          "tui render frame reserves rows and carries trusted Kitty image graphics outside the text-only line API");
   auto disabled_images_snapshot = attachment_preview_snapshot;
   disabled_images_snapshot.show_images = false;
-  auto const disabled_images_frame = ava::tui::render_composer_frame(frontend.frontend(), disabled_images_snapshot);
-  auto const disabled_images_lines = ava::tui::render_composer(frontend.frontend(), disabled_images_snapshot);
+  auto const disabled_images_frame = ava::tui::render_composer_frame(disabled_images_snapshot);
+  auto const disabled_images_lines = ava::tui::render_composer(disabled_images_snapshot);
   expect(disabled_images_frame.graphics.empty() &&
              std::ranges::any_of(disabled_images_lines,
                                  [](std::string const& line) {
@@ -3108,16 +2817,16 @@ void run_tui_composer_rendering_tests_part_1()
   auto wide_image_snapshot = attachment_preview_snapshot;
   wide_image_snapshot.image_width_cells = 12;
   wide_image_snapshot.pending_attachments.front().preview->dimensions = ava::tui::ImageDimensions{.width_px = 1200, .height_px = 600};
-  auto const wide_image_frame = ava::tui::render_composer_frame(frontend.frontend(), wide_image_snapshot);
+  auto const wide_image_frame = ava::tui::render_composer_frame(wide_image_snapshot);
   auto narrow_viewport_snapshot = wide_image_snapshot;
   narrow_viewport_snapshot.width = 20;
-  auto const narrow_viewport_frame = ava::tui::render_composer_frame(frontend.frontend(), narrow_viewport_snapshot);
+  auto const narrow_viewport_frame = ava::tui::render_composer_frame(narrow_viewport_snapshot);
   expect(wide_image_frame.graphics.size() == 1 && wide_image_frame.graphics.front().columns <= 12 && narrow_viewport_frame.graphics.size() == 1 &&
              narrow_viewport_frame.graphics.front().columns <= 16,
          "configured image width is honored and clamped again to the available viewport");
   auto centered_attachment_preview_snapshot = attachment_preview_snapshot;
   centered_attachment_preview_snapshot.width = 160;
-  auto const centered_attachment_preview_frame = ava::tui::render_composer_frame(frontend.frontend(), centered_attachment_preview_snapshot);
+  auto const centered_attachment_preview_frame = ava::tui::render_composer_frame(centered_attachment_preview_snapshot);
   expect(centered_attachment_preview_frame.graphics.size() == 1 &&
              centered_attachment_preview_frame.graphics.front().column == attachment_preview_frame.graphics.front().column + 20 &&
              centered_attachment_preview_frame.graphics.front().row == attachment_preview_frame.graphics.front().row &&
@@ -3125,7 +2834,7 @@ void run_tui_composer_rendering_tests_part_1()
          "tui centered canvas shifts each terminal graphic overlay by the physical inset exactly once");
   {
     ScopedEnvVar no_color_preview_guard("NO_COLOR", "1");
-    auto const plain_attachment_preview_frame = ava::tui::render_composer_frame(frontend.frontend(), attachment_preview_snapshot);
+    auto const plain_attachment_preview_frame = ava::tui::render_composer_frame(attachment_preview_snapshot);
     expect(plain_attachment_preview_frame.graphics.empty() && std::ranges::none_of(plain_attachment_preview_frame.lines,
                                                                                    [](std::string const& line) {
                                                                                      return line.find("\x1b[") != std::string::npos ||
@@ -3134,15 +2843,15 @@ void run_tui_composer_rendering_tests_part_1()
            "plain TUI output keeps image previews on the textual fallback path without ANSI or graphics escapes");
   }
 
-  auto const reasoning_lines = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                         //.provider = "openai",
-                                                                                                         //.model = "gpt-5.5",
-                                                                                                         .session_id = "session_test",
-                                                                                                         .input = "explain this",
-                                                                                                         .status = "ready",
-                                                                                                         .transcript = {},
-                                                                                                         .width = 80,
-                                                                                                         .height = 10});
+  auto const reasoning_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                    //.provider = "openai",
+                                                                                    //.model = "gpt-5.5",
+                                                                                    .session_id = "session_test",
+                                                                                    .input = "explain this",
+                                                                                    .status = "ready",
+                                                                                    .transcript = {},
+                                                                                    .width = 80,
+                                                                                    .height = 10});
   expect(std::ranges::any_of(reasoning_lines,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -3151,15 +2860,15 @@ void run_tui_composer_rendering_tests_part_1()
                              }),
          "tui keeps mode, provider, and reasoning level out of the composer footer");
 
-  auto const default_reasoning_lines = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                                 //.provider = "openai",
-                                                                                                                 //.model = "gpt-5.5",
-                                                                                                                 .session_id = "session_test",
-                                                                                                                 .input = "explain this",
-                                                                                                                 .status = "ready",
-                                                                                                                 .transcript = {},
-                                                                                                                 .width = 80,
-                                                                                                                 .height = 10});
+  auto const default_reasoning_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                            //.provider = "openai",
+                                                                                            //.model = "gpt-5.5",
+                                                                                            .session_id = "session_test",
+                                                                                            .input = "explain this",
+                                                                                            .status = "ready",
+                                                                                            .transcript = {},
+                                                                                            .width = 80,
+                                                                                            .height = 10});
   expect(std::ranges::any_of(default_reasoning_lines,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -3171,15 +2880,15 @@ void run_tui_composer_rendering_tests_part_1()
       std::ranges::none_of(default_reasoning_lines, [](std::string const& line) { return strip_sgr(line).find("session session_test") != std::string::npos; }),
       "tui keeps the session id out of the composer footer");
 
-  auto const plan_mode_lines = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "plan",
-                                                                                                         //.provider = "openai",
-                                                                                                         //.model = "gpt-5.5",
-                                                                                                         .session_id = "session_test",
-                                                                                                         .input = "",
-                                                                                                         .status = "ready",
-                                                                                                         .transcript = {},
-                                                                                                         .width = 80,
-                                                                                                         .height = 10});
+  auto const plan_mode_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "plan",
+                                                                                    //.provider = "openai",
+                                                                                    //.model = "gpt-5.5",
+                                                                                    .session_id = "session_test",
+                                                                                    .input = "",
+                                                                                    .status = "ready",
+                                                                                    .transcript = {},
+                                                                                    .width = 80,
+                                                                                    .height = 10});
   expect(std::ranges::any_of(default_reasoning_lines,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -3193,33 +2902,32 @@ void run_tui_composer_rendering_tests_part_1()
          "tui keeps build and plan mode badges out of the composer footer");
 
   frontend.set_active_token_estimates(1'000, 300);
-  auto const token_margin_lines = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                            //.provider = "openai",
-                                                                                                            //.model = "gpt-5.5",
-                                                                                                            .session_id = "session_test",
-                                                                                                            .input = "",
-                                                                                                            .status = "ready",
-                                                                                                            .transcript = {},
-                                                                                                            .width = 80,
-                                                                                                            .height = 10});
+  auto const token_margin_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                       //.provider = "openai",
+                                                                                       //.model = "gpt-5.5",
+                                                                                       .session_id = "session_test",
+                                                                                       .input = "",
+                                                                                       .status = "ready",
+                                                                                       .transcript = {},
+                                                                                       .width = 80,
+                                                                                       .height = 10});
   expect(std::ranges::none_of(token_margin_lines, [](std::string const& line) { return strip_sgr(line).find("1.3k (0.7%)") != std::string::npos; }),
          "tui keeps token-status text out of the composer footer");
 
-  auto const compact_footer_lines =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .transcript = {},
-                                                                                .width = 110,
-                                                                                .height = 10,
-                                                                                .sidebar = ava::tui::SidebarSnapshot{.mode = "build",
-                                                                                                                     //.provider = "openai",
-                                                                                                                     //.model = "gpt-5.5",
-                                                                                                                     .context_source_count = 2,
-                                                                                                                     .session_entry_count = 42}});
+  auto const compact_footer_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                         //.provider = "openai",
+                                                                                         //.model = "gpt-5.5",
+                                                                                         .session_id = "session_test",
+                                                                                         .input = "",
+                                                                                         .status = "ready",
+                                                                                         .transcript = {},
+                                                                                         .width = 110,
+                                                                                         .height = 10,
+                                                                                         .sidebar = ava::tui::SidebarSnapshot{.mode = "build",
+                                                                                                                              //.provider = "openai",
+                                                                                                                              //.model = "gpt-5.5",
+                                                                                                                              .context_source_count = 2,
+                                                                                                                              .session_entry_count = 42}});
   expect(std::ranges::any_of(compact_footer_lines,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -3231,18 +2939,17 @@ void run_tui_composer_rendering_tests_part_1()
          "tui compact footer shows only the model name and active context usage");
 
   frontend.set_active_token_estimates(1'000, 200);
-  auto const refreshed_context_lines =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .context_source_count = 3,
-                                                                                .transcript = {},
-                                                                                .width = 110,
-                                                                                .height = 10,
-                                                                                .sidebar = ava::tui::SidebarSnapshot{.context_source_count = 2}});
+  auto const refreshed_context_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                            //.provider = "openai",
+                                                                                            //.model = "gpt-5.5",
+                                                                                            .session_id = "session_test",
+                                                                                            .input = "",
+                                                                                            .status = "ready",
+                                                                                            .context_source_count = 3,
+                                                                                            .transcript = {},
+                                                                                            .width = 110,
+                                                                                            .height = 10,
+                                                                                            .sidebar = ava::tui::SidebarSnapshot{.context_source_count = 2}});
   expect(std::ranges::any_of(refreshed_context_lines,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -3252,18 +2959,17 @@ void run_tui_composer_rendering_tests_part_1()
          "tui composer footer uses refreshed active context usage rather than sidebar source metadata");
 
   frontend.set_active_token_estimates(std::nullopt, 0);
-  auto const source_only_footer_lines =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .context_source_count = 3,
-                                                                                .transcript = {},
-                                                                                .width = 80,
-                                                                                .height = 10,
-                                                                                .sidebar = ava::tui::SidebarSnapshot{.context_source_count = 2}});
+  auto const source_only_footer_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                             //.provider = "openai",
+                                                                                             //.model = "gpt-5.5",
+                                                                                             .session_id = "session_test",
+                                                                                             .input = "",
+                                                                                             .status = "ready",
+                                                                                             .context_source_count = 3,
+                                                                                             .transcript = {},
+                                                                                             .width = 80,
+                                                                                             .height = 10,
+                                                                                             .sidebar = ava::tui::SidebarSnapshot{.context_source_count = 2}});
   expect(std::ranges::any_of(source_only_footer_lines,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -3274,33 +2980,32 @@ void run_tui_composer_rendering_tests_part_1()
 void run_tui_composer_rendering_tests_part_2()
 {
   tui_test_support::TuiFrontEndFixture frontend;
-  auto const rows_transcript = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "ready",
-                                                      .transcript = {ava::tui::TranscriptItem{.label = "error", .text = "bad command"},
-                                                                     ava::tui::TranscriptItem{.label = "command", .text = "/help"}},
-                                                      .width = 50,
-                                                      .height = 10});
+  auto const rows_transcript = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "",
+      .status = "ready",
+      .transcript = {ava::tui::TranscriptItem{.label = "error", .text = "bad command"}, ava::tui::TranscriptItem{.label = "command", .text = "/help"}},
+      .width = 50,
+      .height = 10});
   expect(std::ranges::any_of(rows_transcript, [](std::string const& line) { return strip_sgr(line).find("! bad command") != std::string::npos; }) &&
              std::ranges::any_of(rows_transcript, [](std::string const& line) { return strip_sgr(line).find("· /help") != std::string::npos; }),
          "tui keeps errors and generic command rows distinct from message blocks");
-  auto const onboarding_transcript = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "ready",
-                                                      .transcript = {ava::tui::TranscriptItem{.label = "setup",
-                                                                                              .text = "Provider auth is not configured for `openai`.\n"
-                                                                                                      "Connect with /connect or /login in this TUI.\n"
-                                                                                                      "Auth file: /tmp/ava/auth.json"}},
-                                                      .width = 72,
-                                                      .height = 12});
+  auto const onboarding_transcript =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "ready",
+                                                           .transcript = {ava::tui::TranscriptItem{.label = "setup",
+                                                                                                   .text = "Provider auth is not configured for `openai`.\n"
+                                                                                                           "Connect with /connect or /login in this TUI.\n"
+                                                                                                           "Auth file: /tmp/ava/auth.json"}},
+                                                           .width = 72,
+                                                           .height = 12});
   expect(std::ranges::any_of(onboarding_transcript,
                              [](std::string const& line) { return strip_sgr(line).find("Provider auth is not configured") != std::string::npos; }) &&
              std::ranges::any_of(onboarding_transcript,
@@ -3320,7 +3025,6 @@ void run_tui_composer_rendering_tests_part_2()
          "tui disconnected startup guidance renders one logical warning marker with styled/plain parity");
 
   auto const compact_status = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -3333,7 +3037,6 @@ void run_tui_composer_rendering_tests_part_2()
   expect(std::ranges::none_of(compact_status, [](std::string const& line) { return strip_sgr(line).find("Alt+Enter queues follow-up") != std::string::npos; }),
          "tui keeps the composer status compact instead of rendering verbose help");
   auto const status_alert = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -3354,34 +3057,33 @@ void run_tui_composer_rendering_tests_part_2()
   auto const disabled_statuses =
       std::vector<std::string>{"command disabled: cloud sharing is deferred", "reference disabled: outside workspace", "path disabled: outside workspace"};
   auto const disabled_status_alerts_visible = std::ranges::all_of(disabled_statuses, [&](std::string const& status) {
-    auto const frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                 //.provider = "openai",
-                                                                                                 //.model = "gpt-5.5",
-                                                                                                 .session_id = "session_test",
-                                                                                                 .input = "/share",
-                                                                                                 .status = status,
-                                                                                                 .transcript = {},
-                                                                                                 .width = 96,
-                                                                                                 .height = 10});
+    auto const frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                            //.provider = "openai",
+                                                                            //.model = "gpt-5.5",
+                                                                            .session_id = "session_test",
+                                                                            .input = "/share",
+                                                                            .status = status,
+                                                                            .transcript = {},
+                                                                            .width = 96,
+                                                                            .height = 10});
     return std::ranges::any_of(frame, [&status](std::string const& line) { return strip_sgr(line).find("! " + status) != std::string::npos; });
   });
   expect(disabled_status_alerts_visible, "tui renders command, reference, and path disabled statuses as compact dock-aware alerts");
 
-  auto const prioritized_status_alert = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "invalid_argument: first alert line\nsecond alert line\nthird alert line\nfourth alert line",
-                                                      .transcript = {},
-                                                      .width = 96,
-                                                      .height = 9,
-                                                      .queued_messages = {ava::tui::QueuedMessageItem{.id = "q1", .kind = "follow-up", .text = "queue one"},
-                                                                          ava::tui::QueuedMessageItem{.id = "q2", .kind = "follow-up", .text = "queue two"},
-                                                                          ava::tui::QueuedMessageItem{.id = "q3", .kind = "follow-up", .text = "queue three"}},
-                                                      .pending_attachments = {ava::tui::PendingAttachmentItem{.label = "first.png"},
-                                                                              ava::tui::PendingAttachmentItem{.label = "second.png"}}});
+  auto const prioritized_status_alert = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "",
+      .status = "invalid_argument: first alert line\nsecond alert line\nthird alert line\nfourth alert line",
+      .transcript = {},
+      .width = 96,
+      .height = 9,
+      .queued_messages = {ava::tui::QueuedMessageItem{.id = "q1", .kind = "follow-up", .text = "queue one"},
+                          ava::tui::QueuedMessageItem{.id = "q2", .kind = "follow-up", .text = "queue two"},
+                          ava::tui::QueuedMessageItem{.id = "q3", .kind = "follow-up", .text = "queue three"}},
+      .pending_attachments = {ava::tui::PendingAttachmentItem{.label = "first.png"}, ava::tui::PendingAttachmentItem{.label = "second.png"}}});
   expect(prioritized_status_alert.size() == 9 && strip_sgr(prioritized_status_alert[0]).find("queued follow-up queue one") != std::string::npos &&
              strip_sgr(prioritized_status_alert[2]).find("queued follow-up queue three") != std::string::npos &&
              strip_sgr(prioritized_status_alert[3]).find("attached +1 more images") != std::string::npos &&
@@ -3391,15 +3093,15 @@ void run_tui_composer_rendering_tests_part_2()
              strip_sgr(prioritized_status_alert[7]).starts_with("│  Type a message...") && strip_sgr(prioritized_status_alert[8]).starts_with("│  GPT-5.5"),
          "tui reserves a three-line status alert before queue and attachment budgets and renders it immediately above the two-row composer");
 
-  auto const minimum_width = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                       //.provider = "openai",
-                                                                                                       //.model = "gpt-5.5",
-                                                                                                       .session_id = "session_test",
-                                                                                                       .input = "hello",
-                                                                                                       .status = "ready",
-                                                                                                       .transcript = {},
-                                                                                                       .width = 1,
-                                                                                                       .height = 1});
+  auto const minimum_width = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                  //.provider = "openai",
+                                                                                  //.model = "gpt-5.5",
+                                                                                  .session_id = "session_test",
+                                                                                  .input = "hello",
+                                                                                  .status = "ready",
+                                                                                  .transcript = {},
+                                                                                  .width = 1,
+                                                                                  .height = 1});
   expect(std::ranges::all_of(minimum_width, [](std::string const& line) { return line.find('\n') == std::string::npos && visible_columns(line) <= 20; }) &&
              std::ranges::any_of(minimum_width, [](std::string const& line) { return strip_sgr(line).find("│  hello") != std::string::npos; }),
          "tui clamps normal composer rendering to the minimum viewport");
@@ -3407,31 +3109,31 @@ void run_tui_composer_rendering_tests_part_2()
 void run_tui_composer_rendering_tests_part_3()
 {
   tui_test_support::TuiFrontEndFixture frontend;
-  auto const sanitized = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_test",
-                                                      .input = "",
-                                                      .status = "bad\x1b[31mstatus",
-                                                      .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "bad\x1b[31mred"}},
-                                                      .width = 80,
-                                                      .height = 8});
+  auto const sanitized =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "bad\x1b[31mstatus",
+                                                           .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "bad\x1b[31mred"}},
+                                                           .width = 80,
+                                                           .height = 8});
   expect(std::ranges::any_of(sanitized,
                              [](std::string const& line) {
                                auto visible = strip_sgr(line);
                                return visible.find("?[31mred") != std::string::npos;
                              }),
          "tui render sanitizes transcript escape bytes in user content");
-  auto const sanitized_input = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                         //.provider = "openai",
-                                                                                                         //.model = "gpt-5.5",
-                                                                                                         .session_id = "session_test",
-                                                                                                         .input = "bad\x1b[31mred",
-                                                                                                         .status = "ready",
-                                                                                                         .transcript = {},
-                                                                                                         .width = 80,
-                                                                                                         .height = 8});
+  auto const sanitized_input = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                    //.provider = "openai",
+                                                                                    //.model = "gpt-5.5",
+                                                                                    .session_id = "session_test",
+                                                                                    .input = "bad\x1b[31mred",
+                                                                                    .status = "ready",
+                                                                                    .transcript = {},
+                                                                                    .width = 80,
+                                                                                    .height = 8});
   expect(std::ranges::any_of(sanitized_input, [](std::string const& line) { return strip_sgr(line).find("│  bad?[31mred") != std::string::npos; }),
          "tui render sanitizes composer input escape bytes");
   expect(ava::app::sanitize_terminal_text(std::string("osc") + static_cast<char>(0x9D) + "payload") == "osc?payload",
@@ -3529,7 +3231,7 @@ void run_tui_composer_rendering_tests_part_3()
              ava::tui::detail::input_cursor_column(wrapped_cursor_snapshot, 20) ==
                  ava::tui::detail::composer_input_prefix_columns(false) + std::string("delta").size() + 1,
          "tui composer places the cursor on the wrapped continuation row");
-  auto const wrapped_render = ava::tui::render_composer(frontend.frontend(), wrapped_cursor_snapshot);
+  auto const wrapped_render = ava::tui::render_composer(wrapped_cursor_snapshot);
   expect(std::ranges::any_of(wrapped_render, [](std::string const& line) { return strip_sgr(line).find("│  alpha beta gamma ") != std::string::npos; }) &&
              std::ranges::any_of(wrapped_render, [](std::string const& line) { return strip_sgr(line).find("│  delta") != std::string::npos; }),
          "tui composer renders wrapped input as visible continuation rows");
@@ -3586,18 +3288,18 @@ void run_tui_composer_rendering_tests_part_3()
                                                                                      7, cursor_base + 3);
   expect(wide_click_cursor && *wide_click_cursor == std::string("a").size() + std::string("\xE7\x95\x8C").size(),
          "tui composer click-to-cursor clamps through wide utf-8 cells without landing inside a codepoint");
-  auto const selected_input_frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                              //.provider = "openai",
-                                                                                                              //.model = "gpt-5.5",
-                                                                                                              .session_id = "session_test",
-                                                                                                              .input = "alpha beta",
-                                                                                                              .status = "ready",
-                                                                                                              .transcript = {},
-                                                                                                              .width = 80,
-                                                                                                              .height = 8,
-                                                                                                              .input_cursor = 10,
-                                                                                                              .input_selection_start = 6,
-                                                                                                              .input_selection_end = 10});
+  auto const selected_input_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                         //.provider = "openai",
+                                                                                         //.model = "gpt-5.5",
+                                                                                         .session_id = "session_test",
+                                                                                         .input = "alpha beta",
+                                                                                         .status = "ready",
+                                                                                         .transcript = {},
+                                                                                         .width = 80,
+                                                                                         .height = 8,
+                                                                                         .input_cursor = 10,
+                                                                                         .input_selection_start = 6,
+                                                                                         .input_selection_end = 10});
   expect(std::ranges::any_of(selected_input_frame,
                              [](std::string const& line) {
                                return line.find(std::string(ava::tui::detail::kReverseVideo) + "beta") != std::string::npos &&
@@ -3605,20 +3307,19 @@ void run_tui_composer_rendering_tests_part_3()
                              }),
          "tui composer renders selected input text with reverse video without changing visible draft text");
 
-  auto const composer_frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "plan",
-                                                                                                        //.provider = "openai",
-                                                                                                        //.model = "gpt-5.5",
-                                                                                                        .session_id = "session_test",
-                                                                                                        .input = "hello",
-                                                                                                        .status = "ready",
-                                                                                                        .transcript = {},
-                                                                                                        .width = 40,
-                                                                                                        .height = 8});
+  auto const composer_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "plan",
+                                                                                   //.provider = "openai",
+                                                                                   //.model = "gpt-5.5",
+                                                                                   .session_id = "session_test",
+                                                                                   .input = "hello",
+                                                                                   .status = "ready",
+                                                                                   .transcript = {},
+                                                                                   .width = 40,
+                                                                                   .height = 8});
   expect(composer_frame.size() == 8, "tui composer frame fills the requested terminal height");
   expect(std::ranges::any_of(composer_frame, [](std::string const& line) { return strip_sgr(line).find("│  hello") != std::string::npos; }),
          "tui composer frame renders the input prompt content");
   auto const wide_frame = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -3634,169 +3335,212 @@ void run_tui_composer_rendering_tests_part_3()
 // Run the rendering group that covers reload, workspace and detached-view behavior.
 void run_tui_composer_rendering_tests_part_4()
 {
-  tui_test_support::TuiFrontEndFixture identity_frontend;
-  auto const initial_session_id = identity_frontend.session_id_metadata();
-  auto const initial_session_path = identity_frontend.session_path_metadata();
-  auto const clean_session_id = identity_frontend.session_id_metadata();
-  auto const clean_session_path = identity_frontend.session_path_metadata();
-  identity_frontend.touch_session_identity();
-  auto const noop_session_id = identity_frontend.session_id_metadata();
-  auto const noop_session_path = identity_frontend.session_path_metadata();
-  auto const identity_replaced = identity_frontend.replace_session_identity();
-  auto const replacement_identity = identity_frontend.session_store_options();
-  auto const expected_replacement_path = ava::session::session_path_for_options(replacement_identity).string();
-  auto const replacement_session_id = identity_frontend.session_id_metadata();
-  auto const replacement_session_path = identity_frontend.session_path_metadata();
-  auto const identity_drawer = ava::tui::render_composer(identity_frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                                  .session_id = "stale-composer-id",
-                                                                                                                  .input = "",
-                                                                                                                  .status = "ready",
-                                                                                                                  .transcript = {},
-                                                                                                                  .width = 200,
-                                                                                                                  .height = 40,
-                                                                                                                  .sidebar = ava::tui::SidebarSnapshot{},
-                                                                                                                  .sidebar_drawer_visible = true});
-  auto const identity_drawer_text = tui_test_support::join_visible_lines(identity_drawer);
-  expect(!initial_session_id.first.empty() && initial_session_id.second && !initial_session_path.first.empty() && initial_session_path.second &&
-             clean_session_id == std::pair<std::string, bool>{initial_session_id.first, false} &&
-             clean_session_path == std::pair<std::string, bool>{initial_session_path.first, false} && noop_session_id == clean_session_id &&
-             noop_session_path == clean_session_path && identity_replaced &&
-             replacement_session_id == std::pair<std::string, bool>{replacement_identity.session_id, true} &&
-             replacement_session_path == std::pair<std::string, bool>{expected_replacement_path, true},
-         "session identity projection reports initial, clean, dirty no-op, and registered replacement values");
-  expect(identity_drawer_text.find("session " + replacement_identity.session_id) != std::string::npos &&
-             identity_drawer_text.find("path " + expected_replacement_path) != std::string::npos &&
-             identity_drawer_text.find("stale-sidebar-id") == std::string::npos && identity_drawer_text.find("/stale/sidebar/path") == std::string::npos,
-         "session drawer sources ID and path from the live identity projection rather than sidebar transport values");
+  // Only one TuiFrontEndFixture can exist at a time: each of the following blocks has its own.
+  {
+    tui_test_support::TuiFrontEndFixture identity_frontend;
+    auto const initial_session_id = identity_frontend.session_id_metadata();
+    auto const initial_session_path = identity_frontend.session_path_metadata();
+    auto const clean_session_id = identity_frontend.session_id_metadata();
+    auto const clean_session_path = identity_frontend.session_path_metadata();
+    identity_frontend.touch_session_identity();
+    auto const noop_session_id = identity_frontend.session_id_metadata();
+    auto const noop_session_path = identity_frontend.session_path_metadata();
+    auto const identity_replaced = identity_frontend.replace_session_identity();
+    auto const replacement_identity = identity_frontend.session_store_options();
+    auto const expected_replacement_path = ava::session::session_path_for_options(replacement_identity).string();
+    auto const replacement_session_id = identity_frontend.session_id_metadata();
+    auto const replacement_session_path = identity_frontend.session_path_metadata();
+    auto const identity_drawer = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                      .session_id = "stale-composer-id",
+                                                                                      .input = "",
+                                                                                      .status = "ready",
+                                                                                      .transcript = {},
+                                                                                      .width = 200,
+                                                                                      .height = 40,
+                                                                                      .sidebar = ava::tui::SidebarSnapshot{},
+                                                                                      .sidebar_drawer_visible = true});
+    auto const identity_drawer_text = tui_test_support::join_visible_lines(identity_drawer);
+    expect(!initial_session_id.first.empty() && initial_session_id.second && !initial_session_path.first.empty() && initial_session_path.second &&
+               clean_session_id == std::pair<std::string, bool>{initial_session_id.first, false} &&
+               clean_session_path == std::pair<std::string, bool>{initial_session_path.first, false} && noop_session_id == clean_session_id &&
+               noop_session_path == clean_session_path && identity_replaced &&
+               replacement_session_id == std::pair<std::string, bool>{replacement_identity.session_id, true} &&
+               replacement_session_path == std::pair<std::string, bool>{expected_replacement_path, true},
+           "session identity projection reports initial, clean, dirty no-op, and registered replacement values");
+    expect(identity_drawer_text.find("session " + replacement_identity.session_id) != std::string::npos &&
+               identity_drawer_text.find("path " + expected_replacement_path) != std::string::npos &&
+               identity_drawer_text.find("stale-sidebar-id") == std::string::npos && identity_drawer_text.find("/stale/sidebar/path") == std::string::npos,
+           "session drawer sources ID and path from the live identity projection rather than sidebar transport values");
+  }
 
-  tui_test_support::TuiFrontEndFixture prompt_metadata_frontend;
-  auto const initial_mode = prompt_metadata_frontend.prompt_mode_metadata();
-  auto const initial_context_count = prompt_metadata_frontend.context_source_count_metadata();
-  auto const clean_mode = prompt_metadata_frontend.prompt_mode_metadata();
-  auto const clean_context_count = prompt_metadata_frontend.context_source_count_metadata();
-  prompt_metadata_frontend.set_prompt_metadata(ava::agent::Mode::Plan, 2);
-  auto const changed_mode = prompt_metadata_frontend.prompt_mode_metadata();
-  auto const changed_context_count = prompt_metadata_frontend.context_source_count_metadata();
-  prompt_metadata_frontend.set_prompt_metadata(ava::agent::Mode::Plan, 2);
-  auto const same_length_mode = prompt_metadata_frontend.prompt_mode_metadata();
-  auto const same_length_context_count = prompt_metadata_frontend.context_source_count_metadata();
-  auto const prompt_metadata_replaced = prompt_metadata_frontend.replace_session_with_prompt_metadata(ava::agent::Mode::Build, 3);
-  auto const replacement_mode = prompt_metadata_frontend.prompt_mode_metadata();
-  auto const replacement_context_count = prompt_metadata_frontend.context_source_count_metadata();
-  auto const prompt_metadata_drawer = ava::tui::render_composer(
-      prompt_metadata_frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "stale",
-                                                                      .session_id = "prompt-metadata-session",
-                                                                      .input = "",
-                                                                      .status = "ready",
-                                                                      .transcript = {},
-                                                                      .width = 100,
-                                                                      .height = 40,
-                                                                      .sidebar = ava::tui::SidebarSnapshot{.mode = "stale", .context_source_count = 99},
-                                                                      .sidebar_drawer_visible = true});
-  expect(
-      initial_mode == std::pair<std::string, bool>{"build", true} && initial_context_count == std::pair<std::string, bool>{"0", true} &&
-          clean_mode == std::pair<std::string, bool>{"build", false} && clean_context_count == std::pair<std::string, bool>{"0", false} &&
-          changed_mode == std::pair<std::string, bool>{"plan", true} && changed_context_count == std::pair<std::string, bool>{"2", true} &&
-          same_length_mode == std::pair<std::string, bool>{"plan", false} && same_length_context_count == std::pair<std::string, bool>{"2", false} &&
-          prompt_metadata_replaced && replacement_mode == std::pair<std::string, bool>{"build", true} &&
-          replacement_context_count == std::pair<std::string, bool>{"3", true} &&
-          std::ranges::any_of(prompt_metadata_drawer, [](std::string const& line) { return strip_sgr(line).find("mode build") != std::string::npos; }) &&
-          std::ranges::any_of(prompt_metadata_drawer, [](std::string const& line) { return strip_sgr(line).find("context sources 3") != std::string::npos; }),
-      "prompt metadata projection reports initial, zero, changed, same-length, replacement, and live drawer values");
+  {
+    tui_test_support::TuiFrontEndFixture prompt_metadata_frontend;
+    auto const initial_mode = prompt_metadata_frontend.prompt_mode_metadata();
+    auto const initial_context_count = prompt_metadata_frontend.context_source_count_metadata();
+    auto const clean_mode = prompt_metadata_frontend.prompt_mode_metadata();
+    auto const clean_context_count = prompt_metadata_frontend.context_source_count_metadata();
+    prompt_metadata_frontend.set_prompt_metadata(ava::agent::Mode::Plan, 2);
+    auto const changed_mode = prompt_metadata_frontend.prompt_mode_metadata();
+    auto const changed_context_count = prompt_metadata_frontend.context_source_count_metadata();
+    prompt_metadata_frontend.set_prompt_metadata(ava::agent::Mode::Plan, 2);
+    auto const same_length_mode = prompt_metadata_frontend.prompt_mode_metadata();
+    auto const same_length_context_count = prompt_metadata_frontend.context_source_count_metadata();
+    auto const prompt_metadata_replaced = prompt_metadata_frontend.replace_session_with_prompt_metadata(ava::agent::Mode::Build, 3);
+    auto const replacement_mode = prompt_metadata_frontend.prompt_mode_metadata();
+    auto const replacement_context_count = prompt_metadata_frontend.context_source_count_metadata();
+    auto const prompt_metadata_drawer =
+        ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "stale",
+                                                             .session_id = "prompt-metadata-session",
+                                                             .input = "",
+                                                             .status = "ready",
+                                                             .transcript = {},
+                                                             .width = 100,
+                                                             .height = 40,
+                                                             .sidebar = ava::tui::SidebarSnapshot{.mode = "stale", .context_source_count = 99},
+                                                             .sidebar_drawer_visible = true});
+    expect(
+        initial_mode == std::pair<std::string, bool>{"build", true} && initial_context_count == std::pair<std::string, bool>{"0", true} &&
+            clean_mode == std::pair<std::string, bool>{"build", false} && clean_context_count == std::pair<std::string, bool>{"0", false} &&
+            changed_mode == std::pair<std::string, bool>{"plan", true} && changed_context_count == std::pair<std::string, bool>{"2", true} &&
+            same_length_mode == std::pair<std::string, bool>{"plan", false} && same_length_context_count == std::pair<std::string, bool>{"2", false} &&
+            prompt_metadata_replaced && replacement_mode == std::pair<std::string, bool>{"build", true} &&
+            replacement_context_count == std::pair<std::string, bool>{"3", true} &&
+            std::ranges::any_of(prompt_metadata_drawer, [](std::string const& line) { return strip_sgr(line).find("mode build") != std::string::npos; }) &&
+            std::ranges::any_of(prompt_metadata_drawer, [](std::string const& line) { return strip_sgr(line).find("context sources 3") != std::string::npos; }),
+        "prompt metadata projection reports initial, zero, changed, same-length, replacement, and live drawer values");
+  }
 
-  tui_test_support::TuiFrontEndFixture directories_frontend;
-  static_cast<void>(directories_frontend.workspace_root_metadata());
-  directories_frontend.set_directories("/workspace/root", "/workspace/root/nested", {"/writable/extra"});
-  auto const initial_workspace = directories_frontend.workspace_root_metadata();
-  auto const initial_current = directories_frontend.current_directory_metadata();
-  auto const unchanged_workspace = directories_frontend.workspace_root_metadata();
-  directories_frontend.set_directories("/workspace/root", "/workspace/root/nested", {"/writable/changed-only"});
-  auto const metadata_only_workspace = directories_frontend.workspace_root_metadata();
-  auto const metadata_only_current = directories_frontend.current_directory_metadata();
-  directories_frontend.set_directories("/workspace/root", "/workspace/root/nested", {"/writable/changed-only"});
-  auto const identical_workspace = directories_frontend.workspace_root_metadata();
-  auto const identical_current = directories_frontend.current_directory_metadata();
-  auto const consumed_workspace = directories_frontend.workspace_root_metadata();
-  auto const consumed_current = directories_frontend.current_directory_metadata();
-  expect(identical_workspace == std::pair<std::string, bool>{"/workspace/root", false} &&
-             identical_current == std::pair<std::string, bool>{"/workspace/root/nested", false} && consumed_workspace == identical_workspace &&
-             consumed_current == identical_current,
-         "identical directory writes consume dirty state without changing either independently refreshed display");
-  tui_test_support::TuiFrontEndFixture replacement_directories_frontend;
-  auto const fixture_workspace = std::filesystem::path(replacement_directories_frontend.workspace_root_metadata().first);
-  static_cast<void>(replacement_directories_frontend.current_directory_metadata());
-  auto const replacement_root = fixture_workspace.parent_path() / "replacement-workspace";
-  auto const replacement_current = replacement_root / "current";
-  auto const directories_replaced = replacement_directories_frontend.replace_session_with_directories(replacement_root, replacement_current);
-  auto const replacement_workspace = replacement_directories_frontend.workspace_root_metadata();
-  auto const replacement_current_metadata = replacement_directories_frontend.current_directory_metadata();
-  expect(initial_workspace == std::pair<std::string, bool>{"/workspace/root", true} &&
-             initial_current == std::pair<std::string, bool>{"/workspace/root/nested", true},
-         "directories frontend projection preserves distinct workspace-root and current-directory paths");
-  expect(!unchanged_workspace.second && !metadata_only_workspace.second && !metadata_only_current.second,
-         "directories frontend projection reports clean and dirty-but-display-unchanged state");
-  auto const directories_drawer =
-      ava::tui::render_composer(directories_frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                            .session_id = "directories-session",
-                                                                                            .input = "",
-                                                                                            .status = "ready",
-                                                                                            .transcript = {},
-                                                                                            .width = 100,
-                                                                                            .height = 40,
-                                                                                            .sidebar = ava::tui::SidebarSnapshot{.mode = "build"},
-                                                                                            .sidebar_drawer_visible = true});
-  expect(std::ranges::any_of(directories_drawer,
-                             [](std::string const& line) { return strip_sgr(line).find("workspace root /workspace/root") != std::string::npos; }) &&
-             std::ranges::any_of(directories_drawer,
-                                 [](std::string const& line) { return strip_sgr(line).find("current directory /workspace/root/nested") != std::string::npos; }),
-         "session drawer renders distinct live workspace-root and current-directory projections");
-  expect(directories_replaced, "directories frontend fixture replaces the registered session");
-  expect(replacement_workspace == std::pair<std::string, bool>{replacement_root.string(), true},
-         "directories frontend projection refreshes the workspace root after replacement");
-  expect(replacement_current_metadata == std::pair<std::string, bool>{replacement_current.string(), true},
-         "directories frontend projection refreshes the current directory after replacement");
-  tui_test_support::TuiFrontEndFixture branch_frontend;
-  auto const initial_branch = branch_frontend.git_branch_metadata();
-  auto const unchanged_branch = branch_frontend.git_branch_metadata();
-  branch_frontend.set_git_branch("feature/initial");
-  auto const changed_branch = branch_frontend.git_branch_metadata();
-  branch_frontend.set_git_branch("feature/initial");
-  auto const identical_branch = branch_frontend.git_branch_metadata();
-  auto const consumed_branch = branch_frontend.git_branch_metadata();
-  expect(identical_branch == std::pair<std::string, bool>{"feature/initial", false} && consumed_branch == identical_branch,
-         "identical git-branch writes consume dirty state without changing the display");
-  auto const replaced = branch_frontend.replace_session_with_git_branch("feature/replacement");
-  auto const replacement_branch = branch_frontend.git_branch_metadata();
-  expect(initial_branch.first.empty() && initial_branch.second && unchanged_branch.first.empty() && !unchanged_branch.second &&
-             changed_branch == std::pair<std::string, bool>{"feature/initial", true} && replaced &&
-             replacement_branch == std::pair<std::string, bool>{"feature/replacement", true},
-         "git branch frontend projection reports initial, changed, unchanged, and registered session replacement state");
+  {
+    tui_test_support::TuiFrontEndFixture directories_frontend;
+    static_cast<void>(directories_frontend.workspace_root_metadata());
+    directories_frontend.set_directories("/workspace/root", "/workspace/root/nested", {"/writable/extra"});
+    auto const initial_workspace = directories_frontend.workspace_root_metadata();
+    auto const initial_current = directories_frontend.current_directory_metadata();
+    auto const unchanged_workspace = directories_frontend.workspace_root_metadata();
+    directories_frontend.set_directories("/workspace/root", "/workspace/root/nested", {"/writable/changed-only"});
+    auto const metadata_only_workspace = directories_frontend.workspace_root_metadata();
+    auto const metadata_only_current = directories_frontend.current_directory_metadata();
+    directories_frontend.set_directories("/workspace/root", "/workspace/root/nested", {"/writable/changed-only"});
+    auto const identical_workspace = directories_frontend.workspace_root_metadata();
+    auto const identical_current = directories_frontend.current_directory_metadata();
+    auto const consumed_workspace = directories_frontend.workspace_root_metadata();
+    auto const consumed_current = directories_frontend.current_directory_metadata();
+    expect(identical_workspace == std::pair<std::string, bool>{"/workspace/root", false} &&
+               identical_current == std::pair<std::string, bool>{"/workspace/root/nested", false} && consumed_workspace == identical_workspace &&
+               consumed_current == identical_current,
+           "identical directory writes consume dirty state without changing either independently refreshed display");
+    expect(initial_workspace == std::pair<std::string, bool>{"/workspace/root", true} &&
+               initial_current == std::pair<std::string, bool>{"/workspace/root/nested", true},
+           "directories frontend projection preserves distinct workspace-root and current-directory paths");
+    expect(!unchanged_workspace.second && !metadata_only_workspace.second && !metadata_only_current.second,
+           "directories frontend projection reports clean and dirty-but-display-unchanged state");
+    auto const directories_drawer = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                         .session_id = "directories-session",
+                                                                                         .input = "",
+                                                                                         .status = "ready",
+                                                                                         .transcript = {},
+                                                                                         .width = 100,
+                                                                                         .height = 40,
+                                                                                         .sidebar = ava::tui::SidebarSnapshot{.mode = "build"},
+                                                                                         .sidebar_drawer_visible = true});
+    expect(
+        std::ranges::any_of(directories_drawer,
+                            [](std::string const& line) { return strip_sgr(line).find("workspace root /workspace/root") != std::string::npos; }) &&
+            std::ranges::any_of(directories_drawer,
+                                [](std::string const& line) { return strip_sgr(line).find("current directory /workspace/root/nested") != std::string::npos; }),
+        "session drawer renders distinct live workspace-root and current-directory projections");
+  }
+
+  {
+    tui_test_support::TuiFrontEndFixture replacement_directories_frontend;
+    auto const fixture_workspace = std::filesystem::path(replacement_directories_frontend.workspace_root_metadata().first);
+    static_cast<void>(replacement_directories_frontend.current_directory_metadata());
+    auto const replacement_root = fixture_workspace.parent_path() / "replacement-workspace";
+    auto const replacement_current = replacement_root / "current";
+    auto const directories_replaced = replacement_directories_frontend.replace_session_with_directories(replacement_root, replacement_current);
+    auto const replacement_workspace = replacement_directories_frontend.workspace_root_metadata();
+    auto const replacement_current_metadata = replacement_directories_frontend.current_directory_metadata();
+    expect(directories_replaced, "directories frontend fixture replaces the registered session");
+    expect(replacement_workspace == std::pair<std::string, bool>{replacement_root.string(), true},
+           "directories frontend projection refreshes the workspace root after replacement");
+    expect(replacement_current_metadata == std::pair<std::string, bool>{replacement_current.string(), true},
+           "directories frontend projection refreshes the current directory after replacement");
+  }
+
+  {
+    tui_test_support::TuiFrontEndFixture branch_frontend;
+    auto const initial_branch = branch_frontend.git_branch_metadata();
+    auto const unchanged_branch = branch_frontend.git_branch_metadata();
+    branch_frontend.set_git_branch("feature/initial");
+    auto const changed_branch = branch_frontend.git_branch_metadata();
+    branch_frontend.set_git_branch("feature/initial");
+    auto const identical_branch = branch_frontend.git_branch_metadata();
+    auto const consumed_branch = branch_frontend.git_branch_metadata();
+    expect(identical_branch == std::pair<std::string, bool>{"feature/initial", false} && consumed_branch == identical_branch,
+           "identical git-branch writes consume dirty state without changing the display");
+    auto const replaced = branch_frontend.replace_session_with_git_branch("feature/replacement");
+    auto const replacement_branch = branch_frontend.git_branch_metadata();
+    expect(initial_branch.first.empty() && initial_branch.second && unchanged_branch.first.empty() && !unchanged_branch.second &&
+               changed_branch == std::pair<std::string, bool>{"feature/initial", true} && replaced &&
+               replacement_branch == std::pair<std::string, bool>{"feature/replacement", true},
+           "git branch frontend projection reports initial, changed, unchanged, and registered session replacement state");
+  }
+
+  {
+    tui_test_support::TuiFrontEndFixture unknown_model_frontend(
+        {.provider_id = "unknown-labs", .model_id = "model-unknown-v2", .display_name = "model-unknown-v2"});
+    unknown_model_frontend.set_git_branch("fix/unknown-token-count");
+    unknown_model_frontend.set_reasoning_capabilities(true, {"UnKnOwN"});
+    unknown_model_frontend.set_reasoning("UnKnOwN");
+    auto const legitimate_unknown_substring_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                                         //.provider = "unknown-labs",
+                                                                                                         //.model = "model-unknown-v2",
+                                                                                                         .session_id = "session_known_values",
+                                                                                                         .input = "",
+                                                                                                         .status = "ready",
+                                                                                                         .transcript = {},
+                                                                                                         .width = 176,
+                                                                                                         .height = 18,
+                                                                                                         .sidebar = ava::tui::SidebarSnapshot{
+                                                                                                             .mode = "build",
+                                                                                                             //.provider = "unknown-labs",
+                                                                                                             //.model = "model-unknown-v2",
+                                                                                                         }});
+    expect(std::ranges::any_of(legitimate_unknown_substring_frame,
+                               [](std::string const& line) { return strip_sgr(line).find("build · unknown-labs/model-unknow") != std::string::npos; }) &&
+               std::ranges::any_of(legitimate_unknown_substring_frame,
+                                   [](std::string const& line) { return strip_sgr(line).find("branch fix/unknown-token-count") != std::string::npos; }) &&
+               std::ranges::none_of(legitimate_unknown_substring_frame,
+                                    [](std::string const& line) { return strip_sgr(line).find("usage unknown") != std::string::npos; }) &&
+               std::ranges::none_of(legitimate_unknown_substring_frame,
+                                    [](std::string const& line) { return strip_sgr(line).find("reasoning UnKnOwN") != std::string::npos; }),
+           "tui automatic rail preserves legitimate values containing unknown while omitting exact normalized unknown sentinels");
+  }
+
   tui_test_support::TuiFrontEndFixture frontend;
   frontend.set_prompt_metadata(ava::agent::Mode::Build, 2);
   frontend.set_git_branch("develop\x1b[31m");
   frontend.set_active_token_estimates(1'000, 200);
   frontend.set_reasoning_capabilities(true, {"low\x1b[31m", "high\x1b[31m"});
   frontend.set_reasoning("low\x1b[31m");
-  auto const sidebar_frame = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{.mode = "build",
-                                 //.provider = "openai",
-                                 //.model = "gpt-5.5",
-                                 .session_id = "session_test",
-                                 .input = "",
-                                 .status = "ready",
-                                 .transcript = {ava::tui::TranscriptItem{.label = "you", .text = "hello"}},
-                                 .width = 144,
-                                 .height = 22,
-                                 .sidebar = ava::tui::SidebarSnapshot{
-                                     .activity = {ava::tui::SidebarActivityItem{
-                                         .id = "call_1", .label = "bash", .detail = "running tests", .status = ava::tui::ToolTimelineStatus::Running}},
-                                     .modified_files = {ava::tui::SidebarModifiedFile{.path = "src/ava/tui/runtime.cpp", .added = 12, .removed = 3}},
-                                     .mode = "build\x1b[31m",
-                                     //.provider = "openai\x1b[31m",
-                                     //.model = "gpt-5.5\x1b[31m",
-                                     .version = "0.32",
-                                     .context_source_count = 2}});
+  auto const sidebar_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "",
+      .status = "ready",
+      .transcript = {ava::tui::TranscriptItem{.label = "you", .text = "hello"}},
+      .width = 144,
+      .height = 22,
+      .sidebar = ava::tui::SidebarSnapshot{.activity = {ava::tui::SidebarActivityItem{
+                                               .id = "call_1", .label = "bash", .detail = "running tests", .status = ava::tui::ToolTimelineStatus::Running}},
+                                           .modified_files = {ava::tui::SidebarModifiedFile{.path = "src/ava/tui/runtime.cpp", .added = 12, .removed = 3}},
+                                           .mode = "build\x1b[31m",
+                                           //.provider = "openai\x1b[31m",
+                                           //.model = "gpt-5.5\x1b[31m",
+                                           .version = "0.32",
+                                           .context_source_count = 2}});
   expect(std::ranges::any_of(sidebar_frame,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -3833,21 +3577,19 @@ void run_tui_composer_rendering_tests_part_4()
                              }),
          "tui pads blank main rows so sidebar content stays in the right column");
 
-  auto const idle_after_completed_activity_frame = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{
-          .mode = "build",
-          //.provider = "openai",
-          //.model = "gpt-5.5",
-          .session_id = "session_test",
-          .input = "",
-          .status = "ready",
-          .transcript = {},
-          .width = 176,
-          .height = 18,
-          .sidebar = ava::tui::SidebarSnapshot{
-              .activity = {ava::tui::SidebarActivityItem{
-                  .id = "responding", .label = "responding", .detail = "assistant responded", .status = ava::tui::ToolTimelineStatus::Success}}}});
+  auto const idle_after_completed_activity_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "session_test",
+      .input = "",
+      .status = "ready",
+      .transcript = {},
+      .width = 176,
+      .height = 18,
+      .sidebar = ava::tui::SidebarSnapshot{
+          .activity = {ava::tui::SidebarActivityItem{
+              .id = "responding", .label = "responding", .detail = "assistant responded", .status = ava::tui::ToolTimelineStatus::Success}}}});
   expect(
       std::ranges::any_of(idle_after_completed_activity_frame, [](std::string const& line) { return strip_sgr(line).find("Session") != std::string::npos; }) &&
           std::ranges::none_of(idle_after_completed_activity_frame,
@@ -3870,10 +3612,10 @@ void run_tui_composer_rendering_tests_part_4()
                                                .width = 176,
                                                .height = 40,
                                                .sidebar = ava::tui::SidebarSnapshot{.mode = "build"}};
-    auto const compact_text = tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), snapshot));
+    auto const compact_text = tui_test_support::join_visible_lines(ava::tui::render_composer(snapshot));
     snapshot.width = 100;
     snapshot.sidebar_drawer_visible = true;
-    auto const drawer_text = tui_test_support::join_visible_lines(ava::tui::render_composer(frontend.frontend(), snapshot));
+    auto const drawer_text = tui_test_support::join_visible_lines(ava::tui::render_composer(snapshot));
     return compact_text.find("Context") != std::string::npos && compact_text.find("context sources 0") != std::string::npos &&
            compact_text.find("usage unknown") == std::string::npos && compact_text.find("reasoning unknown") == std::string::npos &&
            drawer_text.find("usage unknown") != std::string::npos && drawer_text.find("reasoning unknown") != std::string::npos;
@@ -3883,66 +3625,36 @@ void run_tui_composer_rendering_tests_part_4()
 
   frontend.set_reasoning(std::nullopt);
   frontend.set_git_branch("unknown");
-  auto const unknown_sidebar_frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                               //.provider = "openai",
-                                                                                                               //.model = "gpt-5.5",
-                                                                                                               .session_id = "session_test",
-                                                                                                               .input = "",
-                                                                                                               .status = "ready",
-                                                                                                               .transcript = {},
-                                                                                                               .width = 176,
-                                                                                                               .height = 18,
-                                                                                                               .sidebar = ava::tui::SidebarSnapshot{
-                                                                                                                   .mode = "build",
-                                                                                                                   //.provider = "openai",
-                                                                                                               }});
+  auto const unknown_sidebar_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                          //.provider = "openai",
+                                                                                          //.model = "gpt-5.5",
+                                                                                          .session_id = "session_test",
+                                                                                          .input = "",
+                                                                                          .status = "ready",
+                                                                                          .transcript = {},
+                                                                                          .width = 176,
+                                                                                          .height = 18,
+                                                                                          .sidebar = ava::tui::SidebarSnapshot{
+                                                                                              .mode = "build",
+                                                                                              //.provider = "openai",
+                                                                                          }});
   expect(std::ranges::any_of(unknown_sidebar_frame, [](std::string const& line) { return strip_sgr(line).find("context sources 0") != std::string::npos; }) &&
              std::ranges::none_of(unknown_sidebar_frame, [](std::string const& line) { return strip_sgr(line).find("unknown") != std::string::npos; }),
          "tui automatic rail omits the Context group and placeholders when all context values are unknown");
 
-  tui_test_support::TuiFrontEndFixture unknown_model_frontend(
-      {.provider_id = "unknown-labs", .model_id = "model-unknown-v2", .display_name = "model-unknown-v2"});
-  unknown_model_frontend.set_git_branch("fix/unknown-token-count");
-  unknown_model_frontend.set_reasoning_capabilities(true, {"UnKnOwN"});
-  unknown_model_frontend.set_reasoning("UnKnOwN");
-  auto const legitimate_unknown_substring_frame =
-      ava::tui::render_composer(unknown_model_frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                              //.provider = "unknown-labs",
-                                                                                              //.model = "model-unknown-v2",
-                                                                                              .session_id = "session_known_values",
-                                                                                              .input = "",
-                                                                                              .status = "ready",
-                                                                                              .transcript = {},
-                                                                                              .width = 176,
-                                                                                              .height = 18,
-                                                                                              .sidebar = ava::tui::SidebarSnapshot{
-                                                                                                  .mode = "build",
-                                                                                                  //.provider = "unknown-labs",
-                                                                                                  //.model = "model-unknown-v2",
-                                                                                              }});
-  expect(std::ranges::any_of(legitimate_unknown_substring_frame,
-                             [](std::string const& line) { return strip_sgr(line).find("build · unknown-labs/model-unknow") != std::string::npos; }) &&
-             std::ranges::any_of(legitimate_unknown_substring_frame,
-                                 [](std::string const& line) { return strip_sgr(line).find("branch fix/unknown-token-count") != std::string::npos; }) &&
-             std::ranges::none_of(legitimate_unknown_substring_frame,
-                                  [](std::string const& line) { return strip_sgr(line).find("usage unknown") != std::string::npos; }) &&
-             std::ranges::none_of(legitimate_unknown_substring_frame,
-                                  [](std::string const& line) { return strip_sgr(line).find("reasoning UnKnOwN") != std::string::npos; }),
-         "tui automatic rail preserves legitimate values containing unknown while omitting exact normalized unknown sentinels");
-
   auto const zero_context_sidebar_frame =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .transcript = {},
-                                                                                .width = 176,
-                                                                                .height = 18,
-                                                                                .sidebar = ava::tui::SidebarSnapshot{.mode = "build",
-                                                                                                                     //.provider = "openai",
-                                                                                                                     .context_source_count = 0}});
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "ready",
+                                                           .transcript = {},
+                                                           .width = 176,
+                                                           .height = 18,
+                                                           .sidebar = ava::tui::SidebarSnapshot{.mode = "build",
+                                                                                                //.provider = "openai",
+                                                                                                .context_source_count = 0}});
   expect(
       std::ranges::any_of(zero_context_sidebar_frame, [](std::string const& line) { return strip_sgr(line).find("context sources 0") != std::string::npos; }),
       "tui automatic rail distinguishes a known zero context source count from unknown context data");
@@ -3950,21 +3662,21 @@ void run_tui_composer_rendering_tests_part_4()
   frontend.set_active_token_estimates(170'000, 10'000);
   frontend.set_git_branch("develop");
   auto const long_session_sidebar_frame =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .transcript = {},
-                                                                                .width = 176,
-                                                                                .height = 20,
-                                                                                .sidebar = ava::tui::SidebarSnapshot{.mode = "build",
-                                                                                                                     //.provider = "openai",
-                                                                                                                     //.model = "gpt-5.5",
-                                                                                                                     .version = "0.32",
-                                                                                                                     .context_source_count = 3,
-                                                                                                                     .session_entry_count = 42}});
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_test",
+                                                           .input = "",
+                                                           .status = "ready",
+                                                           .transcript = {},
+                                                           .width = 176,
+                                                           .height = 20,
+                                                           .sidebar = ava::tui::SidebarSnapshot{.mode = "build",
+                                                                                                //.provider = "openai",
+                                                                                                //.model = "gpt-5.5",
+                                                                                                .version = "0.32",
+                                                                                                .context_source_count = 3,
+                                                                                                .session_entry_count = 42}});
   expect(
       std::ranges::none_of(long_session_sidebar_frame,
                            [](std::string const& line) { return strip_sgr(line).find("path /tmp/ava/sessions") != std::string::npos; }) &&
@@ -3976,27 +3688,25 @@ void run_tui_composer_rendering_tests_part_4()
 
   frontend.set_active_token_estimates(std::nullopt, 0);
   frontend.set_git_branch({});
-  auto const curated_idle_sidebar = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{
+  auto const curated_idle_sidebar = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build",
+      //.provider = "openai",
+      //.model = "gpt-5.5",
+      .session_id = "outer_session",
+      .input = "",
+      .status = "ready",
+      .transcript = {},
+      .width = 176,
+      .height = 22,
+      .sidebar = ava::tui::SidebarSnapshot{
+          .activity = {ava::tui::SidebarActivityItem{
+              .id = "completed", .label = "completed-history", .detail = "must stay hidden", .status = ava::tui::ToolTimelineStatus::Success}},
           .mode = "build",
           //.provider = "openai",
           //.model = "gpt-5.5",
-          .session_id = "outer_session",
-          .input = "",
-          .status = "ready",
-          .transcript = {},
-          .width = 176,
-          .height = 22,
-          .sidebar = ava::tui::SidebarSnapshot{
-              .activity = {ava::tui::SidebarActivityItem{
-                  .id = "completed", .label = "completed-history", .detail = "must stay hidden", .status = ava::tui::ToolTimelineStatus::Success}},
-              .mode = "build",
-              //.provider = "openai",
-              //.model = "gpt-5.5",
-              .version = "9.9.9-must-stay-hidden",
-              .context_source_count = std::nullopt,
-              .session_entry_count = 999}});
+          .version = "9.9.9-must-stay-hidden",
+          .context_source_count = std::nullopt,
+          .session_entry_count = 999}});
   auto const curated_idle_text = tui_test_support::join_visible_lines(curated_idle_sidebar);
   auto const curated_idle_title_line =
       std::ranges::find_if(curated_idle_sidebar, [](std::string const& line) { return strip_sgr(line).find("Session") != std::string::npos; });
@@ -4030,33 +3740,31 @@ void run_tui_composer_rendering_tests_part_4()
   frontend.set_active_token_estimates(170'000, 10'000);
   frontend.set_git_branch("develop\x1b[31m");
   frontend.set_prompt_metadata(ava::agent::Mode::Build, 7);
-  auto const curated_populated_sidebar = ava::tui::render_composer(
-      frontend.frontend(),
-      ava::tui::ComposerSnapshot{
+  auto const curated_populated_sidebar = ava::tui::render_composer(ava::tui::ComposerSnapshot{
+      .mode = "build\x1b[31m",
+      //.provider = "openai\x1b[31m",
+      //.model = "gpt-5.5\x1b[31m",
+      .session_id = "outer_session",
+      .input = "",
+      .status = "thinking...",
+      .processing = true,
+      .transcript = {},
+      .width = 144,
+      .height = 24,
+      .sidebar = ava::tui::SidebarSnapshot{
+          .activity = {ava::tui::SidebarActivityItem{.id = "running",
+                                                     .label = "running-task\x1b[31m",
+                                                     .detail = "bounded-detail-that-is-deliberately-long-for-the-rail\x1b[31m",
+                                                     .status = ava::tui::ToolTimelineStatus::Running},
+                       ava::tui::SidebarActivityItem{
+                           .id = "completed", .label = "completed-history-must-stay-hidden", .status = ava::tui::ToolTimelineStatus::Success}},
+          .modified_files = {ava::tui::SidebarModifiedFile{.path = "src/curated-file.cpp\x1b[31m", .added = 12, .removed = 3}},
           .mode = "build\x1b[31m",
           //.provider = "openai\x1b[31m",
           //.model = "gpt-5.5\x1b[31m",
-          .session_id = "outer_session",
-          .input = "",
-          .status = "thinking...",
-          .processing = true,
-          .transcript = {},
-          .width = 144,
-          .height = 24,
-          .sidebar = ava::tui::SidebarSnapshot{
-              .activity = {ava::tui::SidebarActivityItem{.id = "running",
-                                                         .label = "running-task\x1b[31m",
-                                                         .detail = "bounded-detail-that-is-deliberately-long-for-the-rail\x1b[31m",
-                                                         .status = ava::tui::ToolTimelineStatus::Running},
-                           ava::tui::SidebarActivityItem{
-                               .id = "completed", .label = "completed-history-must-stay-hidden", .status = ava::tui::ToolTimelineStatus::Success}},
-              .modified_files = {ava::tui::SidebarModifiedFile{.path = "src/curated-file.cpp\x1b[31m", .added = 12, .removed = 3}},
-              .mode = "build\x1b[31m",
-              //.provider = "openai\x1b[31m",
-              //.model = "gpt-5.5\x1b[31m",
-              .version = "8.8.8-must-stay-hidden",
-              .context_source_count = 7,
-              .session_entry_count = 42}});
+          .version = "8.8.8-must-stay-hidden",
+          .context_source_count = 7,
+          .session_entry_count = 42}});
   auto const curated_populated_text = tui_test_support::join_visible_lines(curated_populated_sidebar);
   auto const curated_populated_rail_lines = [&]() {
     std::vector<std::string> lines;
@@ -4104,20 +3812,19 @@ void run_tui_composer_rendering_tests_part_4()
   {
     ScopedEnvVar no_color("NO_COLOR", "1");
     frontend.set_prompt_metadata(ava::agent::Mode::Build, 0);
-    auto const plain_curated_rail =
-        ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                  //.provider = "openai",
-                                                                                  //.model = "gpt-5.5",
-                                                                                  .session_id = "plain",
-                                                                                  .input = "",
-                                                                                  .status = "ready",
-                                                                                  .transcript = {},
-                                                                                  .width = 176,
-                                                                                  .height = 18,
-                                                                                  .sidebar = ava::tui::SidebarSnapshot{.mode = "build",
-                                                                                                                       //.provider = "openai",
-                                                                                                                       //.model = "gpt-5.5",
-                                                                                                                       .context_source_count = 0}});
+    auto const plain_curated_rail = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                         //.provider = "openai",
+                                                                                         //.model = "gpt-5.5",
+                                                                                         .session_id = "plain",
+                                                                                         .input = "",
+                                                                                         .status = "ready",
+                                                                                         .transcript = {},
+                                                                                         .width = 176,
+                                                                                         .height = 18,
+                                                                                         .sidebar = ava::tui::SidebarSnapshot{.mode = "build",
+                                                                                                                              //.provider = "openai",
+                                                                                                                              //.model = "gpt-5.5",
+                                                                                                                              .context_source_count = 0}});
     expect(std::ranges::any_of(plain_curated_rail, [](std::string const& line) { return line.find("│  Session") != std::string::npos; }) &&
                std::ranges::any_of(plain_curated_rail, [](std::string const& line) { return line.find("context sources 0") != std::string::npos; }) &&
                std::ranges::none_of(plain_curated_rail, [](std::string const& line) { return line.find('\x1b') != std::string::npos; }),
@@ -4126,7 +3833,6 @@ void run_tui_composer_rendering_tests_part_4()
   frontend.set_prompt_metadata(ava::agent::Mode::Build, 7);
 
   auto const narrow_no_sidebar = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -4156,7 +3862,7 @@ void run_tui_composer_rendering_tests_part_4()
   auto canvas_121 = ava::tui::composer_canvas_layout(canvas_snapshot);
   canvas_snapshot.width = 160;
   auto canvas_160 = ava::tui::composer_canvas_layout(canvas_snapshot);
-  auto const centered_frame = ava::tui::render_composer(frontend.frontend(), canvas_snapshot);
+  auto const centered_frame = ava::tui::render_composer(canvas_snapshot);
   auto const centered_input =
       std::ranges::find_if(centered_frame, [](std::string const& line) { return strip_sgr(line).find("centered draft") != std::string::npos; });
   expect(canvas_119.content_width == 119 && canvas_119.left == 0 && !canvas_119.rail_visible && canvas_120.content_width == 120 && canvas_120.left == 0 &&
@@ -4178,20 +3884,20 @@ void run_tui_composer_rendering_tests_part_4()
       .height = 16,
       .sidebar = ava::tui::SidebarSnapshot{
           .activity = {ava::tui::SidebarActivityItem{.id = "boundary", .label = "boundary-activity", .status = ava::tui::ToolTimelineStatus::Running}}}};
-  auto boundary_frame = ava::tui::render_composer(frontend.frontend(), boundary_snapshot);
+  auto boundary_frame = ava::tui::render_composer(boundary_snapshot);
   expect(ava::tui::composer_canvas_layout(boundary_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(boundary_snapshot).left == 11 &&
              !ava::tui::composer_canvas_layout(boundary_snapshot).rail_visible &&
              std::ranges::none_of(boundary_frame, [](std::string const& line) { return strip_sgr(line).find("boundary-activity") != std::string::npos; }),
          "tui actionable automatic sidebar stays hidden and centers the canvas at 143x16");
   boundary_snapshot.width = 144;
   boundary_snapshot.height = 15;
-  boundary_frame = ava::tui::render_composer(frontend.frontend(), boundary_snapshot);
+  boundary_frame = ava::tui::render_composer(boundary_snapshot);
   expect(ava::tui::composer_canvas_layout(boundary_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(boundary_snapshot).left == 12 &&
              !ava::tui::composer_canvas_layout(boundary_snapshot).rail_visible &&
              std::ranges::none_of(boundary_frame, [](std::string const& line) { return strip_sgr(line).find("boundary-activity") != std::string::npos; }),
          "tui actionable automatic sidebar stays hidden and centers the canvas at 144x15");
   boundary_snapshot.height = 16;
-  boundary_frame = ava::tui::render_composer(frontend.frontend(), boundary_snapshot);
+  boundary_frame = ava::tui::render_composer(boundary_snapshot);
   expect(ava::tui::composer_canvas_layout(boundary_snapshot).content_width == 105 && ava::tui::composer_canvas_layout(boundary_snapshot).left == 0 &&
              ava::tui::composer_canvas_layout(boundary_snapshot).rail_visible &&
              std::ranges::any_of(boundary_frame,
@@ -4207,7 +3913,7 @@ void run_tui_composer_rendering_tests_part_4()
   modified_boundary_snapshot.sidebar->activity.clear();
   modified_boundary_snapshot.sidebar->modified_files = {ava::tui::SidebarModifiedFile{.path = "boundary-file.cpp"}};
   modified_boundary_snapshot.width = 143;
-  auto modified_boundary_frame = ava::tui::render_composer(frontend.frontend(), modified_boundary_snapshot);
+  auto modified_boundary_frame = ava::tui::render_composer(modified_boundary_snapshot);
   expect(
       ava::tui::composer_canvas_layout(modified_boundary_snapshot).content_width == 120 &&
           ava::tui::composer_canvas_layout(modified_boundary_snapshot).left == 11 &&
@@ -4215,7 +3921,7 @@ void run_tui_composer_rendering_tests_part_4()
           std::ranges::none_of(modified_boundary_frame, [](std::string const& line) { return strip_sgr(line).find("boundary-file.cpp") != std::string::npos; }),
       "tui automatic sidebar stays hidden and centers modified-file work at 143x16");
   modified_boundary_snapshot.width = 144;
-  modified_boundary_frame = ava::tui::render_composer(frontend.frontend(), modified_boundary_snapshot);
+  modified_boundary_frame = ava::tui::render_composer(modified_boundary_snapshot);
   expect(
       ava::tui::composer_main_width(modified_boundary_snapshot) == 105 &&
           std::ranges::any_of(modified_boundary_frame, [](std::string const& line) { return strip_sgr(line).find("boundary-file.cpp") != std::string::npos; }),
@@ -4227,13 +3933,13 @@ void run_tui_composer_rendering_tests_part_4()
   //  idle_boundary_snapshot.sidebar->provider = "openai";
   //  idle_boundary_snapshot.sidebar->model = "gpt-5.5";
   idle_boundary_snapshot.width = 175;
-  auto idle_boundary_frame = ava::tui::render_composer(frontend.frontend(), idle_boundary_snapshot);
+  auto idle_boundary_frame = ava::tui::render_composer(idle_boundary_snapshot);
   expect(ava::tui::composer_canvas_layout(idle_boundary_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(idle_boundary_snapshot).left == 27 &&
              !ava::tui::composer_canvas_layout(idle_boundary_snapshot).rail_visible &&
              std::ranges::none_of(idle_boundary_frame, [](std::string const& line) { return strip_sgr(line).find("Session") != std::string::npos; }),
          "tui idle automatic sidebar stays hidden and centers the canvas at 175x16");
   idle_boundary_snapshot.width = 176;
-  idle_boundary_frame = ava::tui::render_composer(frontend.frontend(), idle_boundary_snapshot);
+  idle_boundary_frame = ava::tui::render_composer(idle_boundary_snapshot);
   expect(ava::tui::composer_canvas_layout(idle_boundary_snapshot).content_width == 137 && ava::tui::composer_canvas_layout(idle_boundary_snapshot).left == 0 &&
              ava::tui::composer_canvas_layout(idle_boundary_snapshot).rail_visible &&
              std::ranges::any_of(idle_boundary_frame, [](std::string const& line) { return strip_sgr(line).find("Session") != std::string::npos; }),
@@ -4242,7 +3948,7 @@ void run_tui_composer_rendering_tests_part_4()
   auto reasoning_feedback_snapshot = idle_boundary_snapshot;
   reasoning_feedback_snapshot.width = 160;
   reasoning_feedback_snapshot.reasoning_feedback = "reasoning low";
-  auto const reasoning_feedback_frame = ava::tui::render_composer(frontend.frontend(), reasoning_feedback_snapshot);
+  auto const reasoning_feedback_frame = ava::tui::render_composer(reasoning_feedback_snapshot);
   expect(ava::tui::composer_canvas_layout(reasoning_feedback_snapshot).content_width == 120 &&
              ava::tui::composer_canvas_layout(reasoning_feedback_snapshot).left == 20 &&
              std::ranges::any_of(reasoning_feedback_frame, [](std::string const& line) { return strip_sgr(line).find("reasoning low") != std::string::npos; }),
@@ -4268,9 +3974,9 @@ void run_tui_composer_rendering_tests_part_4()
   select_boundary_snapshot.select_list->items.emplace_back();
   select_boundary_snapshot.select_list->items.back().value = "a";
   select_boundary_snapshot.select_list->items.back().label = "A";
-  auto const permission_boundary_frame = ava::tui::render_composer(frontend.frontend(), permission_boundary_snapshot);
-  auto const question_boundary_frame = ava::tui::render_composer(frontend.frontend(), question_boundary_snapshot);
-  auto const select_boundary_frame = ava::tui::render_composer(frontend.frontend(), select_boundary_snapshot);
+  auto const permission_boundary_frame = ava::tui::render_composer(permission_boundary_snapshot);
+  auto const question_boundary_frame = ava::tui::render_composer(question_boundary_snapshot);
+  auto const select_boundary_frame = ava::tui::render_composer(select_boundary_snapshot);
   expect(
       ava::tui::composer_canvas_layout(permission_boundary_snapshot).content_width == 120 &&
           ava::tui::composer_canvas_layout(permission_boundary_snapshot).left == 28 &&
@@ -4289,7 +3995,7 @@ void run_tui_composer_rendering_tests_part_4()
 
   boundary_snapshot.width = 160;
   boundary_snapshot.height = 12;
-  boundary_frame = ava::tui::render_composer(frontend.frontend(), boundary_snapshot);
+  boundary_frame = ava::tui::render_composer(boundary_snapshot);
   expect(ava::tui::composer_canvas_layout(boundary_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(boundary_snapshot).left == 20 &&
              !ava::tui::composer_canvas_layout(boundary_snapshot).rail_visible &&
              std::ranges::none_of(boundary_frame, [](std::string const& line) { return strip_sgr(line).find("boundary-activity") != std::string::npos; }),
@@ -4335,8 +4041,8 @@ void run_tui_composer_rendering_tests_part_4()
   auto const wide_drawer_canvas = ava::tui::composer_canvas_layout(wide_drawer_snapshot);
   expect(wide_drawer_canvas.content_width == 160 && wide_drawer_canvas.left == 0 && !wide_drawer_canvas.rail_visible,
          "tui sidebar drawer retains the full terminal canvas instead of inheriting the ordinary width cap");
-  auto drawer_frame = ava::tui::render_composer(frontend.frontend(), drawer_snapshot);
-  auto const drawer_max = ava::tui::sidebar_drawer_max_scroll_offset(frontend.frontend(), drawer_snapshot);
+  auto drawer_frame = ava::tui::render_composer(drawer_snapshot);
+  auto const drawer_max = ava::tui::sidebar_drawer_max_scroll_offset(drawer_snapshot);
   expect(drawer_frame.size() == 24 && ava::tui::composer_main_width(drawer_snapshot) == 80 && drawer_max > 0 &&
              std::ranges::any_of(drawer_frame, [](std::string const& line) { return strip_sgr(line).find("Session overview") != std::string::npos; }) &&
              std::ranges::any_of(drawer_frame, [](std::string const& line) { return strip_sgr(line).find("PgUp/PgDn") != std::string::npos; }) &&
@@ -4351,7 +4057,7 @@ void run_tui_composer_rendering_tests_part_4()
              std::ranges::all_of(drawer_frame, [](std::string const& line) { return visible_columns(line) <= 80; }),
          "tui narrow sidebar drawer replaces the transcript, wraps semantic data, stays bounded, and retains the full-width quiet composer");
   drawer_snapshot.sidebar_drawer_scroll_offset = drawer_max;
-  auto const drawer_end_frame = ava::tui::render_composer(frontend.frontend(), drawer_snapshot);
+  auto const drawer_end_frame = ava::tui::render_composer(drawer_snapshot);
   expect(std::ranges::any_of(drawer_end_frame, [](std::string const& line) { return strip_sgr(line).find("usage 150.3k (55.3%)") != std::string::npos; }) &&
              std::ranges::any_of(drawer_end_frame,
                                  [](std::string const& line) { return strip_sgr(line).find("develop-responsive-sidebar-checkpoint") != std::string::npos; }) &&
@@ -4362,8 +4068,8 @@ void run_tui_composer_rendering_tests_part_4()
 
   drawer_snapshot.width = 100;
   drawer_snapshot.height = 12;
-  drawer_snapshot.sidebar_drawer_scroll_offset = ava::tui::sidebar_drawer_max_scroll_offset(frontend.frontend(), drawer_snapshot);
-  auto const short_drawer_frame = ava::tui::render_composer(frontend.frontend(), drawer_snapshot);
+  drawer_snapshot.sidebar_drawer_scroll_offset = ava::tui::sidebar_drawer_max_scroll_offset(drawer_snapshot);
+  auto const short_drawer_frame = ava::tui::render_composer(drawer_snapshot);
   expect(short_drawer_frame.size() == 12 && ava::tui::composer_main_width(drawer_snapshot) == 100 &&
              strip_sgr(short_drawer_frame[10]).starts_with("│  Type a message...") && strip_sgr(short_drawer_frame[11]).starts_with("│  GPT-5.5") &&
              std::ranges::any_of(short_drawer_frame, [](std::string const& line) { return strip_sgr(line).find("context sources 7") != std::string::npos; }) &&
@@ -4371,7 +4077,7 @@ void run_tui_composer_rendering_tests_part_4()
          "tui short sidebar drawer remains scrollable and retains the bottom composer rows");
 
   auto drawer_conflict_hidden = [&](ava::tui::ComposerSnapshot conflict, std::string_view expected_view_text) {
-    auto const frame = ava::tui::render_composer(frontend.frontend(), conflict);
+    auto const frame = ava::tui::render_composer(conflict);
     return std::ranges::none_of(frame, [](std::string const& line) { return strip_sgr(line).find("Session overview") != std::string::npos; }) &&
            std::ranges::any_of(frame, [&](std::string const& line) { return strip_sgr(line).find(expected_view_text) != std::string::npos; });
   };
@@ -4405,7 +4111,7 @@ void run_tui_composer_rendering_tests_part_4()
   auto missing_drawer_data = drawer_snapshot;
   missing_drawer_data.sidebar_drawer_visible = true;
   missing_drawer_data.sidebar = std::nullopt;
-  auto const missing_drawer_data_frame = ava::tui::render_composer(frontend.frontend(), missing_drawer_data);
+  auto const missing_drawer_data_frame = ava::tui::render_composer(missing_drawer_data);
   expect(std::ranges::any_of(missing_drawer_data_frame,
                              [](std::string const& line) { return strip_sgr(line).find("DRAWER MUST HIDE THIS TRANSCRIPT") != std::string::npos; }) &&
              ava::tui::composer_input_cursor_for_screen_position(missing_drawer_data, 23, 4).has_value(),
@@ -4414,27 +4120,25 @@ void run_tui_composer_rendering_tests_part_4()
     ScopedEnvVar no_color("NO_COLOR", "1");
     auto plain_drawer_snapshot = drawer_snapshot;
     plain_drawer_snapshot.sidebar_drawer_visible = true;
-    auto const plain_drawer = ava::tui::render_composer(frontend.frontend(), plain_drawer_snapshot);
+    auto const plain_drawer = ava::tui::render_composer(plain_drawer_snapshot);
     expect(std::ranges::none_of(plain_drawer, [](std::string const& line) { return line.find('\x1b') != std::string::npos; }),
            "tui sidebar drawer plain mode emits no terminal escapes");
   }
 
-  auto const tabbed =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_test",
-                                                                                .input = "",
-                                                                                .status = "tab\tstatus",
-                                                                                .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "tab\ttext"}},
-                                                                                .width = 30,
-                                                                                .height = 8});
+  auto const tabbed = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                           //.provider = "openai",
+                                                                           //.model = "gpt-5.5",
+                                                                           .session_id = "session_test",
+                                                                           .input = "",
+                                                                           .status = "tab\tstatus",
+                                                                           .transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "tab\ttext"}},
+                                                                           .width = 30,
+                                                                           .height = 8});
   expect(std::ranges::none_of(tabbed, [](std::string const& line) { return line.find('\t') != std::string::npos; }) &&
              std::ranges::all_of(tabbed, [](std::string const& line) { return visible_columns(line) <= 30; }),
          "tui expands tabs before rendering width-bounded lines");
 
   auto const assistant_meta = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -4467,21 +4171,20 @@ void run_tui_composer_rendering_tests_part_4()
   {
     exact_width_utf8_status += "\xC3\xA9";
   }
-  auto const exact_width_utf8 = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                          //.provider = "openai",
-                                                                                                          //.model = "gpt-5.5",
-                                                                                                          .session_id = "session_test",
-                                                                                                          .input = "",
-                                                                                                          .status = exact_width_utf8_status,
-                                                                                                          .transcript = {},
-                                                                                                          .width = 20,
-                                                                                                          .height = 8});
+  auto const exact_width_utf8 = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                     //.provider = "openai",
+                                                                                     //.model = "gpt-5.5",
+                                                                                     .session_id = "session_test",
+                                                                                     .input = "",
+                                                                                     .status = exact_width_utf8_status,
+                                                                                     .transcript = {},
+                                                                                     .width = 20,
+                                                                                     .height = 8});
   expect(std::ranges::all_of(exact_width_utf8, [](std::string const& line) { return visible_columns(line) <= 20; }) &&
              std::ranges::any_of(exact_width_utf8, [](std::string const& line) { return strip_sgr(line).find("ctx 150.3k") != std::string::npos; }),
          "tui width fitting preserves the AVA composer surface at minimum width");
 
   auto const utf8 = ava::tui::render_composer(
-      frontend.frontend(),
       ava::tui::ComposerSnapshot{.mode = "build",
                                  //.provider = "openai",
                                  //.model = "gpt-5.5",
@@ -4543,21 +4246,21 @@ void run_tui_composer_rendering_tests_part_4()
   {
     for (auto const height : stress_heights)
     {
-      auto frame = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                             //.provider = "openai",
-                                                                                             //.model = "gpt-5.5",
-                                                                                             .session_id = "session_resize_stress",
-                                                                                             .input = "draft line one\nsecond draft line with \xE7\x95\x8C",
-                                                                                             .status = "ready",
-                                                                                             .processing = true,
-                                                                                             .transcript = stress_transcript,
-                                                                                             .transcript_scroll_offset = 50,
-                                                                                             .width = width,
-                                                                                             .height = height,
-                                                                                             .input_cursor = std::string::npos,
-                                                                                             .sidebar = stress_sidebar,
-                                                                                             .tool_presentation = ava::tui::ToolPresentation::Expanded,
-                                                                                             .thinking_visible = true});
+      auto frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                        //.provider = "openai",
+                                                                        //.model = "gpt-5.5",
+                                                                        .session_id = "session_resize_stress",
+                                                                        .input = "draft line one\nsecond draft line with \xE7\x95\x8C",
+                                                                        .status = "ready",
+                                                                        .processing = true,
+                                                                        .transcript = stress_transcript,
+                                                                        .transcript_scroll_offset = 50,
+                                                                        .width = width,
+                                                                        .height = height,
+                                                                        .input_cursor = std::string::npos,
+                                                                        .sidebar = stress_sidebar,
+                                                                        .tool_presentation = ava::tui::ToolPresentation::Expanded,
+                                                                        .thinking_visible = true});
       auto const effective_width = std::max<std::size_t>(ava::tui::detail::kMinWidth, width);
       auto const effective_height = std::max<std::size_t>(ava::tui::detail::kMinHeight, height);
       expect(frame.size() == effective_height &&
@@ -4577,10 +4280,10 @@ void run_tui_composer_rendering_tests_part_4()
                                                             .width = 120,
                                                             .height = 18,
                                                             .sidebar = ava::tui::SidebarSnapshot{}};
-  auto const hidden_rail_feedback_frame = ava::tui::render_composer(frontend.frontend(), cycle_feedback_snapshot);
+  auto const hidden_rail_feedback_frame = ava::tui::render_composer(cycle_feedback_snapshot);
   auto rail_feedback_snapshot = cycle_feedback_snapshot;
   rail_feedback_snapshot.width = 176;
-  auto const idle_rail_feedback_frame = ava::tui::render_composer(frontend.frontend(), rail_feedback_snapshot);
+  auto const idle_rail_feedback_frame = ava::tui::render_composer(rail_feedback_snapshot);
   auto no_feedback_rail_snapshot = rail_feedback_snapshot;
   no_feedback_rail_snapshot.reasoning_feedback.reset();
   auto const rail_feedback_scroll =
@@ -4590,7 +4293,7 @@ void run_tui_composer_rendering_tests_part_4()
   auto ordinary_reasoning_message_snapshot = cycle_feedback_snapshot;
   ordinary_reasoning_message_snapshot.reasoning_feedback.reset();
   ordinary_reasoning_message_snapshot.status = "reasoning ordinary status";
-  auto const ordinary_reasoning_message_frame = ava::tui::render_composer(frontend.frontend(), ordinary_reasoning_message_snapshot);
+  auto const ordinary_reasoning_message_frame = ava::tui::render_composer(ordinary_reasoning_message_snapshot);
   auto runtime_reasoning_snapshot = cycle_feedback_snapshot;
   runtime_reasoning_snapshot.status = "stale status";
   ava::tui::apply_reasoning_cycle_success(runtime_reasoning_snapshot, "reasoning changed to high");
@@ -4625,39 +4328,39 @@ void run_tui_composer_rendering_tests_part_4()
   auto count_visible = [](std::vector<std::string> const& lines, std::string_view needle) {
     return std::ranges::count_if(lines, [&](std::string const& line) { return strip_sgr(line).find(needle) != std::string::npos; });
   };
-  auto const idle_discovery_80x24 = ava::tui::render_composer(frontend.frontend(), wave_a_base);
+  auto const idle_discovery_80x24 = ava::tui::render_composer(wave_a_base);
   auto typed_discovery = wave_a_base;
   typed_discovery.input = "hello";
-  auto const typed_discovery_lines = ava::tui::render_composer(frontend.frontend(), typed_discovery);
+  auto const typed_discovery_lines = ava::tui::render_composer(typed_discovery);
   auto transcript_discovery = wave_a_base;
   transcript_discovery.transcript = {ava::tui::TranscriptItem{.label = "you", .text = "hi"}};
-  auto const transcript_discovery_lines = ava::tui::render_composer(frontend.frontend(), transcript_discovery);
+  auto const transcript_discovery_lines = ava::tui::render_composer(transcript_discovery);
   auto processing_discovery = wave_a_base;
   processing_discovery.processing = true;
-  auto const processing_discovery_lines = ava::tui::render_composer(frontend.frontend(), processing_discovery);
+  auto const processing_discovery_lines = ava::tui::render_composer(processing_discovery);
   auto prompt_discovery = wave_a_base;
   prompt_discovery.permission_prompt =
       ava::tui::PermissionPromptView{.tool_name = "bash", .operation = "execute", .target = "tests", .command = "echo hi", .reason = "test"};
-  auto const prompt_discovery_lines = ava::tui::render_composer(frontend.frontend(), prompt_discovery);
+  auto const prompt_discovery_lines = ava::tui::render_composer(prompt_discovery);
   auto question_discovery = wave_a_base;
   question_discovery.question_prompt = ava::tui::QuestionPromptView{};
   question_discovery.question_prompt->header = "Q";
   question_discovery.question_prompt->question = "Choose?";
-  auto const question_discovery_lines = ava::tui::render_composer(frontend.frontend(), question_discovery);
+  auto const question_discovery_lines = ava::tui::render_composer(question_discovery);
   auto select_discovery = wave_a_base;
   select_discovery.select_list = ava::tui::SelectListView{};
   select_discovery.select_list->title = "Models";
-  auto const select_discovery_lines = ava::tui::render_composer(frontend.frontend(), select_discovery);
+  auto const select_discovery_lines = ava::tui::render_composer(select_discovery);
   auto attachment_discovery = wave_a_base;
   attachment_discovery.pending_attachments = {ava::tui::PendingAttachmentItem{.label = "shot.png"}};
-  auto const attachment_discovery_lines = ava::tui::render_composer(frontend.frontend(), attachment_discovery);
+  auto const attachment_discovery_lines = ava::tui::render_composer(attachment_discovery);
   auto narrow_discovery = wave_a_base;
   narrow_discovery.width = 40;
   narrow_discovery.height = 10;
-  auto const discovery_40x10 = ava::tui::render_composer(frontend.frontend(), narrow_discovery);
+  auto const discovery_40x10 = ava::tui::render_composer(narrow_discovery);
   {
     ScopedEnvVar no_color_guard("NO_COLOR", "1");
-    auto const no_color_discovery = ava::tui::render_composer(frontend.frontend(), wave_a_base);
+    auto const no_color_discovery = ava::tui::render_composer(wave_a_base);
     expect(count_visible(idle_discovery_80x24, "/ commands · @ files") == 1 && count_visible(idle_discovery_80x24, "/help · /hotkeys") == 1 &&
                !find_visible(discovery_40x10, "/ commands") && !find_visible(discovery_40x10, "/help · /hotkeys") &&
                !find_visible(typed_discovery_lines, "/ commands") && !find_visible(typed_discovery_lines, "/help · /hotkeys") &&
@@ -4687,31 +4390,31 @@ void run_tui_composer_rendering_tests_part_4()
                                                  .label = "retry",
                                                  .detail = "retrying after rate_limit attempt 2/5 delay=1000ms - PROVIDER_BODY_SECRET leaked text",
                                                  .status = ava::tui::ToolTimelineStatus::Running}}};
-  auto const retry_lines = ava::tui::render_composer(frontend.frontend(), retry_snapshot);
+  auto const retry_lines = ava::tui::render_composer(retry_snapshot);
   auto countdown_snapshot = retry_snapshot;
   countdown_snapshot.sidebar->activity.back().detail =
       "retry countdown after rate_limit attempt 2/5 delay=1000ms remaining=1500ms - PROVIDER_BODY_SECRET leaked text";
-  auto const countdown_lines = ava::tui::render_composer(frontend.frontend(), countdown_snapshot);
+  auto const countdown_lines = ava::tui::render_composer(countdown_snapshot);
   auto compaction_only = retry_snapshot;
   compaction_only.sidebar->activity = {ava::tui::SidebarActivityItem{.id = "compaction",
                                                                      .label = "compaction",
                                                                      .detail = "compaction started (auto) - PROVIDER_BODY_SECRET",
                                                                      .status = ava::tui::ToolTimelineStatus::Running}};
-  auto const compaction_lines = ava::tui::render_composer(frontend.frontend(), compaction_only);
+  auto const compaction_lines = ava::tui::render_composer(compaction_only);
   auto completed_lifecycle = retry_snapshot;
   completed_lifecycle.sidebar->activity = {
       ava::tui::SidebarActivityItem{
           .id = "retry:done", .label = "retry", .detail = "retrying after rate_limit attempt 2/5", .status = ava::tui::ToolTimelineStatus::Success},
       ava::tui::SidebarActivityItem{
           .id = "compaction", .label = "compaction", .detail = "compaction completed", .status = ava::tui::ToolTimelineStatus::Success}};
-  auto const completed_lifecycle_lines = ava::tui::render_composer(frontend.frontend(), completed_lifecycle);
+  auto const completed_lifecycle_lines = ava::tui::render_composer(completed_lifecycle);
   auto custom_interrupt = retry_snapshot;
   custom_interrupt.sidebar.reset();
   custom_interrupt.active_run_hint.interrupt = "F9";
-  auto const custom_interrupt_lines = ava::tui::render_composer(frontend.frontend(), custom_interrupt);
+  auto const custom_interrupt_lines = ava::tui::render_composer(custom_interrupt);
   auto unbound_interrupt = custom_interrupt;
   unbound_interrupt.active_run_hint.interrupt.clear();
-  auto const unbound_interrupt_lines = ava::tui::render_composer(frontend.frontend(), unbound_interrupt);
+  auto const unbound_interrupt_lines = ava::tui::render_composer(unbound_interrupt);
   expect(find_visible(retry_lines, "Esc stop · retry attempt 2/5") && !find_visible(retry_lines, "PROVIDER_BODY_SECRET") &&
              !find_visible(retry_lines, "assistant is writing") && !find_visible(retry_lines, "type a follow-up") &&
              find_visible(countdown_lines, "Esc stop · retry 1500ms") && !find_visible(countdown_lines, "PROVIDER_BODY_SECRET") &&
@@ -4729,23 +4432,23 @@ void run_tui_composer_rendering_tests_part_4()
   detached_active.transcript = {ava::tui::TranscriptItem{.label = "ava", .text = "streamed"}};
   detached_active.transcript_scroll_offset = 3;
   detached_active.transcript_new_output_count = 4;
-  auto const detached_active_lines = ava::tui::render_composer(frontend.frontend(), detached_active);
+  auto const detached_active_lines = ava::tui::render_composer(detached_active);
   auto detached_idle = detached_active;
   detached_idle.processing = false;
-  auto const detached_idle_lines = ava::tui::render_composer(frontend.frontend(), detached_idle);
+  auto const detached_idle_lines = ava::tui::render_composer(detached_idle);
   auto following = detached_idle;
   following.transcript_scroll_offset = 0;
   following.transcript_new_output_count = 0;
-  auto const following_lines = ava::tui::render_composer(frontend.frontend(), following);
+  auto const following_lines = ava::tui::render_composer(following);
   auto zero_count = detached_idle;
   zero_count.transcript_new_output_count = 0;
-  auto const zero_count_lines = ava::tui::render_composer(frontend.frontend(), zero_count);
+  auto const zero_count_lines = ava::tui::render_composer(zero_count);
   auto unbound_jump = detached_idle;
   unbound_jump.active_run_hint.jump_to_bottom.clear();
-  auto const unbound_jump_lines = ava::tui::render_composer(frontend.frontend(), unbound_jump);
+  auto const unbound_jump_lines = ava::tui::render_composer(unbound_jump);
   auto custom_jump = detached_idle;
   custom_jump.active_run_hint.jump_to_bottom = "End";
-  auto const custom_jump_lines = ava::tui::render_composer(frontend.frontend(), custom_jump);
+  auto const custom_jump_lines = ava::tui::render_composer(custom_jump);
   expect(find_visible(detached_active_lines, "Esc stop") && find_visible(detached_active_lines, "4 new · Ctrl+End") &&
              find_visible(detached_idle_lines, "4 new · Ctrl+End") && !find_visible(detached_idle_lines, "Esc stop") &&
              !find_visible(following_lines, " new") && !find_visible(zero_count_lines, " new") && find_visible(unbound_jump_lines, "4 new · jump unbound") &&
@@ -4763,7 +4466,7 @@ void run_tui_composer_rendering_tests_part_4()
       .activity = {ava::tui::SidebarActivityItem{
           .id = "retry:rate", .label = "retry", .detail = "retry countdown remaining=900ms", .status = ava::tui::ToolTimelineStatus::Running}}};
   combined.width = 48;
-  auto const combined_lines = ava::tui::render_composer(frontend.frontend(), combined);
+  auto const combined_lines = ava::tui::render_composer(combined);
   auto const combined_hint = std::ranges::find_if(combined_lines, [](std::string const& line) {
     auto const visible = strip_sgr(line);
     return visible.find("stop") != std::string::npos || visible.find("new") != std::string::npos;
@@ -4803,22 +4506,21 @@ void run_tui_composer_rendering_tests_part_4()
       {.id = "b", .content = "Second task", .status = ava::agent::TodoStatus::InProgress},
       {.id = "c", .content = "Third task", .status = ava::agent::TodoStatus::Pending},
   };
-  auto const rail_frame =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_todo_rail",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .transcript = {ava::tui::TranscriptItem{.label = "you", .text = "work"}},
-                                                                                .width = 144,
-                                                                                .height = 22,
-                                                                                .sidebar = ava::tui::SidebarSnapshot{
-                                                                                    .todos = active_todos,
-                                                                                    .mode = "build",
-                                                                                    //.provider = "openai",
-                                                                                    //.model = "gpt-5.5"
-                                                                                }});
+  auto const rail_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                               //.provider = "openai",
+                                                                               //.model = "gpt-5.5",
+                                                                               .session_id = "session_todo_rail",
+                                                                               .input = "",
+                                                                               .status = "ready",
+                                                                               .transcript = {ava::tui::TranscriptItem{.label = "you", .text = "work"}},
+                                                                               .width = 144,
+                                                                               .height = 22,
+                                                                               .sidebar = ava::tui::SidebarSnapshot{
+                                                                                   .todos = active_todos,
+                                                                                   .mode = "build",
+                                                                                   //.provider = "openai",
+                                                                                   //.model = "gpt-5.5"
+                                                                               }});
   expect(std::ranges::any_of(rail_frame,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -4828,22 +4530,21 @@ void run_tui_composer_rendering_tests_part_4()
              std::ranges::none_of(rail_frame, [](std::string const& line) { return strip_sgr(line).find("#a") != std::string::npos; }),
          "144-col automatic rail shows active todos only and uses the actionable width threshold");
 
-  auto const narrow_frame =
-      ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                //.provider = "openai",
-                                                                                //.model = "gpt-5.5",
-                                                                                .session_id = "session_todo_dock",
-                                                                                .input = "",
-                                                                                .status = "ready",
-                                                                                .transcript = {ava::tui::TranscriptItem{.label = "you", .text = "work"}},
-                                                                                .width = 143,
-                                                                                .height = 24,
-                                                                                .sidebar = ava::tui::SidebarSnapshot{
-                                                                                    .todos = active_todos,
-                                                                                    .mode = "build",
-                                                                                    //.provider = "openai",
-                                                                                    //.model = "gpt-5.5"
-                                                                                }});
+  auto const narrow_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                 //.provider = "openai",
+                                                                                 //.model = "gpt-5.5",
+                                                                                 .session_id = "session_todo_dock",
+                                                                                 .input = "",
+                                                                                 .status = "ready",
+                                                                                 .transcript = {ava::tui::TranscriptItem{.label = "you", .text = "work"}},
+                                                                                 .width = 143,
+                                                                                 .height = 24,
+                                                                                 .sidebar = ava::tui::SidebarSnapshot{
+                                                                                     .todos = active_todos,
+                                                                                     .mode = "build",
+                                                                                     //.provider = "openai",
+                                                                                     //.model = "gpt-5.5"
+                                                                                 }});
   expect(std::ranges::any_of(narrow_frame,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -4852,62 +4553,62 @@ void run_tui_composer_rendering_tests_part_4()
              std::ranges::none_of(narrow_frame, [](std::string const& line) { return strip_sgr(line).find("Todos — 2 active") != std::string::npos; }),
          "143-col terminals use the sticky narrow todo dock instead of the automatic rail title");
 
-  auto const completed_only = ava::tui::render_composer(
-      frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                      //.provider = "openai",
-                                                      //.model = "gpt-5.5",
-                                                      .session_id = "session_todo_done",
-                                                      .input = "",
-                                                      .status = "ready",
-                                                      .transcript = {},
-                                                      .width = 144,
-                                                      .height = 22,
-                                                      .sidebar = ava::tui::SidebarSnapshot{
-                                                          .todos = {{.id = "a", .content = "Done", .status = ava::agent::TodoStatus::Completed}},
-                                                          .mode = "build",
-                                                          //.provider = "openai",
-                                                          //.model = "gpt-5.5"
-                                                      }});
+  auto const completed_only =
+      ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                           //.provider = "openai",
+                                                           //.model = "gpt-5.5",
+                                                           .session_id = "session_todo_done",
+                                                           .input = "",
+                                                           .status = "ready",
+                                                           .transcript = {},
+                                                           .width = 144,
+                                                           .height = 22,
+                                                           .sidebar = ava::tui::SidebarSnapshot{
+                                                               .todos = {{.id = "a", .content = "Done", .status = ava::agent::TodoStatus::Completed}},
+                                                               .mode = "build",
+                                                               //.provider = "openai",
+                                                               //.model = "gpt-5.5"
+                                                           }});
   expect(std::ranges::none_of(completed_only, [](std::string const& line) { return strip_sgr(line).find("Todos") != std::string::npos; }),
          "completed-only todo lists hide the live automatic rail contribution");
 
-  auto const drawer = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                //.provider = "openai",
-                                                                                                //.model = "gpt-5.5",
-                                                                                                .session_id = "session_todo_drawer",
-                                                                                                .input = "",
-                                                                                                .status = "ready",
-                                                                                                .transcript = {},
-                                                                                                .width = 100,
-                                                                                                .height = 24,
-                                                                                                .sidebar =
-                                                                                                    ava::tui::SidebarSnapshot{
-                                                                                                        .todos = active_todos,
-                                                                                                        .mode = "build",
-                                                                                                        //.provider = "openai",
-                                                                                                        //.model = "gpt-5.5"
-                                                                                                    },
-                                                                                                .sidebar_drawer_visible = true});
+  auto const drawer = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                           //.provider = "openai",
+                                                                           //.model = "gpt-5.5",
+                                                                           .session_id = "session_todo_drawer",
+                                                                           .input = "",
+                                                                           .status = "ready",
+                                                                           .transcript = {},
+                                                                           .width = 100,
+                                                                           .height = 24,
+                                                                           .sidebar =
+                                                                               ava::tui::SidebarSnapshot{
+                                                                                   .todos = active_todos,
+                                                                                   .mode = "build",
+                                                                                   //.provider = "openai",
+                                                                                   //.model = "gpt-5.5"
+                                                                               },
+                                                                           .sidebar_drawer_visible = true});
   expect(std::ranges::any_of(drawer, [](std::string const& line) { return strip_sgr(line).find("Todos") != std::string::npos; }) &&
              std::ranges::any_of(drawer, [](std::string const& line) { return strip_sgr(line).find("[completed]") != std::string::npos; }) &&
              std::ranges::any_of(drawer, [](std::string const& line) { return strip_sgr(line).find("#a") != std::string::npos; }),
          "/sidebar drawer includes a full Todos section with statuses");
 
-  auto const short_dock = ava::tui::render_composer(frontend.frontend(), ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                                    //.provider = "openai",
-                                                                                                    //.model = "gpt-5.5",
-                                                                                                    .session_id = "session_todo_short",
-                                                                                                    .input = "hello",
-                                                                                                    .status = "ready",
-                                                                                                    .transcript = {},
-                                                                                                    .width = 80,
-                                                                                                    .height = 10,
-                                                                                                    .sidebar = ava::tui::SidebarSnapshot{
-                                                                                                        .todos = active_todos,
-                                                                                                        .mode = "build",
-                                                                                                        //.provider = "openai",
-                                                                                                        //.model = "gpt-5.5"
-                                                                                                    }});
+  auto const short_dock = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                               //.provider = "openai",
+                                                                               //.model = "gpt-5.5",
+                                                                               .session_id = "session_todo_short",
+                                                                               .input = "hello",
+                                                                               .status = "ready",
+                                                                               .transcript = {},
+                                                                               .width = 80,
+                                                                               .height = 10,
+                                                                               .sidebar = ava::tui::SidebarSnapshot{
+                                                                                   .todos = active_todos,
+                                                                                   .mode = "build",
+                                                                                   //.provider = "openai",
+                                                                                   //.model = "gpt-5.5"
+                                                                               }});
   auto const todo_lines = std::ranges::count_if(short_dock, [](std::string const& line) {
     auto const visible = strip_sgr(line);
     return visible.find("Todos") != std::string::npos || visible.find("#b") != std::string::npos || visible.find("#c") != std::string::npos;
@@ -4950,7 +4651,7 @@ void run_tui_composer_rendering_tests_part_4()
   wide_main_only.width = wide_canvas.content_width;
   wide_main_only.sidebar = std::nullopt;
   wide_main_only.reasoning_feedback.reset();
-  auto const wide_frame = ava::tui::render_composer(frontend.frontend(), wide_todo_geometry);
+  auto const wide_frame = ava::tui::render_composer(wide_todo_geometry);
   auto const wide_scroll = ava::tui::composer_max_transcript_scroll_offset(wide_todo_geometry, 144, 24);
   auto const wide_main_scroll = ava::tui::composer_max_transcript_scroll_offset(wide_main_only, wide_canvas.content_width, 24);
   auto const wide_body = ava::tui::detail::transcript_body_screen_geometry(wide_todo_geometry);
@@ -4973,7 +4674,7 @@ void run_tui_composer_rendering_tests_part_4()
   auto narrow_without_todos = narrow_todo_geometry;
   narrow_without_todos.sidebar->todos.clear();
   auto const narrow_canvas = ava::tui::composer_canvas_layout(narrow_todo_geometry);
-  auto const narrow_frame_geometry = ava::tui::render_composer(frontend.frontend(), narrow_todo_geometry);
+  auto const narrow_frame_geometry = ava::tui::render_composer(narrow_todo_geometry);
   auto const narrow_scroll = ava::tui::composer_max_transcript_scroll_offset(narrow_todo_geometry, 143, 24);
   auto const narrow_without_scroll = ava::tui::composer_max_transcript_scroll_offset(narrow_without_todos, 143, 24);
   auto const narrow_body = ava::tui::detail::transcript_body_screen_geometry(narrow_todo_geometry);
@@ -5005,26 +4706,26 @@ void run_tui_composer_rendering_tests_part_4()
     snap.height = 24;
     snap.startup_overview = overview;
     snap.input = "";
-    auto frame24 = ava::tui::render_composer(frontend.frontend(), snap);
+    auto frame24 = ava::tui::render_composer(snap);
     expect(
         frame24.size() == 24 && std::ranges::none_of(frame24, [](std::string const& line) { return strip_sgr(line).find("/overview") != std::string::npos; }),
         "roomy startup frame reserves zero overview chrome rows and keeps total height");
     auto const body24 = ava::tui::detail::transcript_body_screen_geometry(snap);
     expect(body24.valid && body24.transcript_height > 0, "transcript body geometry is unaffected by the absent overview chrome");
     snap.height = 10;
-    auto frame10 = ava::tui::render_composer(frontend.frontend(), snap);
+    auto frame10 = ava::tui::render_composer(snap);
     expect(
         frame10.size() == 10 && std::ranges::none_of(frame10, [](std::string const& line) { return strip_sgr(line).find("/overview") != std::string::npos; }),
         "short startup frame reserves zero overview chrome rows");
     snap.height = 7;
-    auto frame7 = ava::tui::render_composer(frontend.frontend(), snap);
+    auto frame7 = ava::tui::render_composer(snap);
     // Frame paint still clamps to kMinHeight below 8 rows.
     expect(frame7.size() == 8 && std::ranges::none_of(frame7, [](std::string const& line) { return strip_sgr(line).find("/overview") != std::string::npos; }),
            "sub-8 startup frame reserves zero overview chrome rows even when paint clamps to min height");
     snap.height = 24;
     // Exact /overview still opens the bounded read-only select-list on demand.
     snap.select_list = ava::tui::overview_select_list_view(overview);
-    auto expanded = ava::tui::render_composer(frontend.frontend(), snap);
+    auto expanded = ava::tui::render_composer(snap);
     expect(std::ranges::any_of(expanded, [](std::string const& line) { return strip_sgr(line).find("Startup overview") != std::string::npos; }),
            "/overview opens the read-only select-list explicitly");
     snap.select_list.reset();
@@ -5034,10 +4735,10 @@ void run_tui_composer_rendering_tests_part_4()
       ava::tui::TuiRuntimeOptions options;
       //      options.provider = "fake";
       //      options.model = "m1";
-      ava::tui::RuntimePresentationState presentation(frontend.frontend(), {});
+      ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
       ava::tui::PendingAttachments attachments(presentation);
       ava::tui::TuiSessionGrantRegistry grants;
-      presentation.initialize_startup_overview(*frontend.frontend(), overview);
+      presentation.initialize_startup_overview(overview);
       ava::tui::SelectorHost active(presentation);
       active.open(ava::tui::ActiveSelectList::Overview, ava::tui::overview_select_list_view(overview));
       active.update_selection(0, "mode");
@@ -5055,14 +4756,14 @@ void run_tui_composer_rendering_tests_part_4()
              "prompt/competing authority closes ActiveSelectList::Overview and clears the select-list");
 
       // Re-open then session transition must close overview.
-      presentation.initialize_startup_overview(*frontend.frontend(), overview);
+      presentation.initialize_startup_overview(overview);
       active.open(ava::tui::ActiveSelectList::Overview, ava::tui::overview_select_list_view(overview));
       ava::tui::Composer draft_state;
-      EventLoopFixture event_loop;
-      ava::tui::RuntimeRenderer renderer(event_loop.tui_timeout_handler(), frontend.frontend(), presentation, draft_state);
-      ava::tui::RuntimeNavigationController navigation(*frontend.frontend(), presentation, draft_state, renderer);
+      EventLoopFixture event_loop(frontend.tui_timeout_handler());
+      ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
+      ava::tui::RuntimeNavigationController navigation(presentation, draft_state, renderer);
       ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active);
-      ava::tui::SubagentsDialog subagents_dialog(*frontend.frontend(), presentation, active);
+      ava::tui::SubagentsDialog subagents_dialog(presentation, active);
       ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active, attachments,
                                                                 grants);
       auto const session_changed = session_transition.apply_and_refresh("session_overview_other");

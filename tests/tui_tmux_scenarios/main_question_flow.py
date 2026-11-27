@@ -109,12 +109,22 @@ def scenario_main_question_flow(ctx: SmokeContext) -> None:
         raise RuntimeError(f"question wheel burst unexpectedly resolved the prompt\nscreen:\n{multi_wheel_burst}")
     save_evidence(root, "question-wheel-burst-governed", multi_wheel_burst)
     wheel_up = "\x1b[<64;4;6M"
+    # The first wheel-up is accepted and the other same-direction reports of the burst are dropped;
+    # the reversed wheel-down is accepted at once, so the following Space toggles Beta off again.
     send_literal(tmux_exe, multi_session, wheel_up * 12 + wheel_down + " ")
     wait_for(
         tmux_exe,
         multi_session,
+        r"(?s)1\. · Alpha.*› 2\. · Beta.*3\. · Gamma",
+        "multi question wheel reversal accepted immediately",
+    )
+    # Select Beta and Alpha again, leaving the cursor on Alpha, which the keyboard checks below start from.
+    send_keys(tmux_exe, multi_session, "Space", "Up", "Space")
+    wait_for(
+        tmux_exe,
+        multi_session,
         r"(?s)› 1\. ✓ Alpha.*2\. ✓ Beta.*3\. · Gamma",
-        "multi question queued wheels discarded while the following Space is processed",
+        "multi question selection restored by keyboard",
     )
     send_keys(tmux_exe, multi_session, "Space", "Down", "Space", "Up", "Space", "Down")
     multi_keyboard = wait_for(

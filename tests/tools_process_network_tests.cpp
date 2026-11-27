@@ -434,12 +434,14 @@ void test_bash_runtime_and_invocation_contract()
   prompt_only_context.command_runtime.mode = ava::command::CommandRuntimeMode::PromptOnly;
   auto prompt_only = run_bash_for_test(prompt_only_context, "git status");
 
+  // A command that the user typed was authorized by typing it: it runs without consulting the permission resolver,
+  // which would deny it here.
   std::optional<ava::permissions::PermissionPrompt> user_prompt;
   auto user_context = model_context;
   user_context.permission_resolver =
       [&user_prompt](ava::permissions::PermissionPrompt const& prompt) -> ava::core::Result<ava::permissions::PermissionResolutionDecision> {
     user_prompt = prompt;
-    return ava::permissions::PermissionResolution::AllowSessionGrant;
+    return ava::permissions::PermissionResolution::Deny;
   };
   auto user_git = run_bash_for_test(
       user_context, "git status",
@@ -451,12 +453,7 @@ void test_bash_runtime_and_invocation_contract()
              model_metadata->family == ava::command::CommandFamily::Inspection && !legacy && !prompt_only &&
              legacy.error().message().find("Enabled") != std::string::npos && prompt_only.error().message().find("Enabled") != std::string::npos,
          "Enabled is the ToolContext default and only executable runtime mode; model git status remains a Standard direct-argv recipe");
-  expect(!user_git && user_prompt && user_prompt->command_metadata && user_prompt->command_metadata->level == ava::command::CommandLevel::Critical &&
-             user_prompt->command_metadata->family == ava::command::CommandFamily::RawShell &&
-             user_prompt->command_metadata->execution_domain == ava::command::CommandExecutionDomain::RawShell &&
-             user_prompt->command_metadata->backend_maximum_scope == ava::command::InteractiveScope::Once &&
-             !ava::permissions::command_permission_allows_reusable_grant(*user_prompt->command_metadata),
-         "explicit user shell source makes git status Critical raw-shell, prompts, and rejects reusable grants");
+  expect(user_git && !user_prompt, "a user shell command runs without a permission prompt, even when the resolver would deny it");
 }
 
 void test_injected_command_executor()

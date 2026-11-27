@@ -27,8 +27,8 @@ namespace ava::tui {
 // that expired and returns until when the loop may sleep.
 //
 // This class uses `const` on member functions to mean thread-safe: any thread may call the member functions that
-// are marked /*threadsafe-*/ const. The non-const member functions may only be called by the TUI thread,
-// which is the thread that called `attach`.
+// are marked /*threadsafe-*/ const. The non-const member functions may only be called by the TUI thread
+// (see TuiFrontEnd::is_tui_thread).
 // Once `attach` was called, starting a timer on another thread wakes the TUI thread when needed.
 //
 // A running timer is only pointed to: ~TuiTimer stops it, and waits until the TUI thread is done with it, before it disappears.
@@ -97,10 +97,10 @@ class TuiTimeoutHandler
   // The member functions below may only be called by the TUI thread.
   // Therefore they must be non-const: otherwise they become publicly accessible through TuiFrontEnd::timeout_handler().
 
-  // Let timers that other threads start wake the TUI thread through wakeup, and record the calling thread as the TUI thread.
+  // Let timers that other threads start wake the TUI thread through wakeup.
   //
-  // Call this once, before the TUI thread starts calling `expire`.
-  // Before this call, starting a timer on another thread wakes nothing.
+  // Call this before the TUI thread starts calling `expire`; calling it again replaces the wakeup.
+  // Before this call, or after attaching an empty wakeup, starting a timer on another thread wakes nothing.
   void attach(TuiWakeup wakeup) { running_timers_ts::wat{running_timers_}->attach(std::move(wakeup)); }
 
   // Stop every running timer, as if TuiTimer::stop was called on each of them and returned true: no callback is called anymore.

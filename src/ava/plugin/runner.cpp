@@ -226,8 +226,8 @@ ava::core::Result<PluginCommandCallResult> PluginProcess::call_command(std::stri
         auto error = protocol_error("plugin UI request is invalid or unauthorized", manifest_);
         return std::unexpected(fail_process(ava::process::TerminationReasonV1::ProtocolFailure, std::move(error)));
       }
-      // The plugin waits for the reply, so there is no time limit here: only cancellation or the end of the plugin
-      // process stops the wait (for example, for the user to answer a modal).
+      // The plugin waits for the reply, so there is no time limit here (for example, for the user to answer a modal):
+      // only cancellation or the end of the plugin process stops waiting.
       auto ui_cancel_requested = [this, cancel_requested] { return is_canceled(cancel_requested) || observe_settlement().has_value(); };
       ava::core::Result<PluginUiAction> action = [&]() -> ava::core::Result<PluginUiAction> {
         try

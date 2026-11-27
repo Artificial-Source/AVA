@@ -190,13 +190,14 @@ void run_tui_transcript_selection_tests()
   {
     using SelectionClock = ava::tui::RuntimeTranscriptSelectionState::Clock;
     auto const started = SelectionClock::time_point{};
-    ava::tui::RuntimePresentationState click_snapshot_presentation(frontend.frontend(), {});
+    ava::tui::RuntimePresentationState click_snapshot_presentation(*frontend.frontend(), {});
     auto const& click_snapshot = click_snapshot_presentation.screen();
     click_snapshot_presentation.publish_dimensions(40, click_snapshot.height);
     click_snapshot_presentation.publish_dimensions(click_snapshot.width, 10);
     click_snapshot_presentation.publish_transcript({ava::tui::TranscriptItem{.label = "ava", .text = "stable source"}});
     auto click_cache = selection_cache(granular_layout, 100);
-    ava::tui::RuntimeTranscriptSelectionState click_state;
+    ava::tui::TuiTimer click_state_autoscroll_timer{[]() { }};  // Tests call tick_edge_autoscroll themselves.
+    ava::tui::RuntimeTranscriptSelectionState click_state{click_state_autoscroll_timer};
     ava::tui::Composer click_draft;
     click_draft.replace_draft("draft stays", 4);
     std::size_t click_scroll = 0;
@@ -260,13 +261,14 @@ void run_tui_transcript_selection_tests()
   {
     using SelectionClock = ava::tui::RuntimeTranscriptSelectionState::Clock;
     auto const started = SelectionClock::time_point{};
-    ava::tui::RuntimePresentationState drag_snapshot_presentation(frontend.frontend(), {});
+    ava::tui::RuntimePresentationState drag_snapshot_presentation(*frontend.frontend(), {});
     auto const& drag_snapshot = drag_snapshot_presentation.screen();
     drag_snapshot_presentation.publish_dimensions(40, drag_snapshot.height);
     drag_snapshot_presentation.publish_dimensions(drag_snapshot.width, 10);
     drag_snapshot_presentation.publish_transcript({ava::tui::TranscriptItem{.label = "ava", .text = "stable source"}});
     auto const drag_cache = selection_cache(granular_layout, 110);
-    ava::tui::RuntimeTranscriptSelectionState drag_state;
+    ava::tui::TuiTimer drag_state_autoscroll_timer{[]() { }};  // Tests call tick_edge_autoscroll themselves.
+    ava::tui::RuntimeTranscriptSelectionState drag_state{drag_state_autoscroll_timer};
     ava::tui::Composer drag_draft;
     std::size_t drag_scroll = 0;
     auto never = [](std::size_t) { return false; };
@@ -355,15 +357,18 @@ void run_tui_transcript_selection_tests()
     ava::tui::detail::apply_transcript_position_indicator_overlay(plain_lines, 8, thumb, true);
     auto const plain_unchanged = plain_lines == indicator_source;
 
-    ava::tui::RuntimePresentationState streaming_snapshot_presentation(frontend.frontend(), {});
+    ava::tui::RuntimePresentationState streaming_snapshot_presentation(*frontend.frontend(), {});
     ava::tui::Composer streaming_draft;
-    tui_test_support::TuiEventLoopFixture event_loop;
-    ava::tui::RuntimeRenderer streaming_renderer(event_loop.tui_timeout_handler(), frontend.frontend(), streaming_snapshot_presentation, streaming_draft);
+    tui_test_support::TuiEventLoopFixture event_loop(frontend.tui_timeout_handler());
+    ava::tui::RuntimeRenderer streaming_renderer(tui_test_support::ignore_frame_due, streaming_snapshot_presentation, streaming_draft);
     auto const& streaming_screen = streaming_snapshot_presentation.screen();
     // Scrolling shows the scrollbar until kScrollbarVisibleDuration after the last scroll.
     auto const scrolled_at = ava::tui::TuiTimer::now();
     streaming_renderer.scroll_transcript(3);
     auto const shown_by_scroll = streaming_screen.transcript_position_indicator_visible;
+    // The scroll also requested a frame, whose timer expires first. Let it expire: ignore_frame_due paints nothing,
+    // so the frame stays pending and its timer is not started again. Only the scrollbar timer remains.
+    static_cast<void>(event_loop.tui_timeout_handler().expire(ava::tui::TuiTimer::now() + ava::tui::FrameScheduler::kFrameInterval));
     auto const deadline = event_loop.tui_timeout_handler().next_deadline();
     auto const waits_one_second = deadline && *deadline >= scrolled_at + ava::tui::RuntimeRenderer::kScrollbarVisibleDuration &&
                                   *deadline <= ava::tui::TuiTimer::now() + ava::tui::RuntimeRenderer::kScrollbarVisibleDuration;
@@ -392,7 +397,7 @@ void run_tui_transcript_selection_tests()
            "hidden by a session transition, and stays hidden for live-tail streaming alone");
   }
 
-  ava::tui::RuntimePresentationState snapshot_presentation(frontend.frontend(), {});
+  ava::tui::RuntimePresentationState snapshot_presentation(*frontend.frontend(), {});
   auto const& snapshot = snapshot_presentation.screen();
   snapshot_presentation.publish_dimensions(40, snapshot.height);
   snapshot_presentation.publish_dimensions(snapshot.width, 10);
@@ -402,7 +407,8 @@ void run_tui_transcript_selection_tests()
   auto header_layout = ava::tui::detail::TranscriptLayout{
       .lines = {"tool header", "body text"}, .block_boundaries = {0, 2}, .message_starts = {0}, .content_starts = {0}, .message_item_indices = {0}};
   auto cache = selection_cache(header_layout);
-  ava::tui::RuntimeTranscriptSelectionState state;
+  ava::tui::TuiTimer state_autoscroll_timer{[]() { }};  // Tests call tick_edge_autoscroll themselves.
+  ava::tui::RuntimeTranscriptSelectionState state{state_autoscroll_timer};
   ava::tui::Composer draft;
   draft.replace_draft("draft", 0);
   draft.extend_selection_to(3);
@@ -457,17 +463,17 @@ void run_tui_transcript_selection_tests()
       handle(state, mouse_event(ava::tui::terminal::Key::MouseLeftRelease, 2, 6), snapshot_presentation, cache, &draft, scroll, toggle_tool, never_toggle));
   expect(state.range().has_value() && !state.dragging(), "transcript body drag remains selected after release");
   snapshot_presentation.publish_status("selection copy request sent");
-  auto const copied_frame = ava::tui::render_composer(frontend.frontend(), snapshot);
+  auto const copied_frame = ava::tui::render_composer(snapshot);
   expect(std::ranges::any_of(copied_frame, [](std::string const& line) { return strip_sgr(line).find("selection copy request sent") != std::string::npos; }),
          "successful transcript copy status is visible in the terminal frame");
 
   // SEL-004: allowlisted clipboard failure and oversize statuses render in-frame.
   snapshot_presentation.publish_status("clipboard copy failed");
-  auto const fail_frame = ava::tui::render_composer(frontend.frontend(), snapshot);
+  auto const fail_frame = ava::tui::render_composer(snapshot);
   expect(std::ranges::any_of(fail_frame, [](std::string const& line) { return strip_sgr(line).find("clipboard copy failed") != std::string::npos; }),
          "clipboard copy failed status is visible in the terminal frame");
   snapshot_presentation.publish_status("selection too large to copy");
-  auto const oversize_frame = ava::tui::render_composer(frontend.frontend(), snapshot);
+  auto const oversize_frame = ava::tui::render_composer(snapshot);
   expect(std::ranges::any_of(oversize_frame, [](std::string const& line) { return strip_sgr(line).find("selection too large to copy") != std::string::npos; }),
          "selection too large to copy status is visible in the terminal frame");
 
@@ -479,7 +485,8 @@ void run_tui_transcript_selection_tests()
   scrolling_layout.content_starts = {0};
   scrolling_layout.message_item_indices = {0};
   auto scrolling_cache = selection_cache(scrolling_layout, snapshot.transcript_generation);
-  ava::tui::RuntimeTranscriptSelectionState autoscroll_state;
+  ava::tui::TuiTimer autoscroll_state_autoscroll_timer{[]() { }};  // Tests call tick_edge_autoscroll themselves.
+  ava::tui::RuntimeTranscriptSelectionState autoscroll_state{autoscroll_state_autoscroll_timer};
   snapshot_presentation.publish_status({});
   scroll = 0;
   using SelectionClock = ava::tui::RuntimeTranscriptSelectionState::Clock;
@@ -488,14 +495,10 @@ void run_tui_transcript_selection_tests()
                            never_toggle, never_toggle, 0, held_started));
   static_cast<void>(handle(autoscroll_state, mouse_event(ava::tui::terminal::Key::MouseLeftDrag, 1, 2), snapshot_presentation, scrolling_cache, &draft, scroll,
                            never_toggle, never_toggle, 0, held_started));
-  auto const held_deadline = autoscroll_state.edge_autoscroll_deadline();
-  auto const early_tick =
-      autoscroll_state.tick_edge_autoscroll(snapshot_presentation, scrolling_cache, scroll, 0, held_started + std::chrono::milliseconds(49));
-  auto const due_tick = autoscroll_state.tick_edge_autoscroll(snapshot_presentation, scrolling_cache, scroll, 0, held_started + std::chrono::milliseconds(50));
-  expect(scroll == 2 && autoscroll_state.range() && held_deadline &&
-             *held_deadline - held_started == ava::tui::RuntimeTranscriptSelectionState::kEdgeAutoscrollInterval &&
-             early_tick == ava::tui::TranscriptSelectionMouseResult::Ignored && due_tick == ava::tui::TranscriptSelectionMouseResult::HandledNeedsRender,
-         "transcript selection motion autoscrolls immediately and held-edge selection repeats at a deterministic 50 ms renderer cadence without a thread");
+  // What the callback of the edge-autoscroll timer does when it expires.
+  auto const due_tick = autoscroll_state.tick_edge_autoscroll(snapshot_presentation, scrolling_cache, scroll, 0);
+  expect(scroll == 2 && autoscroll_state.range() && due_tick == ava::tui::TranscriptSelectionMouseResult::HandledNeedsRender,
+         "transcript selection motion autoscrolls immediately and each held-edge tick scrolls one more row");
 
   // No collapsed overview chrome reserves leading rows: the first screen row is an
   // ordinary transcript row for presses and drag autoscroll alike.
@@ -507,20 +510,21 @@ void run_tui_transcript_selection_tests()
     top_row_layout.message_starts = {0};
     top_row_layout.content_starts = {0};
     top_row_layout.message_item_indices = {0};
-    ava::tui::RuntimePresentationState top_row_snapshot_presentation(frontend.frontend(), {});
+    ava::tui::RuntimePresentationState top_row_snapshot_presentation(*frontend.frontend(), {});
     auto const& top_row_snapshot = top_row_snapshot_presentation.screen();
     top_row_snapshot_presentation.publish_transcript(snapshot.transcript);
     top_row_snapshot_presentation.publish_status(snapshot.status);
     top_row_snapshot_presentation.publish_dimensions(80, top_row_snapshot.height);
     top_row_snapshot_presentation.publish_dimensions(top_row_snapshot.width, 24);
-    top_row_snapshot_presentation.initialize_startup_overview(*frontend.frontend(), ava::tui::StartupOverviewSnapshot{
-                                                                                        .mode = "build",
-                                                                                        .compact_line = "build · /overview",
-                                                                                        .detail_line = "detail",
-                                                                                    });
+    top_row_snapshot_presentation.initialize_startup_overview(ava::tui::StartupOverviewSnapshot{
+        .mode = "build",
+        .compact_line = "build · /overview",
+        .detail_line = "detail",
+    });
     top_row_snapshot_presentation.publish_transcript_scroll(0);
     auto top_row_cache = selection_cache(top_row_layout, top_row_snapshot.transcript_generation);
-    ava::tui::RuntimeTranscriptSelectionState top_row_drag;
+    ava::tui::TuiTimer top_row_drag_autoscroll_timer{[]() { }};  // Tests call tick_edge_autoscroll themselves.
+    ava::tui::RuntimeTranscriptSelectionState top_row_drag{top_row_drag_autoscroll_timer};
     std::size_t top_row_scroll = 0;
     // A press on the first screen row starts transcript selection; no dead chrome zone remains.
     static_cast<void>(handle(top_row_drag, mouse_event(ava::tui::terminal::Key::MouseLeftPress, 1, 2), top_row_snapshot_presentation, top_row_cache, &draft,
@@ -590,7 +594,7 @@ void run_tui_transcript_selection_tests()
   // SEL-001: frozen detached layout + deferred leading-eviction shift maps header toggle to the
   // same live source item (tool and thinking), and fails closed when the source is gone.
   {
-    ava::tui::RuntimePresentationState frozen_snapshot_presentation(frontend.frontend(), {});
+    ava::tui::RuntimePresentationState frozen_snapshot_presentation(*frontend.frontend(), {});
     auto const& frozen_snapshot = frozen_snapshot_presentation.screen();
     frozen_snapshot_presentation.publish_dimensions(40, frozen_snapshot.height);
     frozen_snapshot_presentation.publish_dimensions(frozen_snapshot.width, 10);
@@ -622,7 +626,8 @@ void run_tui_transcript_selection_tests()
                                                                  // Frozen authority still names pre-shift item 1.
                                                                  .message_item_indices = {1}};
     auto frozen_tool_cache = selection_cache(frozen_tool_layout, 10);
-    ava::tui::RuntimeTranscriptSelectionState frozen_state;
+    ava::tui::TuiTimer frozen_state_autoscroll_timer{[]() { }};  // Tests call tick_edge_autoscroll themselves.
+    ava::tui::RuntimeTranscriptSelectionState frozen_state{frozen_state_autoscroll_timer};
     ava::tui::Composer frozen_draft;
     std::size_t frozen_scroll = 0;
     std::size_t tool_toggle_index = std::string::npos;
@@ -699,7 +704,7 @@ void run_tui_transcript_selection_tests()
 
   // SEL-002: cancel pointer interaction ends Selecting/HeaderArmed without discarding a committed range.
   {
-    ava::tui::RuntimePresentationState cancel_snapshot_presentation(frontend.frontend(), {});
+    ava::tui::RuntimePresentationState cancel_snapshot_presentation(*frontend.frontend(), {});
     auto const& cancel_snapshot = cancel_snapshot_presentation.screen();
     cancel_snapshot_presentation.publish_dimensions(40, cancel_snapshot.height);
     cancel_snapshot_presentation.publish_dimensions(cancel_snapshot.width, 10);
@@ -709,7 +714,8 @@ void run_tui_transcript_selection_tests()
     auto cancel_layout = ava::tui::detail::TranscriptLayout{
         .lines = {"tool header", "body text"}, .block_boundaries = {0, 2}, .message_starts = {0}, .content_starts = {0}, .message_item_indices = {0}};
     auto cancel_cache = selection_cache(cancel_layout, 20);
-    ava::tui::RuntimeTranscriptSelectionState cancel_state;
+    ava::tui::TuiTimer cancel_state_autoscroll_timer{[]() { }};  // Tests call tick_edge_autoscroll themselves.
+    ava::tui::RuntimeTranscriptSelectionState cancel_state{cancel_state_autoscroll_timer};
     ava::tui::Composer cancel_draft;
     std::size_t cancel_scroll = 0;
     std::size_t cancel_toggles = 0;
@@ -780,7 +786,7 @@ void run_tui_transcript_selection_tests()
   // Establish a multi-row selection on short rows (stable geometry), then grow those rows
   // under the same item ownership so middle full rows push the extract past 64 KiB.
   {
-    ava::tui::RuntimePresentationState copy_snapshot_presentation(frontend.frontend(), {});
+    ava::tui::RuntimePresentationState copy_snapshot_presentation(*frontend.frontend(), {});
     auto const& copy_snapshot = copy_snapshot_presentation.screen();
     copy_snapshot_presentation.publish_dimensions(40, copy_snapshot.height);
     copy_snapshot_presentation.publish_dimensions(copy_snapshot.width, 10);
@@ -794,7 +800,8 @@ void run_tui_transcript_selection_tests()
     copy_layout.content_starts = {0};
     copy_layout.message_item_indices = {0};
     auto copy_cache = selection_cache(copy_layout, 30);
-    ava::tui::RuntimeTranscriptSelectionState copy_state;
+    ava::tui::TuiTimer copy_state_autoscroll_timer{[]() { }};  // Tests call tick_edge_autoscroll themselves.
+    ava::tui::RuntimeTranscriptSelectionState copy_state{copy_state_autoscroll_timer};
     ava::tui::Composer copy_draft;
     std::size_t copy_scroll = 0;
     static_cast<void>(handle(copy_state, mouse_event(ava::tui::terminal::Key::MouseLeftPress, 1, 2), copy_snapshot_presentation, copy_cache, &copy_draft,
@@ -810,7 +817,7 @@ void run_tui_transcript_selection_tests()
            "selection survives same-item layout payload growth used for oversize copy");
     expect(!copy_state.copy_selection(copy_snapshot_presentation, copy_cache) && copy_snapshot.status == "selection too large to copy",
            "copy_selection reports selection too large to copy for oversize payloads");
-    auto const copy_frame = ava::tui::render_composer(frontend.frontend(), copy_snapshot);
+    auto const copy_frame = ava::tui::render_composer(copy_snapshot);
     expect(std::ranges::any_of(copy_frame, [](std::string const& line) { return strip_sgr(line).find("selection too large to copy") != std::string::npos; }),
            "oversize copy failure status is visible in the terminal frame");
   }
@@ -819,7 +826,7 @@ void run_tui_transcript_selection_tests()
   // private row, but the OSC52 payload must be built only from ordinary rows.
   {
     ScopedEnvVar tmux("TMUX", "");
-    ava::tui::RuntimePresentationState copy_snapshot_presentation(frontend.frontend(), {});
+    ava::tui::RuntimePresentationState copy_snapshot_presentation(*frontend.frontend(), {});
     auto const& copy_snapshot = copy_snapshot_presentation.screen();
     copy_snapshot_presentation.publish_dimensions(40, copy_snapshot.height);
     copy_snapshot_presentation.publish_dimensions(copy_snapshot.width, 10);
@@ -831,7 +838,8 @@ void run_tui_transcript_selection_tests()
                                                                     .content_starts = {0},
                                                                     .message_item_indices = {1}};
     auto frozen_private_cache = selection_cache(std::move(frozen_private_layout), 40);
-    ava::tui::RuntimeTranscriptSelectionState copy_state;
+    ava::tui::TuiTimer copy_state_autoscroll_timer{[]() { }};  // Tests call tick_edge_autoscroll themselves.
+    ava::tui::RuntimeTranscriptSelectionState copy_state{copy_state_autoscroll_timer};
     ava::tui::Composer copy_draft;
     std::size_t copy_scroll = 0;
     static_cast<void>(handle(copy_state, mouse_event(ava::tui::terminal::Key::MouseLeftPress, 1, 2), copy_snapshot_presentation, frozen_private_cache,

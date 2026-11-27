@@ -37,6 +37,20 @@ def _display_document(ctx: SmokeContext, count_file: str, enabled: bool) -> str:
     )
 
 
+def _reload_display_settings(ctx: SmokeContext, session: str, label: str) -> None:
+    """Apply a hand edit of display.json with /reload theme: there is no automatic reload."""
+    # While a run is active, Escape stops it and Enter queues the draft: wait until the run finished.
+    wait_for_absent(ctx.tmux, session, r"Esc stop", f"{label}: run finished")
+    send_keys(ctx.tmux, session, "C-u")
+    send_literal(ctx.tmux, session, "/reload theme")
+    wait_for(ctx.tmux, session, r"/reload theme", f"{label}: reload draft")
+    # Dismiss the reload-target completion, so that Enter submits the command instead of accepting a completion.
+    send_keys(ctx.tmux, session, "Escape")
+    wait_for_absent(ctx.tmux, session, r"(?m)^\s*│\s+›\s+theme\s+Reload", f"{label}: reload completion dismissed")
+    send_keys(ctx.tmux, session, "Enter")
+    wait_for(ctx.tmux, session, r"display theme reloaded", label)
+
+
 def scenario_mermaid(ctx: SmokeContext) -> None:
     count_file = ctx.root / "mermaid-helper-count"
     display_file = ctx.active_ava_config / "display.json"
@@ -64,6 +78,7 @@ def scenario_mermaid(ctx: SmokeContext) -> None:
 
     display_file.write_text(_display_document(ctx, str(count_file), True), encoding="utf-8")
     display_file.chmod(0o600)
+    _reload_display_settings(ctx, session, "Mermaid enabled by reload")
     enabled = wait_for(ctx.tmux, session, r"TMUX_MERMAID_RENDERED_LITERAL", "enabled Mermaid helper projection", timeout=10.0)
     enabled = wait_for_absent(ctx.tmux, session, r"TMUX_MERMAID_SOURCE_A-->B|```mermaid", "projected Mermaid source hidden")
     if not count_file.exists() or count_file.read_text(encoding="utf-8") != "x":
@@ -76,10 +91,12 @@ def scenario_mermaid(ctx: SmokeContext) -> None:
     if "assistant" not in search:
         raise RuntimeError(f"projected Mermaid output was not searchable as assistant presentation\nscreen:\n{search}")
     send_keys(ctx.tmux, session, "Escape")
+    wait_for_absent(ctx.tmux, session, r"Transcript search", "Mermaid transcript search closed")
     wait_for(ctx.tmux, session, r"TMUX_MERMAID_RENDERED_LITERAL", "Mermaid search viewport restoration")
 
     display_file.write_text(_display_document(ctx, str(count_file), False), encoding="utf-8")
     display_file.chmod(0o600)
+    _reload_display_settings(ctx, session, "Mermaid disabled by reload")
     fallback = wait_for(ctx.tmux, session, r"TMUX_MERMAID_SOURCE_A-->B", "disabled hot-reload raw fence fallback", timeout=10.0)
     fallback = wait_for_absent(ctx.tmux, session, r"TMUX_MERMAID_RENDERED_LITERAL", "disabled hot-reload projection removed")
     if count_file.read_text(encoding="utf-8") != "x":

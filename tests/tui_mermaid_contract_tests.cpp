@@ -103,7 +103,7 @@ void run_tui_mermaid_missing_notifier_test()
   InputPipe input;
   tui_test_support::TuiFrontEndFixture frontend;
   frontend.hooks().mermaid_bridge = [] { return ava::tui::TuiMermaidRenderBridge{}; };
-  ava::tui::TuiTimeoutHandler timeout_handler;
+  ava::tui::TuiTimeoutHandler& timeout_handler = frontend.tui_timeout_handler();
   {
     ava::tui::TuiSession session(*frontend.frontend(), ava::core::Application::instance().terminal_context(), "", timeout_handler, ava::tui::TuiWakeup{});
   }
@@ -112,7 +112,7 @@ void run_tui_mermaid_missing_notifier_test()
   // Even a disabled bridge with one callback must supply completion notification.
   frontend.hooks().mermaid_bridge = [] {
     ava::tui::TuiMermaidRenderBridge bridge;
-    bridge.drain = []() -> std::optional<std::vector<ava::tui::TuiMermaidRenderCompletion>> { return std::vector<ava::tui::TuiMermaidRenderCompletion>{}; };
+    bridge.drain = []() { return std::vector<ava::tui::TuiMermaidRenderCompletion>{}; };
     return bridge;
   };
   marker("R11_MISSING_NOTIFIER_ATTACH\n");

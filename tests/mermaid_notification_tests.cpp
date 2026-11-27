@@ -8,6 +8,7 @@
 #include "ava/core/thread.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -282,9 +283,8 @@ void test_bridge_immediate_replacement_and_backlog_notification_reentry()
   auto replacement = [owner = &fixture, log = &completions] {
     auto const configuration = owner->bridge().presentation_configuration();
     auto drained = owner->callbacks().drain();
-    expect(configuration.enabled && drained && drained->size() == 1, "replacement bridge notifier queries configuration and drains published fallback");
-    if (drained)
-      log->append(std::move(*drained));
+    expect(configuration.enabled && drained.size() == 1, "replacement bridge notifier queries configuration and drains published fallback");
+    log->append(std::move(drained));
   };
   fixture.callbacks().set_completion_notifier([owner = &fixture, replacement] {
     auto const configuration = owner->bridge().presentation_configuration();
@@ -311,21 +311,23 @@ void test_bridge_immediate_replacement_and_backlog_notification_reentry()
 }
 
 // Hold the first worker notification so cancellation has a deterministically queued identity to retire.
-void test_bridge_worker_and_cancel_notification_reentry()
+//
+// Only the TUI thread (here the test thread) may use the bridge. Like TuiWakeup::notify in production, the notifier
+// therefore only signals: it runs on the worker thread for the rendered diagram and synchronously in cancel for the
+// canceled one. The worker's notification blocks until the TUI thread has used the bridge; then the TUI thread drains both.
+void test_bridge_worker_and_cancel_notification()
 {
   NotificationWatchdog watchdog;
   NotificationGate entered;
   NotificationGate resume;
-  CompletionLog<ava::tui::TuiMermaidRenderCompletion> completions;
+  // One entry per notification; the value is unused.
+  CompletionLog<int> notifications;
+  // Set by the first notification, which is that of the worker.
+  std::atomic<bool> worker_notified = false;
   NotificationBridge fixture;
-  fixture.callbacks().set_completion_notifier([owner = &fixture, log = &completions, entered_gate = &entered, resume_gate = &resume] {
-    auto const configuration = owner->bridge().presentation_configuration();
-    auto drained = owner->callbacks().drain();
-    expect(configuration.enabled && drained && drained->size() == 1, "worker and cancel bridge callbacks can query presentation and drain completions");
-    bool const first = drained && std::ranges::any_of(*drained, [](auto const& completion) { return completion.identity == 40; });
-    if (drained)
-      log->append(std::move(*drained));
-    if (first)
+  fixture.callbacks().set_completion_notifier([log = &notifications, first = &worker_notified, entered_gate = &entered, resume_gate = &resume] {
+    log->append({0});
+    if (!first->exchange(true))
     {
       entered_gate->open();
       resume_gate->wait();
@@ -334,14 +336,17 @@ void test_bridge_worker_and_cancel_notification_reentry()
   auto const epoch = fixture.callbacks().config_epoch;
   auto const first = fixture.callbacks().enqueue({.identity = 40, .config_epoch = epoch, .source = "accepted bridge diagram"});
   entered.wait();
+  // The worker is blocked inside its notification, so identity 41 stays queued until it is canceled.
   auto const second = fixture.callbacks().enqueue({.identity = 41, .config_epoch = epoch, .source = "cancel bridge diagram"});
   auto const canceled = fixture.callbacks().cancel(41, epoch);
+  auto const configuration = fixture.bridge().presentation_configuration();
   resume.open();
-  auto const observed = completions.wait_for_size(2);
-  expect(first == ava::tui::TuiMermaidEnqueueResult::Accepted && second == ava::tui::TuiMermaidEnqueueResult::Accepted && canceled && observed.size() == 2 &&
-             observed[0].identity == 40 && observed[0].accepted && observed[0].text == "accepted bridge diagram" && observed[1].identity == 41 &&
-             !observed[1].accepted && observed[1].text.empty(),
-         "bridge worker completion and synchronous cancellation permit ordinary notifier reentry");
+  auto const notified = notifications.wait_for_size(2);
+  auto const observed = fixture.callbacks().drain();
+  expect(first == ava::tui::TuiMermaidEnqueueResult::Accepted && second == ava::tui::TuiMermaidEnqueueResult::Accepted && canceled && notified.size() == 2 &&
+             configuration.enabled && observed.size() == 2 && observed[0].identity == 40 && observed[0].accepted &&
+             observed[0].text == "accepted bridge diagram" && observed[1].identity == 41 && !observed[1].accepted && observed[1].text.empty(),
+         "bridge worker completion and synchronous cancellation each notify once, and the TUI thread drains both");
 }
 
 }  // namespace
@@ -354,5 +359,5 @@ void run_mermaid_notification_tests()
   test_coordinator_worker_cancel_and_cache_notification_reentry();
   test_coordinator_notifier_replacement_backlog_and_shutdown();
   test_bridge_immediate_replacement_and_backlog_notification_reentry();
-  test_bridge_worker_and_cancel_notification_reentry();
+  test_bridge_worker_and_cancel_notification();
 }

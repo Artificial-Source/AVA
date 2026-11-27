@@ -121,10 +121,12 @@ def scenario_subagents_dialog(ctx: SmokeContext) -> None:
     wait_for(tmux_exe, session, r"Esc jobs.*Tab", "complete reopened workspace frame without stopping parent")
 
     provider.release_request(0)
+    # The committed child answer can be painted before the job settles and the header changes to Completed:
+    # wait for a frame that shows both.
     terminal = wait_for(
         tmux_exe,
         session,
-        r"Committed child answer\.",
+        r"(?s)Completed.*Committed child answer\.",
         "committed child assistant update and terminal freeze",
         timeout=12.0,
     )

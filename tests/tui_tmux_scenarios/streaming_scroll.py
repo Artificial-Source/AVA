@@ -277,8 +277,11 @@ def scenario_streaming_scroll(ctx: SmokeContext) -> None:
         raise RuntimeError(f"same-direction wheel burst changed the composer draft or cursor insertion point\nscreen:\n{same_direction_screen}")
     _assert_no_deleted_scrollback_text(same_direction_screen, "same-direction wheel-burst detached stream")
 
+    # Start with a wheel-down: the last accepted report was a wheel-up, so every report of the flood is a reversal and
+    # is accepted at once, independent of the 40 ms same-direction window. The flood therefore moves the view
+    # 3 -> 0 -> 3 -> ... and ends detached at the offset it started with.
     burst_started = time.monotonic()
-    send_literal(tmux_exe, session, (wheel_up + wheel_down) * 60 + alternating_suffix)
+    send_literal(tmux_exe, session, (wheel_down + wheel_up) * 60 + alternating_suffix)
     burst_screen = wait_for(tmux_exe, session, re.escape(complete_draft), "streaming-scroll alternating wheel flood consumed before suffix", timeout=2.0)
     burst_elapsed = time.monotonic() - burst_started
     burst_numbers = _numbered_window(burst_screen, "alternating wheel-flood stream")
