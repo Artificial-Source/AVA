@@ -224,25 +224,8 @@ int Context::get_wch() const
   ASSERT(is_tui_thread());
   wint_t wch = 0;
   [[maybe_unused]] int res = ::get_wch(&wch);
-  // Call blocking get_wch only while stdscr has no timeout and terminal input remains available; use try_get_wch for fallible reads.
+  // Call blocking get_wch only while stdscr has no timeout and terminal input remains available; use read_wch under a ScopedTimeout for fallible reads.
   ASSERT(res != ERR);
-  return static_cast<int>(wch);
-}
-
-int Context::try_get_wch()
-{
-  // Read native terminal input only on the registered TUI thread; marshal input handling there.
-  ASSERT(is_tui_thread());
-  wint_t wch = 0;
-
-  // First try if there is still any input buffered on keyboard_protocols_.
-  if (AI_UNLIKELY(keyboard_protocols_.try_get_wch(&wch)))
-    return static_cast<int>(wch);
-
-  // If not, try reading a character directly from the terminal.
-  if (::get_wch(&wch) == ERR)
-    return -1;
-
   return static_cast<int>(wch);
 }
 

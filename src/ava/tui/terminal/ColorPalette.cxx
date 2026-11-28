@@ -293,11 +293,14 @@ std::vector<Color> ColorPalette::probe_colors(Context& context, int first_color_
   std::size_t const maximum_response_bytes = number_of_colors * maximum_osc4_response_bytes;
   while (response_bytes.size() < maximum_response_bytes)
   {
-    int const input = context.try_get_wch();
-    Dout(dc::continued, libcwd::char2str(input));
-    if (input < 0 || input > 0xff)
+    std::optional<wchar_t> input = context.read_plain_wide_character();
+    // A timeout or read failure (ERR), a key code (KEY_CODE_YES, for example KEY_RESIZE) or a character
+    // that does not fit in one byte can never be part of an OSC 4 reply.
+    if (!input || *input > 0xff)
       return {};
-    response_bytes.push_back(static_cast<char>(input));
+    char byte = static_cast<char>(*input);
+    Dout(dc::continued, libcwd::char2str(byte));
+    response_bytes.push_back(byte);
 
     std::size_t const seven_bit_start = response_bytes.find("\x1b]4;");
     std::string const eight_bit_prefix{

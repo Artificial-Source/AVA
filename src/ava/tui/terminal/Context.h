@@ -350,9 +350,6 @@ class Context final
   ScopedTimeout timeout(std::chrono::milliseconds delay_ms) { return {delay_ms}; }
 
  private:
-  // Return the next input value, or -1 when the configured stdscr timeout expires or input fails.
-  int try_get_wch();                                                    // get_wch
-
   // Return ncurses-compatible status while reading through the canonical Context first.
   // `wch_out` is a required non-null output parameter, matching wget_wch's caller contract.
   int read_wch(wint_t* wch_out);
