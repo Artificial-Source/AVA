@@ -8,6 +8,7 @@
 #include "ava/core/Application.h"
 
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -30,6 +31,24 @@ void test_context_escape_delay_configuration(int expected_delay_ms)
   expect(context.get_escdelay() == expected_delay_ms, expected_delay_ms == ava::tui::config::default_terminal_escape_delay_ms
                                                           ? "Context must use AVA's short Escape delay when ESCDELAY is unset"
                                                           : "an explicit ESCDELAY must take precedence over AVA's default");
+}
+
+// Verify that nested ScopedTimeout scopes each restore the stdscr input delay of their enclosing scope.
+void test_scoped_timeout_restores_previous_delay()
+{
+  terminal::Context& context = ava::core::Application::instance().terminal_context();
+  int const initial_delay = context.stdscr().getdelay();
+  expect(initial_delay < 0, "stdscr starts with blocking reads");
+  {
+    auto outer = context.timeout(std::chrono::milliseconds(0));
+    expect(context.stdscr().getdelay() == 0, "an outer zero timeout makes stdscr reads nonblocking");
+    {
+      auto inner = context.timeout(std::chrono::milliseconds(100));
+      expect(context.stdscr().getdelay() == 100, "an inner timeout replaces the outer one while it is alive");
+    }
+    expect(context.stdscr().getdelay() == 0, "leaving an inner scope restores the outer timeout, not blocking reads");
+  }
+  expect(context.stdscr().getdelay() == initial_delay, "leaving the outer scope restores the initial delay");
 }
 
 // Replace the contents of `file` with `bytes` and rewind it for Context input.
@@ -343,6 +362,8 @@ void run_terminal_keyboard_input_mode_test_case(std::string_view test_case)
     test_stop_is_idempotent();
   else if (test_case == "destructor_stop")
     test_destructor_stops_active_mode();
+  else if (test_case == "scoped_timeout_nesting")
+    test_scoped_timeout_restores_previous_delay();
   else
     expect(false, "unknown terminal keyboard input mode test case: " + std::string(test_case));
 }

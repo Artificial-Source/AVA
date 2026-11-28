@@ -216,9 +216,10 @@ struct IsolatedTerminalSuite
   TerminalCaseVerify verify;
 };
 
-constexpr std::array<std::string_view, 12> kKeyboardCases{
-    "escape_delay_default", "escape_delay_configured", "kitty_reply",  "fallback_reply", "modify_other_keys_reply", "unrelated_input",
-    "startup_input_replay", "split_utf8_replay",       "invalid_utf8", "handoff_input",  "idempotent_stop",         "destructor_stop",
+constexpr std::array<std::string_view, 13> kKeyboardCases{
+    "escape_delay_default",   "escape_delay_configured", "kitty_reply",  "fallback_reply", "modify_other_keys_reply", "unrelated_input",
+    "startup_input_replay",   "split_utf8_replay",       "invalid_utf8", "handoff_input",  "idempotent_stop",         "destructor_stop",
+    "scoped_timeout_nesting",
 };
 constexpr std::array<std::string_view, 2> kMouseCases{"context_lifecycle", "handoff_lifecycle"};
 constexpr std::array<std::string_view, 5> kColorCases{"srgb_round_trip", "osc4_protocol", "mutable_palette", "xterm_indexed", "portable_pairs"};

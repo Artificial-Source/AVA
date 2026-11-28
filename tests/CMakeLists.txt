@@ -480,6 +480,7 @@ set(AVA_TERMINAL_KEYBOARD_CASES
   handoff_input
   idempotent_stop
   destructor_stop
+  scoped_timeout_nesting
 )
 set(AVA_TERMINAL_MOUSE_CASES context_lifecycle handoff_lifecycle)
 set(AVA_TERMINAL_COLOR_CASES srgb_round_trip osc4_protocol mutable_palette xterm_indexed portable_pairs)
