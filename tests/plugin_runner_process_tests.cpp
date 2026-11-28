@@ -485,7 +485,9 @@ void test_failure_reason_mapping_and_output_accounting()
     finish_supervisor(*authority);
   };
 
-  run_case("startup-timeout", "startup-hang", 50ms, 500ms, 64 * 1024, 64 * 1024, ava::process::TerminationReasonV1::DeadlineExpired, false, false, false);
+  // Launching a child from this large sanitizer-instrumented test process (fork and exec) can take most of 50 ms: give the
+  // startup deadline enough room to expire while the plugin hangs in initialization, not while it is still being launched.
+  run_case("startup-timeout", "startup-hang", 150ms, 500ms, 64 * 1024, 64 * 1024, ava::process::TerminationReasonV1::DeadlineExpired, false, false, false);
   run_case("request-timeout", "request-hang", 500ms, 50ms, 64 * 1024, 64 * 1024, ava::process::TerminationReasonV1::DeadlineExpired, true, false, true);
   run_case("request-cancel", "request-hang", 500ms, 2s, 64 * 1024, 64 * 1024, ava::process::TerminationReasonV1::Canceled, true, true, true);
   run_case("malformed-framing", "malformed", 500ms, 500ms, 64 * 1024, 64 * 1024, ava::process::TerminationReasonV1::ProtocolFailure, true, false, true);
