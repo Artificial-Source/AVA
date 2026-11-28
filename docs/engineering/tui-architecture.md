@@ -226,7 +226,7 @@ subagent coordinator before `run` starts. Then `run` repeats:
       Their pending work stays queued.
    3. **Input.** Poll up to 32 input results. A discarded control reply consumed input
       and counts toward that budget; it does not mean the input buffer is empty.
-      Check the signal bits again after decoding before dispatching a retained key.
+      Flush does not handle signals: they are dispatched only by the signals event (step 4).
    4. **Left-over work.** When work remains (a full input batch, keys buffered inside
       ncurses that do not make the descriptor readable, or a bounded event backlog),
       notify the session's own wakeup so that the next wait returns immediately.
@@ -242,8 +242,9 @@ subagent coordinator before `run` starts. Then `run` repeats:
    `TuiNotificationHandler::notified`. For now these two handlers only forward
    to `TuiSession`. The signals event calls `TuiSession::terminal_resized` for SIGWINCH, which
    resizes the ncurses screen to the kernel's size and so queues `KEY_RESIZE` for the next flush;
-   for SIGINT and SIGTERM it sets their bits (`core::Signals::mark_received`) and calls
-   `TuiSession::terminal_signal_received`, which handles them at once. The branch-summary event calls `TuiSession::branch_summary_changed`,
+   for SIGTERM, or else SIGINT, it calls `TuiSession::terminal_signal_received` with that signal number,
+   which handles it at once; a SIGINT that arrives in the same wakeup as SIGTERM is subsumed by it.
+   No pending-signal bits (`core::Signals`) are involved. The branch-summary event calls `TuiSession::branch_summary_changed`,
    which reads the latest summary state once and updates its modal before the next flush.
    The subagents event calls `TuiSession::subagents_changed`, which refreshes the subagents
    modal dialog if it is open and requests a frame when what it shows changed.

@@ -18,7 +18,6 @@
 #include <utility>
 
 namespace ava::tui::runtime_input {
-using Signals = core::Signals;
 using Key = terminal::Key;
 
 namespace {
@@ -196,7 +195,7 @@ std::string read_escape_sequence_body(terminal::Context& terminal_context)
 }
 
 // TUI thread after consuming paste-start, with Context alive: assemble one owned
-// normalized paste prefix until end marker, signal, read failure/timeout or byte cap.
+// normalized paste prefix until end marker, read failure/timeout or byte cap.
 // The temporary 1 s timeout applies to each read, not to the complete paste; restore
 // the previous timeout before returning. If the marker has not arrived, later polls
 // discard the tail instead of dispatching its characters as ordinary keys.
@@ -207,7 +206,7 @@ RuntimeInput read_bracketed_paste(terminal::Context& terminal_context)
   std::string pasted;
   {
     auto scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(1000));
-    while (!Signals::received(terminal_signals) && pasted.size() < kMaxBracketedPasteBytes)
+    while (pasted.size() < kMaxBracketedPasteBytes)
     {
       auto const character = terminal_context.read_plain_wide_character();
       if (!character)
@@ -353,10 +352,6 @@ static std::optional<RuntimeInput> decode_terminal_input(terminal::Context& term
   auto key = terminal_context.read_curses_key(value);
   if (!key)
     return std::nullopt;
-  // Signal handling remains TuiSession's job. When a read did consume a key,
-  // preserve the existing CtrlC routing for a terminal signal already observed here.
-  if (Signals::received(terminal_signals))
-    return key_input(Key::CtrlC);
   // A cap or timeout ends the retained prefix, not the terminal's paste. Spend
   // one input-budget item per tail character; never turn it into prompt keys.
   if (input_replay().discard_tail(*key, value))

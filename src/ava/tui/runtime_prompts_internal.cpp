@@ -20,7 +20,6 @@
 #include <utility>
 
 namespace ava::tui {
-using Signals = core::Signals;
 using runtime_input::RuntimeInput;
 using runtime_transcript::copy_text_from_answer;
 using runtime_transcript::copy_text_to_terminal_clipboard;
@@ -321,7 +320,7 @@ bool RuntimePromptCoordinator::permission_interrupted() const
     std::lock_guard lock(prompt_request_mutex_);
     canceled = cancellation_pending_;
   }
-  return canceled || Signals::received(terminal_signals) || (stop_requested_ && stop_requested_());
+  return canceled || (stop_requested_ && stop_requested_());
 }
 
 std::optional<RuntimePromptCoordinator::QuestionResult> RuntimePromptCoordinator::start_question_prompt(ava::agent::QuestionPrompt const& prompt)
@@ -572,7 +571,7 @@ void RuntimePromptCoordinator::clear_prompt_projection()
 
 PromptServiceOutcome RuntimePromptCoordinator::complete_permission(PermissionResult result)
 {
-  // A signal or stop may arrive during the final paint. While this request is
+  // A queued cancellation or stop may arrive during the final paint. While this request is
   // still pending it must fail closed, even when the selected choice was Allow.
   if (result && result->resolution != ava::permissions::PermissionResolution::Deny && permission_interrupted())
   {
@@ -677,18 +676,15 @@ PromptServiceOutcome RuntimePromptCoordinator::service()
     }
     // Read cancellation under its mutex, then invoke predicates after unlock. Check
     // a ready question answer first so cancellation does not overwrite a real result.
-    // Without stop or signal, AutoResolvingQuestion answers the question when the worker triggers it.
+    // Without stop, AutoResolvingQuestion answers the question when the worker triggers it.
+    // Terminal signals do not pass through here: TuiSession cancels the active prompt directly (see cancel_active).
     bool const stopped = cancellation_pending || (stop_requested_ && stop_requested_());
-    bool const interrupted = Signals::received(terminal_signals);
-    if (stopped || interrupted)
+    if (stopped)
     {
       if (auto answer = auto_resolve_question())
         return complete_question(std::move(*answer));
-    }
-    if (stopped)
       return cancel_active_after_auto(PromptCancelReason::RunStop);
-    if (interrupted)
-      return cancel_active_after_auto(PromptCancelReason::TerminalSignal);
+    }
     return PromptServiceOutcome::Active;
   }
   catch (...)

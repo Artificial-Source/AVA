@@ -17,7 +17,7 @@ class Application;
 // Process orchestration later selects either shared bit handlers or default dispositions for foreground control signals.
 // SIGPIPE remains ignored and blocked for the entire Application lifetime.
 // The interactive TUI keeps SIGINT, SIGTERM and SIGWINCH blocked in every thread: its event loop reads them
-// (see utils::threading::EventLoop::watch_signals) and records SIGINT and SIGTERM with mark_received.
+// (see utils::threading::EventLoop::watch_signals) and handles them directly, so the pending-signal bits are not used then.
 //
 // try_obtain() atomically claims and clears the selected bit, but note
 // that repeated occurrences of the same signal may coalesce; these bits are
@@ -58,11 +58,6 @@ class Signals final
   // These are all of signals, except that in CWDEBUG builds SIGINT is left out when a debugger was attached
   // at construction: SIGINT was then not reserved and stays with the debugger.
   utils::SignalSet reserved(utils::SignalSet signals) const;
-
-  // Set the bit of signum, as the shared bit callback does when signum arrives.
-  //
-  // For signals that are not delivered to a handler but read by an event loop.
-  static void mark_received(int signum) noexcept { signal_handler(signum); }
 
   // Restore the default disposition of signums and unblock them on the calling thread.
   //

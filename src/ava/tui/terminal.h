@@ -4,7 +4,6 @@
 #include "terminal/MouseEvent.h"
 #include "ava/debug/print_members_on.h"
 #include "ava/core/NoLogString.h"
-#include "ava/core/Signals.h"
 #include "ava/core/result.h"
 
 #include <cstddef>
@@ -66,7 +65,5 @@ void refresh_geometry_from_kernel() noexcept;
 [[nodiscard]] bool terminal_escape_sequence_complete(std::string_view sequence);
 [[nodiscard]] bool terminal_escape_sequence_should_discard(std::string_view sequence);
 [[nodiscard]] bool terminal_is_tty();
-
-constexpr auto terminal_signals = core::Signals::to_mask(SIGINT) | core::Signals::to_mask(SIGTERM);
 
 }  // namespace ava::tui

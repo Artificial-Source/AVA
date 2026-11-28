@@ -169,27 +169,25 @@ bool RuntimeActionController::suspend_to_background()
   renderer_.cancel_pointer_interaction();
   terminal_reset_mouse_tracking();
 
+  // SIGINT and SIGTERM need no blocking here: they are blocked in every thread anyway, and stay pending
+  // until the TUI event loop reads them in its next wait, after the terminal protocols were restored.
+  //
+  // Disable AVA-owned protocols after leaving curses so the stopped process's
+  // shell inherits balanced keyboard/paste/mouse state. Negotiation preferences
+  // are retained so resume can re-arm without re-probing OSC 11.
+  terminal_context.leave_terminal_for_handoff();
+  if (kill(0, SIGTSTP) != 0)
   {
-    // Keep termination signals from running ordinary control handling during the terminal
-    // handoff. The guard restores the prior mask only after terminal protocols are restored.
-    utils::Signal::BlockGuard block_signals({SIGINT, SIGTERM});
-    // Disable AVA-owned protocols after leaving curses so the stopped process's
-    // shell inherits balanced keyboard/paste/mouse state. Negotiation preferences
-    // are retained so resume can re-arm without re-probing OSC 11.
-    terminal_context.leave_terminal_for_handoff();
-    if (kill(0, SIGTSTP) != 0)
-    {
-      auto const saved_errno = errno;
-      refresh_geometry_from_kernel();
-      terminal_context.restore_terminal_after_handoff();
-      presentation_state_.publish_status(std::string("failed to suspend: ") + std::strerror(saved_errno));
-      static_cast<void>(terminal_context.beep());
-      return renderer_.paint_for_handoff();
-    }
-    // Continues after fg/SIGCONT. Geometry may have changed while stopped.
+    auto const saved_errno = errno;
     refresh_geometry_from_kernel();
     terminal_context.restore_terminal_after_handoff();
+    presentation_state_.publish_status(std::string("failed to suspend: ") + std::strerror(saved_errno));
+    static_cast<void>(terminal_context.beep());
+    return renderer_.paint_for_handoff();
   }
+  // Continues after fg/SIGCONT. Geometry may have changed while stopped.
+  refresh_geometry_from_kernel();
+  terminal_context.restore_terminal_after_handoff();
 
   presentation_state_.publish_status("resumed from background");
   return renderer_.paint_for_handoff();

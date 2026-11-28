@@ -25,6 +25,7 @@
 #include "ava/core/Application.h"
 
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <functional>
 #include <utility>
@@ -142,91 +143,67 @@ bool TuiSession::synchronize_committed_session()
   return session_transitions_.apply(std::move(committed_session_id));
 }
 
-// Both signal observation sites use this policy, so a signal that is observed after decoding
-// has the same draft/exit semantics as one handled directly by terminal_signal_received.
-TuiInputOutcome TuiSession::handle_signals()
+TuiInputOutcome TuiSession::handle_terminal_signal(int signum)
 {
-  using Signals = core::Signals;
+  // Only SIGINT and SIGTERM are terminal signals; TuiFrontEnd::run must dispatch SIGWINCH to terminal_resized instead.
+  ASSERT(signum == SIGINT || signum == SIGTERM);
+  bool const exit_requested = signum == SIGTERM;
+
   if (active_run_controller_.active())
   {
-    if (!Signals::received(terminal_signals))
-      return TuiInputOutcome::Pass;
     // An already answerable question resolves automatically before signal denial.
-    // Consume the pending signal only after that prompt policy, matching active-run behavior.
     static_cast<void>(prompt_coordinator_.cancel_active(PromptCancelReason::TerminalSignal));
-    bool const exit_requested = Signals::try_obtain(SIGTERM);
-    bool const claimed_sigint = !exit_requested && Signals::try_obtain(SIGINT);
-    if (exit_requested || (claimed_sigint && draft_state_.draft().text.empty()))
+    if (exit_requested || draft_state_.draft().text.empty())
       return active_run_controller_.cancel(ActiveRunCancel::TerminalSignal) ? TuiInputOutcome::Handled : TuiInputOutcome::Failure;
-    if (claimed_sigint)
-    {
-      static_cast<void>(action_controller_.clear_draft_for_interrupt());
-      // Keep plugin geometry retirement before this urgent redraw, including a
-      // signal observed between input decode and the ordinary presentation stage.
-      refresh_geometry_from_kernel();
-      auto const [width, height] = terminal_size();
-      presentation_state_.publish_dimensions(width, height);
-      static_cast<void>(plugin_ui_.cancel_unfittable_surfaces());
-      return renderer_.render() ? TuiInputOutcome::Handled : TuiInputOutcome::Failure;
-    }
-    return TuiInputOutcome::Pass;
+    // SIGINT with a nonempty draft: clear the draft and let the run continue.
+    static_cast<void>(action_controller_.clear_draft_for_interrupt());
+    // Keep plugin geometry retirement before this urgent redraw.
+    refresh_geometry_from_kernel();
+    auto const [width, height] = terminal_size();
+    presentation_state_.publish_dimensions(width, height);
+    static_cast<void>(plugin_ui_.cancel_unfittable_surfaces());
+    return renderer_.render() ? TuiInputOutcome::Handled : TuiInputOutcome::Failure;
   }
 
-  if (Signals::received(terminal_signals))
+  // ┌────────┬─────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────┐
+  // │Signal  │UI state                                 │Intended action                                                      │
+  // ├────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+  // │either  │Active branch summary                    │Request cancellation; additionally request eventual exit for SIGTERM │
+  // ├────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+  // │SIGTERM │No active branch summary                 │Leave the loop (break), regardless of draft contents                 │
+  // ├────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+  // │SIGINT  │No active branch summary, empty draft    │Leave the loop too (break)                                           │
+  // ├────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+  // │SIGINT  │No active branch summary, nonempty draft │Clear draft and continue                                             │
+  // └────────┴─────────────────────────────────────────┴─────────────────────────────────────────────────────────────────────┘
+  if (exit_requested)
+    terminal_signal_received_ = true;
+
+  if (branch_summary_.active())
   {
-    bool const exit_requested = Signals::try_obtain(SIGTERM);
-    if (exit_requested)
-      terminal_signal_received_ = true;
-
-    // ┌─────────────────────┬─────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────┐
-    // │Successfully claimed │UI state                                 │Intended action                                                      │
-    // ├─────────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
-    // │SIGTERM or SIGINT    │Active branch summary                    │Request cancellation; additionally request eventual exit for SIGTERM │
-    // ├─────────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
-    // │SIGTERM              │No active branch summary                 │Leave the loop (break), regardless of draft contents                 │
-    // ├─────────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
-    // │SIGINT               │No active branch summary, empty draft    │Leave the loop too (break)                                           │
-    // ├─────────────────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
-    // │SIGINT               │No active branch summary, nonempty draft │Clear draft and continue                                             │
-    // └─────────────────────┴─────────────────────────────────────────┴─────────────────────────────────────────────────────────────────────┘
-    if (branch_summary_.active())
-    {
-      if (AI_LIKELY(exit_requested || Signals::try_obtain(SIGINT)))
-      {
-        // We have an active branch summary and successfully claimed either terminal signal.
-        // Request cancellation; additionally request eventual exit for SIGTERM.
-        auto const mode = exit_requested ? BranchSummaryCancelMode::ExitAfterSettlement : BranchSummaryCancelMode::ContinueSession;
-        if (stop_for_branch_summary(branch_summary_.cancel(mode)))
-          return terminal_write_failed_ ? TuiInputOutcome::Failure : TuiInputOutcome::Exit;
-        return TuiInputOutcome::Handled;
-      }
-      // Neither terminal signal was available to consume; fall through.
-    }
-    else if (exit_requested)
-    {
-      // Claimed SIGTERM and no active branch summary. Leave the loop, regardless of draft contents.
+    // Request cancellation; additionally request eventual exit for SIGTERM.
+    auto const mode = exit_requested ? BranchSummaryCancelMode::ExitAfterSettlement : BranchSummaryCancelMode::ContinueSession;
+    if (stop_for_branch_summary(branch_summary_.cancel(mode)))
       return terminal_write_failed_ ? TuiInputOutcome::Failure : TuiInputOutcome::Exit;
-    }
-    else if (Signals::try_obtain(SIGINT))
-    {
-      // Claimed SIGINT, no active branch summary
-      if (draft_state_.draft().text.empty())
-      {
-        // and an empty draft. Leave the loop too.
-        terminal_signal_received_ = true;
-        return terminal_write_failed_ ? TuiInputOutcome::Failure : TuiInputOutcome::Exit;
-      }
-      // and nonempty draft. Clear draft and continue if successful.
-      static_cast<void>(action_controller_.clear_draft_for_interrupt());
-      if (!renderer_.render())
-      {
-        return TuiInputOutcome::Failure;
-      }
-      return TuiInputOutcome::Handled;
-    }
-    // Neither terminal signal was available to consume; fall through.
+    return TuiInputOutcome::Handled;
   }
-  return TuiInputOutcome::Pass;
+
+  if (exit_requested)
+  {
+    // SIGTERM and no active branch summary. Leave the loop, regardless of draft contents.
+    return terminal_write_failed_ ? TuiInputOutcome::Failure : TuiInputOutcome::Exit;
+  }
+
+  // SIGINT, no active branch summary
+  if (draft_state_.draft().text.empty())
+  {
+    // and an empty draft. Leave the loop too.
+    terminal_signal_received_ = true;
+    return terminal_write_failed_ ? TuiInputOutcome::Failure : TuiInputOutcome::Exit;
+  }
+  // and nonempty draft. Clear draft and continue if successful.
+  static_cast<void>(action_controller_.clear_draft_for_interrupt());
+  return renderer_.render() ? TuiInputOutcome::Handled : TuiInputOutcome::Failure;
 }
 
 TuiInputOutcome TuiSession::handle_resize_input(runtime_input::RuntimeInput const& input)
@@ -769,12 +746,6 @@ bool TuiSession::service_input_batch()
     if (polled.kind == runtime_input::InputPollKind::Discarded)
       continue;
     auto const& input = polled.input;
-    // Check and consume signals again after decoding: a handled signal consumes the retained
-    // key before either active or idle feature dispatch can use it.
-    auto const control = handle_signals();
-    apply_input_outcome(control);
-    if (control != TuiInputOutcome::Pass)
-      continue;
     if (terminal_closing_ || stopping_)
       continue;
     auto const outcome = active_run_controller_.active() ? active_run_input_.dispatch(input) : input_dispatcher_.dispatch(input);
@@ -787,13 +758,6 @@ bool TuiSession::service_input_batch()
 
 void TuiSession::start()
 {
-  using Signals = core::Signals;
-  if (Signals::received(terminal_signals))
-  {
-    terminal_signal_received_ = true;
-    request_stop();
-    return;
-  }
   // Establish one initial frame before the first wait. Later ordinary changes share
   // the flush paint boundary; terminal handoffs remain synchronous.
   if (mermaid_presentation_.service_if_changed() == MermaidServiceOutcome::RenderFailed || !renderer_.paint_for_handoff())
@@ -818,11 +782,11 @@ void TuiSession::terminal_resized()
 }
 
 // The event loop calls this before flush(), so that flush() already sees the outcome (for example a stopped session).
-void TuiSession::terminal_signal_received()
+void TuiSession::terminal_signal_received(int signum)
 {
   if (stopping_)
     return;
-  apply_input_outcome(handle_signals());
+  apply_input_outcome(handle_terminal_signal(signum));
 }
 
 void TuiSession::notified()

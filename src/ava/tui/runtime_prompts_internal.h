@@ -193,7 +193,7 @@ class RuntimePromptCoordinator final
   // before returning an Allow decision. Storage/eligibility failure denies.
   [[nodiscard]] PermissionResult resolve_permission_choice(PermissionPromptChoice selected, std::string user_guidance = {});
   // TUI thread with a permission claim: sample queued cancellation under its
-  // mutex, then call the borrowed stop predicate unlocked and observe signals.
+  // mutex, then call the borrowed stop predicate unlocked.
   // Check before saving an Allow choice and again before releasing its worker.
   [[nodiscard]] bool permission_interrupted() const;
   // TUI thread with a question claim: audit dismissal and clear its view; caller

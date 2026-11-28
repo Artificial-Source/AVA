@@ -82,7 +82,7 @@ class TuiSession final
 
   // TUI thread, once before the first wait: paint the initial frame.
   //
-  // A pending terminal signal or a paint failure stops the session immediately.
+  // A paint failure stops the session immediately.
   void start();
   // TUI thread: the terminal input fd reported ready, which may include a hangup or error.
   //
@@ -93,11 +93,11 @@ class TuiSession final
   // Resizes the ncurses screen to the kernel's terminal size, which queues KEY_RESIZE;
   // the following flush() decodes that and paints the resized frame.
   void terminal_resized();
-  // TUI thread: SIGINT and/or SIGTERM arrived and their bits were set (core::Signals::mark_received).
+  // TUI thread: the terminal signal signum (SIGINT or SIGTERM) arrived.
   //
-  // Claims and handles them (see handle_signals): depending on the state this cancels the active run or branch summary,
-  // clears a non-empty draft, or stops the session.
-  void terminal_signal_received();
+  // Handles it directly (see handle_terminal_signal): depending on the state this cancels the active run or branch summary,
+  // clears a non-empty draft, or stops the session. Does nothing when the session is already stopping.
+  void terminal_signal_received(int signum);
   // TUI thread: a producer notified the wakeup token of this session.
   //
   // Does nothing for now: flush() checks every producer mailbox.
@@ -178,9 +178,11 @@ class TuiSession final
   //
   // The session then stays inert until TuiFrontEnd::run leaves its loop and calls shutdown().
   void request_stop();
-  // TUI thread, from terminal_signal_received and again after decoding input. Automatic question resolution
-  // precedes signal claiming; a claimed signal consumes any retained input key.
-  TuiInputOutcome handle_signals();
+  // TUI thread, from terminal_signal_received: apply the policy for the terminal signal signum, which must be SIGINT or SIGTERM.
+  //
+  // An already answerable question resolves automatically before the signal cancels the active prompt.
+  // Never returns Pass: the signal is always handled.
+  [[nodiscard]] TuiInputOutcome handle_terminal_signal(int signum);
   // TUI input stage: retire wheel cadence and refresh search geometry before
   // requesting the resize frame. Pass leaves ordinary input to later stages.
   TuiInputOutcome handle_resize_input(runtime_input::RuntimeInput const& input);

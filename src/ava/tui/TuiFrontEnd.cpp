@@ -286,18 +286,13 @@ app::ExitCode TuiFrontEnd::run()
             // Resize first: a terminal signal may stop the session.
             if (wait_result.signal_received(SIGWINCH))
               session.terminal_resized();
-            // Set the bits that TuiSession::handle_signals claims, then let the session handle them.
-            bool terminal_signal = false;
-            for (int const signum : {SIGINT, SIGTERM})
-            {
-              if (wait_result.signal_received(signum))
-              {
-                core::Signals::mark_received(signum);
-                terminal_signal = true;
-              }
-            }
-            if (terminal_signal)
-              session.terminal_signal_received();
+            // Handle at most one terminal signal per wakeup.
+            // SIGTERM subsumes a SIGINT that arrived together with it: every SIGTERM action (exit, closing the run,
+            // or exiting after the branch summary settled) already goes further than the SIGINT action would.
+            if (wait_result.signal_received(SIGTERM))
+              session.terminal_signal_received(SIGTERM);
+            else if (wait_result.signal_received(SIGINT))
+              session.terminal_signal_received(SIGINT);
           }
           else if ((event & timer_started_event).any())
           {
