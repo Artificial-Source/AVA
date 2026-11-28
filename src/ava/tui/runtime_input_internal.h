@@ -38,13 +38,14 @@ void reset_input_decoder();
 // TUI thread after decoding an actionable startup event: move it into FIFO replay
 // for later normal reads. False means capacity is full and the passed event was not saved.
 [[nodiscard]] bool enqueue_startup_input(RuntimeInput input);
-// TUI startup probe with an initialized Application terminal: bypass startup replay
-// to avoid consuming and re-enqueueing it. Unknown means absent or discarded native input.
-[[nodiscard]] RuntimeInput read_curses_input_from_terminal();
-// TUI thread with a live initialized Context: decode through that Context's canonical
-// replay/native reader using its current timeout, bypassing this module's startup
-// queue. The Context is borrowed only for the call; the returned event owns its text.
-[[nodiscard]] RuntimeInput read_curses_input_from_terminal(terminal::Context& terminal_context);
+// Decode one item from terminal_context, the live initialized Context of the TUI thread.
+//
+// Reads through the Context's canonical replay/native reader using its current timeout,
+// bypassing this module's startup queue. Only a native ERR returns std::nullopt: no input
+// arrived before the timeout, or the bytes could not be decoded. Unsupported input still
+// returns a value (see empty_curses_input), so callers cannot mistake it for drained input.
+// Escape/paste may consume additional reads; the returned event owns all of its text.
+[[nodiscard]] std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context);
 // TUI startup probe with an initialized terminal: preserve complete events while
 // consuming protocol replies until the requested duration elapses or 64 events are
 // queued. Check the deadline between decodes; a decode already started can overrun it.

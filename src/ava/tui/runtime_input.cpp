@@ -342,11 +342,8 @@ bool enqueue_startup_input(RuntimeInput input)
   return input_replay().enqueue(std::move(input));
 }
 
-// TUI thread with a live Context: decode one native/replayed item using the current
-// timeout, bypassing this module's startup queue. Only native ERR gives nullopt;
-// unsupported input retains a value so polling cannot mistake it for drained input.
-// Escape/paste may consume additional reads; the returned event owns all of its text.
-static std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context)
+// Escape/paste continuation temporarily replaces the current timeout with its own.
+std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context)
 {
   wint_t value = 0;
   auto key = terminal_context.read_curses_key(value);
@@ -390,20 +387,6 @@ static std::optional<RuntimeInput> decode_terminal_input(terminal::Context& term
   }
 
   return key_input(*key);
-}
-
-// TUI startup path with Application initialized: use its live Context while leaving
-// this module's startup FIFO untouched, so the probe cannot read and requeue saved events.
-RuntimeInput read_curses_input_from_terminal()
-{
-  return read_curses_input_from_terminal(core::Application::instance().terminal_context());
-}
-
-// TUI thread: borrow Context for one decode and return owned input. This legacy
-// interface maps both native emptiness and unsupported input to Unknown.
-RuntimeInput read_curses_input_from_terminal(terminal::Context& terminal_context)
-{
-  return decode_terminal_input(terminal_context).value_or(unknown_input());
 }
 
 // TUI decoding paths use this pure borrowed-value check to suppress unsupported
@@ -452,14 +435,15 @@ void drain_startup_probe_input(std::chrono::milliseconds deadline)
     if (remaining.count() <= 0)
       break;
 
-    RuntimeInput input;
+    std::optional<RuntimeInput> input;
     {
       auto scoped_timeout = terminal_context.timeout(remaining);
-      input = read_curses_input_from_terminal();
+      input = decode_terminal_input(terminal_context);
     }
-    if (empty_curses_input(input))
+    // Nothing arrived before the timeout, or only input that is not worth saving; the deadline check above decides whether to read again.
+    if (!input || empty_curses_input(*input))
       continue;
-    if (!enqueue_startup_input(std::move(input)))
+    if (!enqueue_startup_input(std::move(*input)))
       break;
   }
 }

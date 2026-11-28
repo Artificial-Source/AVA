@@ -194,7 +194,12 @@ void test_context_replays_preserved_startup_input_once()
   std::string const preserved = std::string("typed") + static_cast<char>(0xc3) + static_cast<char>(0xa9);
   std::string replayed;
   for (std::size_t index = 0; index < 6; ++index)
-    replayed += ava::tui::runtime_input::read_curses_input_from_terminal(context).text;
+  {
+    auto const input = ava::tui::runtime_input::decode_terminal_input(context);
+    expect(input.has_value(), "every preserved startup character decodes to an input");
+    if (input)
+      replayed += input->text;
+  }
 
   expect(replayed == preserved, "runtime input re-encodes canonical wide startup characters to their original UTF-8 text");
   wint_t value = 0;
@@ -210,11 +215,11 @@ void test_runtime_replays_utf8_split_between_negotiation_and_descriptor()
   auto const padding_size = raw_read_size - std::string_view("\x1b[?1u\x1b[?1;2c").size() - 1;
   for (std::size_t index = 0; index < padding_size; ++index)
   {
-    auto const input_event = ava::tui::runtime_input::read_curses_input_from_terminal(context);
-    expect(input_event.text == "x", "startup padding remains ordered before the split UTF-8 character");
+    auto const input_event = ava::tui::runtime_input::decode_terminal_input(context);
+    expect(input_event && input_event->text == "x", "startup padding remains ordered before the split UTF-8 character");
   }
-  auto const unicode = ava::tui::runtime_input::read_curses_input_from_terminal(context);
-  expect(unicode.event.key == ava::tui::terminal::Key::Character && unicode.text == "\xc3\xa9",
+  auto const unicode = ava::tui::runtime_input::decode_terminal_input(context);
+  expect(unicode && unicode->event.key == ava::tui::terminal::Key::Character && unicode->text == "\xc3\xa9",
          "runtime input combines a UTF-8 sequence split between negotiation storage and the descriptor");
 }
 
