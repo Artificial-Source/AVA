@@ -432,6 +432,7 @@ std::optional<std::string_view> Context::terminfo_string(char const* capability)
 //static
 bool Context::resizeterm(int rows, int cols)
 {
+  DoutEntering(dc::notice, "Context::resizeterm(" << rows << ", " << cols << ")");
   // Resize native terminal state only on the registered TUI thread; marshal resize handling there.
   ASSERT(is_tui_thread());
   if (rows <= 0 || cols <= 0)
