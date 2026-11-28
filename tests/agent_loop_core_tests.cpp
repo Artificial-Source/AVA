@@ -115,13 +115,27 @@ void test_agent_loop_uses_established_session_read_limits()
   ava::session::SessionStore store(
       ava::session::SessionStoreOptions{.root_dir = root / "sessions", .workspace_dir = workspace, .session_id = "established-read-limits"});
 
-  for (std::size_t index = 0; index < 10; ++index)
+  // Without explicit limits an AgentLoop reads an established session without limits. Check that default directly:
+  // proving it by reading a history above the 8 MiB SessionReadLimits default is far too slow in sanitizer builds.
+  auto const default_limits = ava::agent::AgentLoopOptions{}.session_read_limits;
+  auto const unbounded_limits = ava::session::legacy_unbounded_session_read_limits();
+  expect(default_limits.max_file_bytes == unbounded_limits.max_file_bytes && default_limits.max_line_bytes == unbounded_limits.max_line_bytes &&
+             default_limits.max_entries == unbounded_limits.max_entries,
+         "AgentLoop reads established sessions without limits by default");
+
+  // A history above the explicit file-byte limit of the bounded loop below, with every line well within its line limit.
+  constexpr std::size_t kHistoryEntryBytes = 64U * 1024U;
+  constexpr std::size_t kBoundedMaxFileBytes = 96U * 1024U;
+  // A line limit may not exceed the file limit.
+  constexpr std::size_t kBoundedMaxLineBytes = 80U * 1024U;
+  for (std::size_t index = 0; index < 2; ++index)
   {
-    auto appended = append_session_entry_for_test(store, ava::session::SessionEntry{.id = "large-history-" + std::to_string(index),
-                                                                                    .parent_id = "",
-                                                                                    .type = ava::session::EntryType::Error,
-                                                                                    .timestamp = ava::session::now_timestamp(),
-                                                                                    .data_json = "{\"message\":\"" + std::string(900U * 1024U, 'x') + "\"}"});
+    auto appended =
+        append_session_entry_for_test(store, ava::session::SessionEntry{.id = "large-history-" + std::to_string(index),
+                                                                        .parent_id = "",
+                                                                        .type = ava::session::EntryType::Error,
+                                                                        .timestamp = ava::session::now_timestamp(),
+                                                                        .data_json = "{\"message\":\"" + std::string(kHistoryEntryBytes, 'x') + "\"}"});
     expect(appended.has_value(), "large legacy-unbounded agent history fixture appends");
     if (!appended)
       return;
@@ -150,7 +164,7 @@ void test_agent_loop_uses_established_session_read_limits()
       .append_entry = append_route_for_test(store),
       .append_batch = append_batch_route_for_test(store),
       .session_read_authority = read_authority_for_test(store),
-      .session_read_limits = ava::session::SessionReadLimits{.max_file_bytes = 8U * 1024U * 1024U, .max_line_bytes = 1024U * 1024U, .max_entries = 64},
+      .session_read_limits = ava::session::SessionReadLimits{.max_file_bytes = kBoundedMaxFileBytes, .max_line_bytes = kBoundedMaxLineBytes, .max_entries = 64},
   });
   auto bounded_result = bounded_loop.run_turn("bounded read must fail", store, provider, bounded_transport);
   ava::tests::expect_all("AgentLoop preserves legacy history reads and enforces the explicit file-byte policy",
