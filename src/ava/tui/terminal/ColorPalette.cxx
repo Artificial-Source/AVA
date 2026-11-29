@@ -274,7 +274,7 @@ std::vector<Color> ColorPalette::probe_colors(Context& context, int first_color_
 {
   DoutEntering(dc::terminal, "ColorPalette::probe_colors(" << context << ", " << first_color_index << ", " << number_of_colors << ")");
 
-  if (context.output_file_ == nullptr)
+  if (context.output_stream() == nullptr)
     return {};
 
   std::string const queries = osc4_queries(first_color_index, number_of_colors);
@@ -347,7 +347,7 @@ std::unique_ptr<ColorPalette> ColorPalette::create(Context& context)
 {
   DoutEntering(dc::notice, "ColorPalette::create(" << context << ")");
 
-  if (context.output_file_ == nullptr)
+  if (context.output_stream() == nullptr)
     return {};
 
   // Temporarily undo some of the initialization of `default_window_initialization`.

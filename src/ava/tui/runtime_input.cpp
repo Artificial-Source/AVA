@@ -90,12 +90,12 @@ class InputReplay final
   // TUI polling: consume one decoded native item while an unfinished paste owns
   // its tail. Special keys break a partial marker; only a literal full marker
   // ends ownership. True charges this discarded item to the normal input budget.
-  [[nodiscard]] bool discard_tail(Key key, wint_t value)
+  [[nodiscard]] bool discard_tail(Key key, wchar_t value)
   {
     if (!discard_paste_tail_)
       return false;
     if (key == Key::WideCharacter || key == Key::Escape)
-      static_cast<void>(observe_paste_character(static_cast<wchar_t>(value)));
+      static_cast<void>(observe_paste_character(value));
     else
       paste_end_prefix_ = 0;
     return true;
@@ -345,7 +345,7 @@ bool enqueue_startup_input(RuntimeInput input)
 // Escape/paste continuation temporarily replaces the current timeout with its own.
 std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context)
 {
-  wint_t value = 0;
+  wchar_t value = 0;
   auto key = terminal_context.read_curses_key(value);
   if (!key)
     return std::nullopt;
@@ -355,8 +355,7 @@ std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_co
     return unknown_input();
   if (key == Key::WideCharacter)
   {
-    wchar_t const character = static_cast<wchar_t>(value);
-    auto encoded = encode_wide_character(character);
+    auto encoded = encode_wide_character(value);
     if (encoded)
       return character_input(std::move(*encoded));
     return unknown_input();

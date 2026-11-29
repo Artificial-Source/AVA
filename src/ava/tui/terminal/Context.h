@@ -163,8 +163,6 @@ bool is_tui_thread();
 //
 class Context final
 {
-  friend class ColorPalette;
-
  private:
   BasicScreen first_screen_;                                    // Owns the screen iff initialize receives explicit terminal streams.
   BasicWindow stdscr_;                                          // The entire surface of the current terminal screen.
@@ -280,7 +278,7 @@ class Context final
   // Return one wide character preserved while KeyboardInputMode negotiated, exactly once and before callers read ncurses input.
   // UTF-8 split across the negotiation buffer and terminal descriptor is completed here. `wch` is an output parameter; a null pointer
   // returns false without consuming input. Invalid or truncated UTF-8 is returned byte-by-byte as U+FFFD and cannot alias controls.
-  [[nodiscard]] bool try_get_buffered_keyboard_input(wint_t* wch);
+  [[nodiscard]] bool try_get_buffered_keyboard_input(wchar_t* wch);
 
   // Read at most 4096 raw bytes currently available from the configured terminal input, waiting no longer than `timeout`.
   //
@@ -332,10 +330,11 @@ class Context final
   // Registered TUI thread with an initialized Context: read canonical startup
   // replay before native input using the current timeout. nullopt means native ERR
   // (empty/timeout/read failure); Key::Unknown means an unsupported key was consumed.
-  // Keep draining after Unknown before waiting on the descriptor. On a returned key,
-  // value holds the native code/wide character for higher-level decoding; it is not
-  // meaningful on nullopt. The result borrows no Context state and dispatches no UI work.
-  std::optional<Key> read_curses_key(wint_t& value);
+  // Keep draining after Unknown before waiting on the descriptor.
+  // When the key came from a plain character (Key::WideCharacter and the control-character mappings such as Key::Escape),
+  // wch_out holds that character. For keys decoded from an ncurses key code it is left unchanged.
+  // The result borrows no Context state and dispatches no UI work.
+  std::optional<Key> read_curses_key(wchar_t& wch_out);
 
   // Read the next character iff that is a plain wide character (not a KEY_CODE).
   std::optional<wchar_t> read_plain_wide_character();
@@ -351,8 +350,8 @@ class Context final
 
  private:
   // Return ncurses-compatible status while reading through the canonical Context first.
-  // `wch_out` is a required non-null output parameter, matching wget_wch's caller contract.
-  int read_wch(wint_t* wch_out);
+  // `value_out` is a required non-null output parameter, matching wget_wch's caller contract.
+  int read_wch(wint_t* value_out);
 
   // Convert `color` to a direct color or stable palette index. Called by create_color_pair.
   int terminal_color_index(Color color);

@@ -1,7 +1,8 @@
 #pragma once
 
-#include "utils/macros.h"
 #include "ava/debug/print_members_on.h"
+#include "utils/macros.h"
+#include "utils/Badge.h"
 
 #include <cstddef>
 #include <cwchar>
@@ -53,8 +54,8 @@ class KeyboardInputMode final
   // Decode and move out one character retained during negotiation. An incomplete UTF-8 prefix is completed from the Context's raw
   // descriptor before normal ncurses input resumes, so a sequence split at the negotiation boundary remains one wide character.
   // Invalid or still-truncated UTF-8 consumes one byte as U+FFFD, ensuring malformed input cannot alias a control character.
-  // Returns false without consuming input when `wch` is null or no buffered input remains.
-  bool try_get_wch(wint_t* wch);
+  // Returns false without consuming input when `value_out` is null or no buffered input remains.
+  bool try_get_wch(utils::Badge<Context>, wint_t* value_out);
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 };

@@ -741,7 +741,7 @@ bool RuntimePromptCoordinator::input_drained()
   // otherwise a stale 'a' after a bad byte could become a permission answer.
   runtime_input::clear_startup_input_queue();
   auto& terminal = ava::core::Application::instance().terminal_context();
-  wint_t discarded = 0;
+  wchar_t discarded = 0;
   while (terminal.try_get_buffered_keyboard_input(&discarded))
   {
   }

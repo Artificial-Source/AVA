@@ -488,9 +488,16 @@ bool Context::query_background_color()
 }
 
 // Replay one byte retained by the bounded keyboard negotiation before ncurses reads the terminal descriptor.
-bool Context::try_get_buffered_keyboard_input(wint_t* wch)
+bool Context::try_get_buffered_keyboard_input(wchar_t* wch)
 {
-  return keyboard_protocols_.try_get_wch(wch);
+  // A null output pointer must not consume buffered input (see the header).
+  if (wch == nullptr)
+    return false;
+  wint_t value;
+  bool success = keyboard_protocols_.try_get_wch({}, &value);
+  if (success)
+    *wch = static_cast<wchar_t>(value);
+  return success;
 }
 
 // Read a bounded raw byte batch from the configured terminal input descriptor.
@@ -561,22 +568,22 @@ bool Context::can_change_colors() const
   return color_palette_->last_mutable_palette_index() > 0;
 }
 
-int Context::read_wch(wint_t* wch_out)
+int Context::read_wch(wint_t* value_out)
 {
   // Read native terminal input only on the registered TUI thread; marshal input handling there.
   ASSERT(is_tui_thread());
   // Canonical Context replay has first authority over bytes consumed by bounded startup negotiation. It returns logical wide characters
   // with ncurses' ordinary OK status; only after that queue is empty may wget_wch read the terminal and report OK, KEY_CODE_YES, or ERR.
-  if (AI_UNLIKELY(keyboard_protocols_.try_get_wch(wch_out)))
+  if (AI_UNLIKELY(keyboard_protocols_.try_get_wch({}, value_out)))
     return OK;
-  return ::get_wch(wch_out);
+  return ::get_wch(value_out);
 }
 
 // Registered TUI thread: preserve read_wch's distinction between native ERR and a
 // consumed unsupported key, so input drainage does not strand ncurses-buffered keys.
-// Context remains live for the read; value is meaningful only with a returned key.
-std::optional<Key> Context::read_curses_key(wint_t& value)
+std::optional<Key> Context::read_curses_key(wchar_t& wch_out)
 {
+  wint_t value;
   int const result = read_wch(&value);
   if (result == ERR)
     return std::nullopt;
@@ -777,85 +784,85 @@ std::optional<Key> Context::read_curses_key(wint_t& value)
   }
 
   // Ordinary characters use semantic control-key mappings before the caller encodes
-  // a WideCharacter into owned UTF-8; the native value remains available to that caller.
-  wchar_t const character = static_cast<wchar_t>(value);
-  if (character == L'\r')
+  // a WideCharacter into owned UTF-8; the character remains available to that caller.
+  wchar_t const wch = wch_out = static_cast<wchar_t>(value);
+  if (wch == L'\r')
     return Key::Enter;
-  if (character == L'\n')
+  if (wch == L'\n')
     return Key::ShiftEnter;
-  if (character == L'\t')
+  if (wch == L'\t')
     return Key::Tab;
-  if (character == L' ')
+  if (wch == L' ')
     return Key::Space;
-  if (character == 0x00)
+  if (wch == 0x00)
     return Key::CtrlSpace;
-  if (character == 0x1B)
+  if (wch == 0x1B)
     return Key::Escape;
-  if (character == 0x01)
+  if (wch == 0x01)
     return Key::CtrlA;
-  if (character == 0x02)
+  if (wch == 0x02)
     return Key::CtrlB;
-  if (character == 0x03)
+  if (wch == 0x03)
     return Key::CtrlC;
-  if (character == 0x04)
+  if (wch == 0x04)
     return Key::CtrlD;
-  if (character == 0x05)
+  if (wch == 0x05)
     return Key::CtrlE;
-  if (character == 0x06)
+  if (wch == 0x06)
     return Key::CtrlF;
-  if (character == 0x07)
+  if (wch == 0x07)
     return Key::CtrlG;
-  if (character == 0x08)
+  if (wch == 0x08)
     return Key::CtrlH;
-  if (character == 0x0B)
+  if (wch == 0x0B)
     return Key::CtrlK;
-  if (character == 0x0C)
+  if (wch == 0x0C)
     return Key::CtrlL;
-  if (character == 0x1F)
+  if (wch == 0x1F)
     return Key::CtrlMinus;
-  if (character == 0x0E)
+  if (wch == 0x0E)
     return Key::CtrlN;
-  if (character == 0x0F)
+  if (wch == 0x0F)
     return Key::CtrlO;
-  if (character == 0x10)
+  if (wch == 0x10)
     return Key::CtrlP;
-  if (character == 0x11)
+  if (wch == 0x11)
     return Key::CtrlQ;
-  if (character == 0x12)
+  if (wch == 0x12)
     return Key::CtrlR;
-  if (character == 0x13)
+  if (wch == 0x13)
     return Key::CtrlS;
-  if (character == 0x14)
+  if (wch == 0x14)
     return Key::CtrlT;
-  if (character == 0x15)
+  if (wch == 0x15)
     return Key::CtrlU;
-  if (character == 0x16)
+  if (wch == 0x16)
     return Key::CtrlV;
-  if (character == 0x17)
+  if (wch == 0x17)
     return Key::CtrlW;
-  if (character == 0x18)
+  if (wch == 0x18)
     return Key::CtrlX;
-  if (character == 0x19)
+  if (wch == 0x19)
     return Key::CtrlY;
-  if (character == 0x1A)
+  if (wch == 0x1A)
     return Key::CtrlZ;
-  if (character == 0x1C)
+  if (wch == 0x1C)
     return Key::Unknown;                // Not handled.
-  if (character == 0x1D)
+  if (wch == 0x1D)
     return Key::CtrlRightBracket;
-  if (character == 0x1E)
+  if (wch == 0x1E)
     return Key::Unknown;                // Not handled.
-  if (character == 0x7F)
+  if (wch == 0x7F)
     return Key::Backspace;
   // Paranoia check: all control characters should be handled.
-  ASSERT(character >= 0x20);
+  ASSERT(wch >= 0x20);
   return Key::WideCharacter;
 }
 
 std::optional<wchar_t> Context::read_plain_wide_character()
 {
   wint_t value = 0;
-  auto const result = read_wch(&value);
+  int const result = read_wch(&value);
   if (result == ERR || result == KEY_CODE_YES)
     return std::nullopt;
   return static_cast<wchar_t>(value);
@@ -865,7 +872,7 @@ std::optional<wchar_t> Context::read_plain_wide_character()
 std::optional<wchar_t> Context::read_escape_sequence_character()
 {
   wint_t value = 0;
-  auto const result = read_wch(&value);
+  int const result = read_wch(&value);
   if (result == ERR)
     return std::nullopt;
   if (result == KEY_CODE_YES)

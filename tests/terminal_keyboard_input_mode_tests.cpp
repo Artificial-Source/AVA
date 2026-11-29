@@ -24,6 +24,29 @@ constexpr std::string_view kRequestDeviceAttributes = "\x1b[c";
 constexpr std::string_view kDisableModifyOtherKeys = "\x1b[>4;0m";
 constexpr std::string_view kPopKittyKeyboard = "\x1b[<u";
 
+// Startup bytes around the keyboard negotiation replies; prepare_terminal_keyboard_input_mode_test_case writes them
+// before the Application creates its Context, whose own KeyboardInputMode must preserve them byte-for-byte.
+constexpr std::string_view kModifyOtherKeysBefore = "before\x1b[>4;;2m";
+constexpr std::string_view kModifyOtherKeysAfter = "after\x1b[>";
+constexpr std::string_view kUnrelatedBefore = "text\x1b[31m\x1b[?xu\x1b[?1;;2c";
+constexpr std::string_view kUnrelatedAfter = "\x1b[";
+// Startup bytes that precede the Kitty replies in the handoff case.
+constexpr std::string_view kHandoffInput = "abc";
+// Kitty flags and device-attributes replies, completing a Kitty negotiation.
+constexpr std::string_view kKittyReplies = "\x1b[?1u\x1b[?1;2c";
+
+// Return the malformed UTF-8 startup bytes of the invalid_utf8 case: 14 bytes that are each replayed as U+FFFD.
+std::string malformed_utf8_input()
+{
+  std::string malformed;
+  malformed.append("\xc0\x9b", 2);          // Overlong/control alias.
+  malformed.append("\xe0\x80\x9b", 3);    // Three-byte overlong Escape alias.
+  malformed.append("\xed\xa0\x80", 3);    // UTF-16 high surrogate.
+  malformed.append("\xf4\xbf\xbf\xbf", 4); // Above U+10FFFF.
+  malformed.append("\xf0\x9f", 2);          // Truncated four-byte sequence.
+  return malformed;
+}
+
 // Verify the process Context retained the escape delay selected before its one-time initialization.
 void test_context_escape_delay_configuration(int expected_delay_ms)
 {
@@ -127,11 +150,12 @@ void test_unsupported_replies_use_modify_other_keys_fallback()
          "cleanup must disable the later fallback before popping the earlier Kitty request");
 }
 
-std::string take_buffered_input(terminal::KeyboardInputMode& mode)
+// Move out everything that the Context's own KeyboardInputMode preserved during negotiation, one byte per character.
+std::string take_buffered_input(terminal::Context& context)
 {
   std::string buffer_content;
-  wint_t wch;
-  while (mode.try_get_wch(&wch))
+  wchar_t wch;
+  while (context.try_get_buffered_keyboard_input(&wch))
     buffer_content += static_cast<char>(wch);
   return buffer_content;
 }
@@ -142,19 +166,18 @@ void test_modify_other_keys_reply_is_consumed()
   FILE* input = process_terminal_test_input();
   FILE* output = process_terminal_test_output();
   terminal::Context& context = ava::core::Application::instance().terminal_context();
+
+  // The Context negotiated with the startup bytes written by prepare_terminal_keyboard_input_mode_test_case.
+  expect(take_buffered_input(context) == std::string(kModifyOtherKeysBefore) + std::string(kModifyOtherKeysAfter),
+         "valid fallback replies must be consumed while malformed, unrelated, and incomplete bytes remain byte-for-byte");
+
+  // Check the emitted protocol sequences with a separate negotiation, so that its stop() can be observed as well.
   reset_output_file(output);
-
-  std::string const before = "before\x1b[>4;;2m";
-  std::string const after = "after\x1b[>";
-  expect(std::fwrite(before.data(), 1, before.size(), input) == before.size(), "all leading keyboard negotiation input must be written");
+  reset_terminal_input_file(input);
   write_KeyboardInputMode_reply(input, SupportedMode::ModifyOtherKeys);
-  expect(std::fwrite(after.data(), 1, after.size(), input) == after.size(), "all trailing keyboard negotiation input must be written");
   std::rewind(input);
-
   terminal::KeyboardInputMode mode;
   mode.start(context);
-  expect(take_buffered_input(mode) == before + after,
-         "valid fallback replies must be consumed while malformed, unrelated, and incomplete bytes remain byte-for-byte");
   mode.stop();
 
   std::string const emitted = read_output(output);
@@ -167,24 +190,11 @@ void test_modify_other_keys_reply_is_consumed()
 // Verify that only complete expected protocol replies are consumed and all other raw bytes remain replayable exactly once.
 void test_unrelated_input_is_buffered()
 {
-  FILE* input = process_terminal_test_input();
-  FILE* output = process_terminal_test_output();
   terminal::Context& context = ava::core::Application::instance().terminal_context();
-  reset_output_file(output);
-
-  // Context starts its owned KeyboardInputMode, so these are fresh replies for mode.start below.
-  std::string const unrelated1 = "text\x1b[31m\x1b[?xu\x1b[?1;;2c";
-  std::string const unrelated2 = "\x1b[";
-  std::string const unrelated = unrelated1 + unrelated2;
-  expect(std::fwrite(unrelated1.data(), 1, unrelated1.size(), input) == unrelated1.size(), "all unrelated1 keyboard negotiation input must be written");
-  write_KeyboardInputMode_reply(input, SupportedMode::KittyProtocol);
-  expect(std::fwrite(unrelated2.data(), 1, unrelated2.size(), input) == unrelated2.size(), "all unrelated2 keyboard negotiation input must be written");
-  std::rewind(input);
-
-  terminal::KeyboardInputMode mode;
-  mode.start(context);
-  expect(take_buffered_input(mode) == unrelated, "ordinary, malformed, unrelated, and incomplete escape input must survive negotiation byte-for-byte");
-  expect(take_buffered_input(mode).empty(), "taking buffered negotiation input must clear it");
+  // The Context negotiated with the startup bytes written by prepare_terminal_keyboard_input_mode_test_case.
+  expect(take_buffered_input(context) == std::string(kUnrelatedBefore) + std::string(kUnrelatedAfter),
+         "ordinary, malformed, unrelated, and incomplete escape input must survive negotiation byte-for-byte");
+  expect(take_buffered_input(context).empty(), "taking buffered negotiation input must clear it");
 }
 
 // Verify Context exposes negotiation-preserved bytes exactly once to the runtime input owner.
@@ -202,8 +212,8 @@ void test_context_replays_preserved_startup_input_once()
   }
 
   expect(replayed == preserved, "runtime input re-encodes canonical wide startup characters to their original UTF-8 text");
-  wint_t value = 0;
-  expect(!context.try_get_buffered_keyboard_input(&value), "Context exposes each negotiation-preserved character exactly once");
+  wchar_t wch = 0;
+  expect(!context.try_get_buffered_keyboard_input(&wch), "Context exposes each negotiation-preserved character exactly once");
   expect(!context.try_get_buffered_keyboard_input(nullptr), "a null Context output pointer consumes no buffered keyboard input");
 }
 
@@ -226,50 +236,29 @@ void test_runtime_replays_utf8_split_between_negotiation_and_descriptor()
 // Verify malformed UTF-8 can never be decoded into Escape, a surrogate, or an out-of-range scalar.
 void test_invalid_utf8_replays_as_replacement_characters()
 {
-  FILE* input = process_terminal_test_input();
-  FILE* output = process_terminal_test_output();
   terminal::Context& context = ava::core::Application::instance().terminal_context();
-  reset_output_file(output);
-
-  std::string malformed;
-  malformed.append("\xc0\x9b", 2);          // Overlong/control alias.
-  malformed.append("\xe0\x80\x9b", 3);    // Three-byte overlong Escape alias.
-  malformed.append("\xed\xa0\x80", 3);    // UTF-16 high surrogate.
-  malformed.append("\xf4\xbf\xbf\xbf", 4); // Above U+10FFFF.
-  malformed.append("\xf0\x9f", 2);          // Truncated four-byte sequence.
-  malformed += "\x1b[?1u\x1b[?1;2c";
-  prepare_input(input, malformed);
-
-  terminal::KeyboardInputMode mode;
-  mode.start(context);
-  wint_t value = 0;
+  // The Context negotiated with the malformed startup bytes written by prepare_terminal_keyboard_input_mode_test_case.
   std::size_t replacements = 0;
-  while (mode.try_get_wch(&value))
+  wchar_t wch = 0;
+  while (context.try_get_buffered_keyboard_input(&wch))
   {
-    expect(value == 0xfffd, "invalid UTF-8 startup bytes replay only as replacement characters, never controls or invalid scalars");
+    expect(wch == 0xfffd, "invalid UTF-8 startup bytes replay only as replacement characters, never controls or invalid scalars");
     ++replacements;
   }
-  expect(replacements == 14, "each malformed or truncated byte is consumed exactly once as U+FFFD");
-  mode.stop();
+  expect(replacements == malformed_utf8_input().size(), "each malformed or truncated byte is consumed exactly once as U+FFFD");
 }
 
 // Verify handoff compaction drops delivered input while retaining every queued character that has not been observed.
 void test_handoff_preserves_only_unconsumed_input()
 {
-  FILE* input = process_terminal_test_input();
-  FILE* output = process_terminal_test_output();
   terminal::Context& context = ava::core::Application::instance().terminal_context();
-  reset_output_file(output);
-
-  prepare_input(input, "abc\x1b[?1u\x1b[?1;2c");
-  terminal::KeyboardInputMode mode;
-  mode.start(context);
-  wint_t first = 0;
-  expect(mode.try_get_wch(&first) && first == L'a', "handoff fixture consumes its first queued character");
-  mode.stop();
-  mode.start(context);
-  expect(take_buffered_input(mode) == "bc", "handoff restart retains unconsumed characters without replaying the consumed prefix");
-  mode.stop();
+  // The Context negotiated with the startup bytes written by prepare_terminal_keyboard_input_mode_test_case.
+  wchar_t first = 0;
+  expect(context.try_get_buffered_keyboard_input(&first) && first == L'a', "handoff fixture consumes its first queued character");
+  // The handoff stops the Context's KeyboardInputMode and the restore starts it again.
+  context.leave_terminal_for_handoff();
+  context.restore_terminal_after_handoff();
+  expect(take_buffered_input(context) == "bc", "handoff restart retains unconsumed characters without replaying the consumed prefix");
 }
 
 // Verify that explicit repeated shutdown emits each required restoration sequence only once.
@@ -326,6 +315,30 @@ void prepare_terminal_keyboard_input_mode_test_case(std::string_view test_case, 
     std::string const preserved = std::string("typed") + static_cast<char>(0xc3) + static_cast<char>(0xa9);
     expect(std::fwrite(preserved.data(), 1, preserved.size(), input) == preserved.size(), "all startup input bytes must be written");
     write_KeyboardInputMode_reply(input, SupportedMode::KittyProtocol);
+  }
+  else if (test_case == "modify_other_keys_reply")
+  {
+    expect(std::fwrite(kModifyOtherKeysBefore.data(), 1, kModifyOtherKeysBefore.size(), input) == kModifyOtherKeysBefore.size(),
+           "all leading keyboard negotiation input must be written");
+    write_KeyboardInputMode_reply(input, SupportedMode::ModifyOtherKeys);
+    expect(std::fwrite(kModifyOtherKeysAfter.data(), 1, kModifyOtherKeysAfter.size(), input) == kModifyOtherKeysAfter.size(),
+           "all trailing keyboard negotiation input must be written");
+  }
+  else if (test_case == "unrelated_input")
+  {
+    expect(std::fwrite(kUnrelatedBefore.data(), 1, kUnrelatedBefore.size(), input) == kUnrelatedBefore.size(), "all leading unrelated input must be written");
+    write_KeyboardInputMode_reply(input, SupportedMode::KittyProtocol);
+    expect(std::fwrite(kUnrelatedAfter.data(), 1, kUnrelatedAfter.size(), input) == kUnrelatedAfter.size(), "all trailing unrelated input must be written");
+  }
+  else if (test_case == "invalid_utf8")
+  {
+    std::string const bytes = malformed_utf8_input() + std::string(kKittyReplies);
+    expect(std::fwrite(bytes.data(), 1, bytes.size(), input) == bytes.size(), "malformed UTF-8 startup fixture must be written completely");
+  }
+  else if (test_case == "handoff_input")
+  {
+    std::string const bytes = std::string(kHandoffInput) + std::string(kKittyReplies);
+    expect(std::fwrite(bytes.data(), 1, bytes.size(), input) == bytes.size(), "handoff startup fixture must be written completely");
   }
   else if (test_case == "split_utf8_replay")
   {

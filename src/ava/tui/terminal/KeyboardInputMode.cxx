@@ -224,16 +224,16 @@ void KeyboardInputMode::start(Context& context)
 }
 
 // Replay one logical character while retaining byte order across the raw-negotiation/ncurses boundary.
-bool KeyboardInputMode::try_get_wch(wint_t* wch)
+bool KeyboardInputMode::try_get_wch(utils::Badge<Context>, wint_t* value_out)
 {
-  if (wch == nullptr || buffered_input_offset_ >= buffered_input_.size())
+  if (value_out == nullptr || buffered_input_offset_ >= buffered_input_.size())
     return false;
 
   auto const lead = static_cast<unsigned char>(buffered_input_[buffered_input_offset_]);
   auto const width = ava::core::utf8_expected_width(lead);
   if (width == 0)
   {
-    *wch = 0xfffd;
+    *value_out = 0xfffd;
     ++buffered_input_offset_;
     return true;
   }
@@ -254,7 +254,7 @@ bool KeyboardInputMode::try_get_wch(wint_t* wch)
   auto const available = buffered_input_.size() - buffered_input_offset_;
   if (width > available)
   {
-    *wch = 0xfffd;
+    *value_out = 0xfffd;
     ++buffered_input_offset_;
     return true;
   }
@@ -262,11 +262,11 @@ bool KeyboardInputMode::try_get_wch(wint_t* wch)
   auto const decoded = ava::core::decode_utf8_scalar(buffered_input_, buffered_input_offset_);
   if (!decoded)
   {
-    *wch = 0xfffd;
+    *value_out = 0xfffd;
     ++buffered_input_offset_;
     return true;
   }
-  *wch = static_cast<wint_t>(decoded->scalar);
+  *value_out = static_cast<wint_t>(decoded->scalar);
   buffered_input_offset_ += decoded->length;
   return true;
 }
