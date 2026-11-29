@@ -54,13 +54,13 @@ struct TuiPaintFailure {
 //
 // TuiFrontEnd::run owns the event loop and drives this session through its public members,
 // partly via the handlers TuiTerminalInputHandler and TuiNotificationHandler:
-// it calls start() once, then for every wakeup terminal_input_ready(), terminal_resized(), terminal_signal_received(),
-// branch_summary_changed(), subagents_changed() and/or notified(), followed by flush(), until the application terminates
-// the loop; and finally shutdown().
+// it calls start() once, then for every wakeup terminal_input_ready(), service_terminal_input(), terminal_resized(),
+// terminal_signal_received(), branch_summary_changed(), subagents_changed() and/or notified(), followed by flush(),
+// until the application terminates the loop; and finally shutdown().
 // Timers do not go through this object: TuiTimeoutHandler owns them and runs them just before flush().
 // The one exception is the frame timer of the renderer, which paints through paint_due_frame() when a frame becomes due.
-// For now flush() still services every mailbox and polls the terminal input itself;
-// those parts will move into the handlers.
+// For now flush() still services every mailbox itself; that part will move into the handlers.
+// Terminal input is read only by service_terminal_input(), never by flush().
 // Read docs/engineering/tui-architecture.md before adding a feature or timer.
 class TuiSession final
 {
@@ -83,15 +83,23 @@ class TuiSession final
   // TUI thread, once before the first wait: paint the initial frame.
   //
   // A paint failure stops the session immediately.
+  // Requests a first service of the terminal input: input captured while the terminal was initialized
+  // waits above the descriptor and would otherwise not be read until the user types again.
   void start();
-  // TUI thread: the terminal input fd reported ready, which may include a hangup or error.
+  // TUI thread: the terminal input fd reported ready, with ready being the reported conditions, which may include a hangup or error.
   //
-  // Only records hangup and error; the input itself is read by flush().
+  // Records a hangup or error, so that the following input service only drains the final input, then services the input.
   void terminal_input_ready(utils::threading::EventLoop::ReadyEvents ready);
+  // TUI thread: read and dispatch terminal input until none is left.
+  //
+  // This is the only place that reads terminal input. It stops early, after one batch or when an active run published
+  // its final result; when input may remain it requests another service (request_terminal_input_service).
+  // Does nothing when the session is stopping.
+  void service_terminal_input();
   // TUI thread: the terminal was resized (SIGWINCH).
   //
-  // Resizes the ncurses screen to the kernel's terminal size, which queues KEY_RESIZE;
-  // the following flush() decodes that and paints the resized frame.
+  // Resizes the ncurses screen to the kernel's terminal size, which queues KEY_RESIZE,
+  // and requests an input service, which decodes that and requests the resized frame.
   void terminal_resized();
   // TUI thread: the terminal signal signum (SIGINT or SIGTERM) arrived.
   //
@@ -114,10 +122,9 @@ class TuiSession final
   void subagents_changed();
   // TUI thread, once after all events of one wakeup were dispatched: process the pending work.
   //
-  // This handles terminal closure, consumes application updates, services presentations
-  // and decodes at most one batch of terminal input. It does not paint: changes request a frame,
-  // which the frame timer paints when it becomes due (paint_due_frame). Work that is left behind
-  // notifies the session's own wakeup, so that the next wait returns immediately.
+  // This handles terminal closure, consumes application updates and services presentations; it reads no terminal input.
+  // It does not paint: changes request a frame, which the frame timer paints when it becomes due (paint_due_frame).
+  // Work that is left behind notifies the session's own wakeup, so that the next wait returns immediately.
   void flush();
   // TUI thread, outside any timer callback: the frame timer failed to paint (it threw TuiPaintFailure).
   //
@@ -158,22 +165,30 @@ class TuiSession final
   //
   // Throws TuiPaintFailure when painting failed.
   void paint_due_frame();
-  // TUI thread, at the start of flush(). Observe paint and terminal failures;
-  // cancellation may release workers, so it must run outside timer callbacks.
+  // TUI thread, at the start of flush() and before servicing input after a hangup or error. Observe paint and terminal
+  // failures; cancellation may release workers, so it must run outside timer callbacks.
   void service_control();
   // TUI thread after due timers: consume at most 256 events, then attempt final
   // settlement. Return whether another turn can process accepted application work.
+  // A settled run requests an input service, because its final result held back input.
   [[nodiscard]] bool service_application_updates();
   // TUI thread after run updates: consume feature failure/outcome flags and diagram
   // readiness before decoding input. Never waits.
   // Host prompts hold diagram work.
   void service_presentations();
-  // TUI thread after updates: poll at most 32 input results, including discarded
-  // replies. True keeps the next wait nonblocking; closing input is drained only.
+  // TUI thread, from service_terminal_input only: poll at most 32 input results, including discarded replies,
+  // and dispatch them; closing input is drained only.
+  //
+  // Returns true when the batch limit was reached, so that input may remain.
+  // Returns false when no input was left, when the session is stopping, or when the active run published its final
+  // result: the input then waits until service_application_updates settled that run, which requests another service.
   [[nodiscard]] bool service_input_batch();
   // TUI thread: centralize stop and I/O-failure latches after a stage returns.
   // Pass/Handled leave the next input or loop phase available.
   void apply_input_outcome(TuiInputOutcome outcome);
+  // TUI thread: make TuiFrontEnd::run call service_terminal_input in its next turn, without waiting for the
+  // terminal descriptor to become readable (see TuiFrontEnd::terminal_input_wakeup).
+  void request_terminal_input_service() const { terminal_input_wakeup_.notify(); }
   // TUI thread: stop all further work of this session and ask the application to shut down.
   //
   // The session then stays inert until TuiFrontEnd::run leaves its loop and calls shutdown().
@@ -231,6 +246,8 @@ class TuiSession final
   TuiTimeoutHandler& timeout_handler_;
   // Token copied for every producer; created from notify_event in TuiFrontEnd::run.
   TuiWakeup notify_wakeup_;
+  // Token that makes TuiFrontEnd::run service the terminal input (see request_terminal_input_service).
+  TuiWakeup terminal_input_wakeup_;
   // TUI-owned display data; readers borrow const views and features update them through named operations.
   RuntimePresentationState presentation_state_;
   // TUI-thread output-modal policy shared by idle and active dispatch. Its current

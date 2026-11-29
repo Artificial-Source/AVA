@@ -52,6 +52,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       terminal_context_(terminal_context),
       timeout_handler_(timeout_handler),
       notify_wakeup_(std::move(notify_wakeup)),
+      terminal_input_wakeup_(frontend.terminal_input_wakeup()),
       presentation_state_(frontend, initial_status_line),
       command_output_(presentation_state_),
       attachments_(presentation_state_),
@@ -159,6 +160,8 @@ TuiInputOutcome TuiSession::handle_terminal_signal(int signum)
     static_cast<void>(action_controller_.clear_draft_for_interrupt());
     // Keep plugin geometry retirement before this urgent redraw.
     refresh_geometry_from_kernel();
+    // A changed size queued KEY_RESIZE, which does not make the terminal descriptor readable.
+    request_terminal_input_service();
     auto const [width, height] = terminal_size();
     presentation_state_.publish_dimensions(width, height);
     static_cast<void>(plugin_ui_.cancel_unfittable_surfaces());
@@ -674,6 +677,8 @@ void TuiSession::service_control()
   // Stop ordinary dispatch before draining final buffered bytes. HUP is a normal close;
   // descriptor errors are failures. Neither can remain a level-triggered wait.
   terminal_closing_ = true;
+  // Drain the final buffered input, also when no further readiness of the terminal descriptor would report it.
+  request_terminal_input_service();
   terminal_write_failed_ = terminal_write_failed_ || terminal_error_;
   if (active_run_controller_.active())
     static_cast<void>(active_run_controller_.cancel(ActiveRunCancel::Close));
@@ -701,6 +706,8 @@ bool TuiSession::service_application_updates()
     ASSERT(!completed->terminal_signal_received() || completed->break_loop());
     if (completed->break_loop())
       request_stop();
+    // service_input_batch stopped reading when this run published its final result; read what was held back.
+    request_terminal_input_service();
   }
   return active_run_controller_.has_pending_updates();
 }
@@ -719,17 +726,17 @@ void TuiSession::service_presentations()
     apply_input_outcome(TuiInputOutcome::Failure);
 }
 
-// Count decoded and discarded results alike. A full batch requests another
-// turn, which services providers and timers before polling buffered input again.
+// Count decoded and discarded results alike. A full batch makes service_terminal_input request another
+// turn, which services providers, signals and timers before polling buffered input again.
 bool TuiSession::service_input_batch()
 {
   for (std::size_t count = 0; count < kInputBatchLimit && !stopping_; ++count)
   {
-    // Process a published final result before decoding more keys. Closing an
-    // unfinished run still decodes and discards input in the active handler;
+    // Process a published final result before decoding more keys: settling the run in service_application_updates
+    // requests another input service. Closing an unfinished run still decodes and discards input in the active handler;
     // leaving those bytes on a level-triggered fd would make wait spin.
     if (!terminal_closing_ && active_run_controller_.active() && !active_run_controller_.accepts_input())
-      return active_run_controller_.has_pending_updates();
+      return false;
     auto polled = runtime_input::poll_curses_input();
     if (polled.kind == runtime_input::InputPollKind::Empty)
     {
@@ -756,12 +763,23 @@ bool TuiSession::service_input_batch()
   return !stopping_;
 }
 
+void TuiSession::service_terminal_input()
+{
+  if (stopping_)
+    return;
+  if (service_input_batch())
+    request_terminal_input_service();
+}
+
 void TuiSession::start()
 {
   // Establish one initial frame before the first wait. Later ordinary changes share
   // the flush paint boundary; terminal handoffs remain synchronous.
   if (mermaid_presentation_.service_if_changed() == MermaidServiceOutcome::RenderFailed || !renderer_.paint_for_handoff())
     apply_input_outcome(TuiInputOutcome::Failure);
+  // Input that arrived while the terminal was initialized (the startup replay queue, the keyboard negotiation buffer)
+  // does not make the terminal descriptor readable.
+  request_terminal_input_service();
 }
 
 void TuiSession::terminal_input_ready(utils::threading::EventLoop::ReadyEvents ready)
@@ -771,14 +789,19 @@ void TuiSession::terminal_input_ready(utils::threading::EventLoop::ReadyEvents r
   // observes it and starts draining the final buffered input.
   terminal_hangup_ = terminal_hangup_ || has_event(ready, ReadyEvents::hangup);
   terminal_error_ = terminal_error_ || has_event(ready, ReadyEvents::error);
+  // Switch to closing before reading, so that the final input after a hangup or error is drained without being dispatched.
+  if (terminal_hangup_ || terminal_error_)
+    service_control();
+  service_terminal_input();
 }
 
-// The event loop calls this before flush(), so the queued KEY_RESIZE is decoded and painted by that flush().
 void TuiSession::terminal_resized()
 {
   if (stopping_)
     return;
   refresh_geometry_from_kernel();
+  // A changed size queued KEY_RESIZE, which does not make the terminal descriptor readable.
+  request_terminal_input_service();
 }
 
 // The event loop calls this before flush(), so that flush() already sees the outcome (for example a stopped session).
@@ -840,29 +863,17 @@ void TuiSession::flush()
   service_control();
   if (stopping_)
     return;
+  // Final buffered input is finite and service_terminal_input drains it until the session stops.
+  // Do not launch discovery/presentation work while draining these bytes.
   if (terminal_closing_)
-  {
-    // Final buffered input is finite. Do not launch discovery/presentation
-    // work while draining these bytes; come back until the drain stops the session.
-    static_cast<void>(service_input_batch());
-    if (!stopping_)
-      notify_wakeup_.notify();
     return;
-  }
   auto const application_pending = service_application_updates();
   service_presentations();
-  auto const input_pending = !stopping_ && service_input_batch();
   if (stopping_)
     return;
-  if (terminal_closing_)
-  {
-    notify_wakeup_.notify();
-    return;
-  }
 
-  // Work that was left behind (bounded batches, keys buffered inside ncurses that do not
-  // make the fd readable) gets another flush without sleeping.
-  if (application_pending || input_pending || active_run_controller_.has_pending_updates())
+  // Application work that was left behind (a bounded event backlog) gets another flush without sleeping.
+  if (application_pending || active_run_controller_.has_pending_updates())
     notify_wakeup_.notify();
 }
 

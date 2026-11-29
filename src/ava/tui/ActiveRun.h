@@ -176,7 +176,7 @@ class ActiveRun final
   // No operation means there is no worker whose prompt needs cancellation.
   [[nodiscard]] bool stop_requested() const;
   // TUI thread before showing a prompt: stop the spinner and close search so the
-  // permission/question prompt receives keys.
+  // permission/question prompt receives keys, and request an input service so its input quarantine ends.
   void before_prompt();
   // TUI thread: service the active prompt, then try queued requests if it completed.
   // This path does not decode input or produce permission Escape stop requests.
@@ -186,6 +186,7 @@ class ActiveRun final
   [[nodiscard]] bool apply_prompt_outcome(PromptServiceOutcome outcome);
   // TUI thread: refresh kernel geometry before allowing any plugin surface input.
   // Returns whether an unfittable surface was removed and needs repaint.
+  // Requests an input service, because a changed size queues KEY_RESIZE.
   [[nodiscard]] bool refresh_plugin_surface_fit();
   // TUI thread: validate plugin fit before asking the renderer for a frame.
   [[nodiscard]] bool render();

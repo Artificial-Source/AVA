@@ -88,6 +88,10 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // The Event that the subagent coordinator notifies after every change of its subagents.
   // Registered here for the same reason: the application gives the wakeup to the coordinator before run() starts.
   utils::threading::EventLoop::Event const subagents_event_;
+  // The Event that makes run() service the terminal input although its descriptor need not be readable:
+  // input can wait above the descriptor (in ncurses, in the keyboard negotiation buffer or in the startup replay queue).
+  // Registered here so that it is valid for every owner that can request it, including those of tests that never call run().
+  utils::threading::EventLoop::Event const terminal_input_pending_event_;
 
  public:
   // Return a wakeup token for branch_summary_event_.
@@ -102,6 +106,15 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // modal dialog once, if it is open. Several notifications may merge into one wakeup.
   TuiWakeup subagents_wakeup(utils::Badge<app::Interactive>) const { return {event_loop_, subagents_event_}; }
 
+  // Return a wakeup token for terminal_input_pending_event_.
+  //
+  // notify() on the returned token makes run() service the terminal input in its next turn, without waiting for the
+  // descriptor to become readable. Notify it after anything that may have left terminal input that does not make the
+  // descriptor readable: a geometry refresh that queued KEY_RESIZE, a prompt that must reach an empty-input boundary,
+  // a completed run whose final result held back input, or an input batch that stopped at its limit.
+  // A redundant notification costs one nonblocking read.
+  TuiWakeup terminal_input_wakeup() const { return {event_loop_, terminal_input_pending_event_}; }
+
  protected:
   // Construct startup presentation state for one derived application frontend.
   // Construct before a session borrows this owner; terminal initialization
@@ -111,7 +124,8 @@ class TuiFrontEnd : public frontend::FrontEnd,
         options_(std::move(options)),
         event_loop_(std::make_shared<utils::threading::EventLoop>()),
         branch_summary_event_(event_loop_->watch_event()),
-        subagents_event_(event_loop_->watch_event())
+        subagents_event_(event_loop_->watch_event()),
+        terminal_input_pending_event_(event_loop_->watch_event())
   {
   }
 

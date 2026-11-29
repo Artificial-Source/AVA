@@ -224,24 +224,38 @@ subagent coordinator before `run` starts. Then `run` repeats:
       and update feature presentation. An open host prompt holds provider events,
       Mermaid completions and display-settings reloads until the prompt retires.
       Their pending work stays queued.
-   3. **Input.** Poll up to 32 input results. A discarded control reply consumed input
-      and counts toward that budget; it does not mean the input buffer is empty.
-      Flush does not handle signals: they are dispatched only by the signals event (step 4).
-   4. **Left-over work.** When work remains (a full input batch, keys buffered inside
-      ncurses that do not make the descriptor readable, or a bounded event backlog),
+   3. **Left-over work.** When application work remains (a bounded event backlog),
       notify the session's own wakeup so that the next wait returns immediately.
+
+   Flush reads no terminal input and handles no signals: input is serviced only from the
+   terminal input events, and signals only by the signals event (step 4).
 3. **Wait.** Sleep until terminal input is ready, a signal arrives, a producer notifies, or the
-   first running timer expires. `expire` returns that deadline; for as long as
+   first running timer expires.
+   Terminal input is never left behind above the descriptor (in ncurses' own queue, in the
+   keyboard negotiation buffer or in the startup replay queue) when the loop gets here:
+   the last input service read until it found no input, or the terminal-input-pending Event was
+   notified, which makes this wait return at once. `expire` returns that deadline; for as long as
    the flush above exists, which may start timers, `run` asks `TuiTimeoutHandler::next_deadline`
    again instead. Both record the deadline, so that a timer that another thread starts, to expire
    before it, wakes the TUI thread. A deadline in the past, of a timer that was started during this
    turn, makes the wait a poll.
    The only way out of the loop is the `terminated` status set by `terminate()`.
 4. **Dispatch.** Pass input readiness, including hangup and error, to
-   `TuiTerminalInputHandler::input_ready` and notifications to
-   `TuiNotificationHandler::notified`. For now these two handlers only forward
-   to `TuiSession`. The signals event calls `TuiSession::terminal_resized` for SIGWINCH, which
-   resizes the ncurses screen to the kernel's size and so queues `KEY_RESIZE` for the next flush;
+   `TuiTerminalInputHandler::input_ready`, the terminal-input-pending Event to
+   `TuiTerminalInputHandler::input_pending`, and notifications to
+   `TuiNotificationHandler::notified`. For now these handlers only forward
+   to `TuiSession`. Both terminal input handlers end in `TuiSession::service_terminal_input`,
+   the only place that reads and dispatches terminal input: it polls up to 32 input results
+   (a discarded control reply consumed input and counts toward that budget) until none is left.
+   A full batch notifies the terminal-input-pending Event (`TuiFrontEnd::terminal_input_wakeup`),
+   so that timers, application updates and signals get a turn before the next batch.
+   That Event is also notified by everything that can leave input which does not make the
+   descriptor readable: session start (input captured during terminal initialization),
+   every geometry refresh that may queue `KEY_RESIZE`, a new host prompt (which quarantines
+   input until a service finds none left), the settlement of a run whose final result held back
+   input, and the start of a terminal closure.
+   The signals event calls `TuiSession::terminal_resized` for SIGWINCH, which
+   resizes the ncurses screen to the kernel's size and so queues `KEY_RESIZE` for an input service;
    for SIGTERM, or else SIGINT, it calls `TuiSession::terminal_signal_received` with that signal number,
    which handles it at once; a SIGINT that arrives in the same wakeup as SIGTERM is subsumed by it.
    No pending-signal bits (`core::Signals`) are involved. The branch-summary event calls `TuiSession::branch_summary_changed`,

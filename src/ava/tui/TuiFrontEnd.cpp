@@ -228,6 +228,7 @@ app::ExitCode TuiFrontEnd::run()
     Dout(dc::tuievents, "Timer started event has index " << EventLoop::index(timer_started_event));
     Dout(dc::tuievents, "Branch summary event has index " << EventLoop::index(branch_summary_event_));
     Dout(dc::tuievents, "Subagents event has index " << EventLoop::index(subagents_event_));
+    Dout(dc::tuievents, "Terminal input pending event has index " << EventLoop::index(terminal_input_pending_event_));
 
     timeout_handler_.attach(TuiWakeup(event_loop_, timer_started_event));
 
@@ -261,6 +262,8 @@ app::ExitCode TuiFrontEnd::run()
       deadline = timeout_handler_.next_deadline();
 
       // Wait for the next Event. A deadline in the past, of a timer that was started during this turn, makes this a poll that does not block.
+      // Terminal input is never left behind above the descriptor at this point: TuiSession::service_terminal_input read until
+      // it found no input, or terminal_input_wakeup() was notified, which makes this wait return at once.
       if (deadline)
         event_loop.wait_until(*deadline);
       else
@@ -307,6 +310,11 @@ app::ExitCode TuiFrontEnd::run()
           {
             // A subagent changed.
             session.subagents_changed();
+          }
+          else if ((event & terminal_input_pending_event_).any())
+          {
+            // Terminal input may be waiting above the descriptor (see terminal_input_wakeup).
+            terminal_input_handler_.input_pending();
           }
           else
             notification_handler_.notified();
