@@ -205,7 +205,7 @@ RuntimeInput read_bracketed_paste(terminal::Context& terminal_context)
   replay.begin_paste();
   std::string pasted;
   {
-    auto scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(1000));
+    terminal::ScopedTimeout scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(1000));
     while (pasted.size() < kMaxBracketedPasteBytes)
     {
       auto const character = terminal_context.read_plain_wide_character();
@@ -252,7 +252,7 @@ std::optional<RuntimeInput> read_escape_sequence_input(terminal::Context& termin
 {
   std::string consumed;
   {
-    auto scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(config::default_terminal_escape_delay_ms));
+    terminal::ScopedTimeout scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(config::default_terminal_escape_delay_ms));
     consumed = read_escape_sequence_body(terminal_context);
   }
 
@@ -403,11 +403,13 @@ InputPollResult poll_curses_input()
 {
   if (auto queued = input_replay().take_startup())
     return {.kind = InputPollKind::Input, .input = std::move(*queued)};
+
+  auto& terminal_context = core::Application::instance().terminal_context();
   // Only the initial native read is nonblocking. The decoder temporarily applies
   // its existing escape/paste continuation timeouts once a sequence has started.
-  auto& terminal_context = core::Application::instance().terminal_context();
-  auto scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(0));
-  auto input = decode_terminal_input(terminal_context);
+  terminal::ScopedTimeout scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(0));
+  std::optional<RuntimeInput> input = decode_terminal_input(terminal_context);
+
   if (!input)
     return {.kind = InputPollKind::Empty};
   if (empty_curses_input(*input))
@@ -436,7 +438,7 @@ void drain_startup_probe_input(std::chrono::milliseconds deadline)
 
     std::optional<RuntimeInput> input;
     {
-      auto scoped_timeout = terminal_context.timeout(remaining);
+      terminal::ScopedTimeout scoped_timeout = terminal_context.timeout(remaining);
       input = decode_terminal_input(terminal_context);
     }
     // Nothing arrived before the timeout, or only input that is not worth saving; the deadline check above decides whether to read again.

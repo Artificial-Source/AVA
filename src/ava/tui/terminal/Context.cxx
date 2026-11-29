@@ -115,6 +115,10 @@ void Context::initialize(FILE* outfd, FILE* infd)
   // After this, application windows own all staging; never write through stdscr.
   stdscr_.refresh();
 
+  // Tell the destructor that initialized was called.
+  // Do this here so that ColorPalette::create is allowed to use ScopedTimeout that calls Application::instance().terminal_context().
+  initialized_ = true;
+
   // If this isn't a direct-color terminal, probe its color palette using OSC 4.
   if (COLORS < 0x1000000)
     color_palette_ = ColorPalette::create(*this);
@@ -129,9 +133,6 @@ void Context::initialize(FILE* outfd, FILE* infd)
   // Start keyboard input mode to disambiguate escape codes, most notably to
   // be able to tell the difference between Enter and cntrl-Enter.
   keyboard_protocols_.start(*this);
-
-  // Tell the destructor that initialized was called.
-  initialized_ = true;
 }
 
 Context::~Context()

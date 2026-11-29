@@ -346,7 +346,7 @@ class Context final
   std::optional<wchar_t> read_escape_sequence_character();
 
   // Set a temporary input timeout of delay_ms on stdscr; the previous timeout is restored when the returned scope is destroyed.
-  ScopedTimeout timeout(std::chrono::milliseconds delay_ms) { return {delay_ms}; }
+  [[nodiscard]] ScopedTimeout timeout(std::chrono::milliseconds delay_ms) { return {delay_ms}; }
 
  private:
   // Return ncurses-compatible status while reading through the canonical Context first.

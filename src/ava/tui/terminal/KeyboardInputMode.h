@@ -23,7 +23,7 @@ class KeyboardInputMode final
   bool kitty_push_requested_ = false;           // Whether a Kitty push write may have activated a stack entry.
   bool modify_other_keys_requested_ = false;    // Whether a modifyOtherKeys write may have activated level 2; this is not confirmation.
   std::string buffered_input_;                  // Non-protocol raw bytes retained in arrival order across negotiation and handoff.
-  std::size_t buffered_input_offset_ = 0;        // First unconsumed byte; consumed bytes are compacted by the next start.
+  std::size_t buffered_input_offset_ = 0;       // First unconsumed byte; consumed bytes are compacted by the next start.
 
  public:
   // Create an inactive mode manager without reading from or writing to a terminal.

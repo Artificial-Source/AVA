@@ -45,7 +45,7 @@ static constexpr std::array<double, 3> d65_white_point = []() {
 }();
 
 static constexpr double cielab_delta = 6.0 / 29.0;
-static constexpr int palette_probe_timeout_ms = 100;
+static constexpr std::chrono::milliseconds palette_probe_timeout_ms(100);
 static constexpr std::size_t maximum_osc4_response_bytes = 96;
 
 // Parse a one-to-four-digit hexadecimal channel and reduce it to one sRGB byte.
@@ -354,43 +354,46 @@ std::unique_ptr<ColorPalette> ColorPalette::create(Context& context)
   bool const is_keypad = context.stdscr().is_keypad();
   if (is_keypad)
     context.stdscr().keypad(false);
-  int const delay_ms = context.stdscr().getdelay();
-  context.stdscr().timeout(palette_probe_timeout_ms);
-
-  unsigned int const number_of_colors = context.colors();
-  std::vector<Color> colors = probe_colors(context, 0, number_of_colors);
 
   int last_mutable_palette_index = 0;
   bool restoration_failed = false;
-  if (!colors.empty())
+  unsigned int const number_of_colors = context.colors();
+  std::vector<Color> colors;
   {
-    for (int n = 3; n <= utils::log2(number_of_colors); ++n)
+    terminal::ScopedTimeout scoped_timeout = context.timeout(palette_probe_timeout_ms);
+
+    colors = probe_colors(context, 0, number_of_colors);
+
+    if (!colors.empty())
     {
-      int const prefix_size = 1 << n;
-      int const color_index = prefix_size - 1;
-      Color const original = colors[static_cast<std::size_t>(color_index)];
-      Color const replacement{static_cast<std::uint32_t>(original.as_int() ^ 0xffffff)};
-      std::string const assignment = osc4_set_color(color_index, replacement);
-      bool const assignment_written = !assignment.empty() && context.write_raw_sequence(assignment);
-      if (!assignment_written)
-        continue;
-
-      std::optional<Color> const read_back = probe_color(context, color_index);
-      if (read_back && read_back->as_int() == replacement.as_int())
-        last_mutable_palette_index = prefix_size;
-
-      // Restore after every emitted test assignment: a missing or mismatched reply does not prove that the terminal ignored it.
-      std::string const restoration = osc4_set_color(color_index, original);
-      if (restoration.empty() || !context.write_raw_sequence(restoration))
+      for (int n = 3; n <= utils::log2(number_of_colors); ++n)
       {
-        restoration_failed = true;
-        break;
+        int const prefix_size = 1 << n;
+        int const color_index = prefix_size - 1;
+        Color const original = colors[static_cast<std::size_t>(color_index)];
+        Color const replacement{static_cast<std::uint32_t>(original.as_int() ^ 0xffffff)};
+        std::string const assignment = osc4_set_color(color_index, replacement);
+        bool const assignment_written = !assignment.empty() && context.write_raw_sequence(assignment);
+        if (!assignment_written)
+          continue;
+
+        std::optional<Color> const read_back = probe_color(context, color_index);
+        if (read_back && read_back->as_int() == replacement.as_int())
+          last_mutable_palette_index = prefix_size;
+
+        // Restore after every emitted test assignment: a missing or mismatched reply does not prove that the terminal ignored it.
+        std::string const restoration = osc4_set_color(color_index, original);
+        if (restoration.empty() || !context.write_raw_sequence(restoration))
+        {
+          restoration_failed = true;
+          break;
+        }
       }
     }
+
+    // Restore initial timeout.
   }
 
-  // Restore initial initialization.
-  context.stdscr().timeout(delay_ms);
   if (is_keypad)
     context.stdscr().keypad(true);
 
