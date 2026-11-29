@@ -6,6 +6,7 @@
 #include "ava/tui/ActiveRun.h"
 #include "ava/tui/ActiveRunEvents.h"
 #include "ava/tui/ActiveRunInbox.h"
+#include "ava/tui/SubagentsDialog.h"
 #include "ava/tui/TuiFrontEnd.h"
 #include "ava/tui/TuiTimeoutHandler.h"
 #include "ava/tui/command_output.h"
@@ -17,7 +18,6 @@
 #include "ava/tui/runtime_plugin_ui_internal.h"
 #include "ava/tui/runtime_prompts_internal.h"
 #include "ava/tui/runtime_render_internal.h"
-#include "ava/tui/SubagentsDialog.h"
 #include "ava/tui/runtime_transcript_internal.h"
 #include "ava/tui/runtime_transcript_search_internal.h"
 #include "ava/tui/terminal.h"
@@ -51,8 +51,7 @@ namespace ava::tui {
 void ActiveRun::Operation::print_on(std::ostream& os) const
 {
   os << "{is_command_submission:" << is_command_submission << ", close_after_submit:" << close_after_submit
-     << ", terminal_write_failed:" << terminal_write_failed << ", terminal_signal_received:" << terminal_signal_received
-     << ", queues_finished:" << queues_finished << ", completion_failed:" << completion_failed << '}';
+     << ", terminal_write_failed:" << terminal_write_failed << ", queues_finished:" << queues_finished << ", completion_failed:" << completion_failed << '}';
 }
 #endif
 
@@ -61,11 +60,10 @@ using runtime_commands::shell_helper_submission;
 using runtime_transcript::apply_assistant_turn_meta;
 using runtime_transcript::assistant_meta_for_snapshot;
 
-ActiveRun::ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
-                     RuntimeRenderer& renderer, RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui,
-                     TranscriptSearchController& transcript_search, SubagentsDialog& subagents_dialog,
-                     SessionTransitionCoordinator& transitions, RuntimeMermaidPresentationController& mermaid, PendingAttachments& attachments,
-                     terminal::Context& terminal_context)
+ActiveRun::ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, RuntimeRenderer& renderer,
+                     RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui, TranscriptSearchController& transcript_search,
+                     SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions, RuntimeMermaidPresentationController& mermaid,
+                     PendingAttachments& attachments, terminal::Context& terminal_context)
     : frontend_(frontend),
       presentation_state_(presentation_state),
       renderer_(renderer),
@@ -111,8 +109,6 @@ ActiveRunOutcome ActiveRun::exit_outcome() const
   auto outcome = ActiveRunOutcome::close_session();
   if (active() && operation_->terminal_write_failed)
     outcome = outcome.with_terminal_write_failure();
-  if (active() && operation_->terminal_signal_received)
-    outcome = outcome.with_terminal_signal();
   if (active() && operation_->completion_failed)
     outcome = outcome.with_cleanup_failure();
   return outcome;
@@ -319,8 +315,6 @@ bool ActiveRun::cancel(ActiveRunCancel reason)
   if (reason == ActiveRunCancel::Stop)
     return request_stop();
   request_close_after_submit();
-  if (reason == ActiveRunCancel::TerminalSignal)
-    operation_->terminal_signal_received = true;
   return true;
 }
 
@@ -576,10 +570,8 @@ std::optional<ActiveRunOutcome> ActiveRun::complete()
           presentation_state_.publish_tool(tool, TuiToolIndexOrigin::LocalCommand);
     }
     // Capture the final decision while operation flags still exist. Retirement below
-    // can then destroy all per-run values without losing signal or I/O evidence.
-    auto const outcome = operation_->terminal_signal_received || operation_->terminal_write_failed || operation_->completion_failed
-                             ? exit_outcome()
-                             : settle_completion(result, session_changed);
+    // can then destroy all per-run values without losing I/O or completion failure evidence.
+    auto const outcome = operation_->terminal_write_failed || operation_->completion_failed ? exit_outcome() : settle_completion(result, session_changed);
     retire_operation();
     return outcome;
   }

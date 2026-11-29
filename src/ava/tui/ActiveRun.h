@@ -35,12 +35,11 @@ class TuiTimeoutHandler;
 enum class PromptServiceOutcome;
 struct TuiActiveNonblockingCommandDispatchResult;
 
-// TUI-thread cancellation policy; only an observed signal produces signal exit status.
+// TUI-thread cancellation policy.
 enum class ActiveRunCancel
 {
   Stop, // Stop this run while leaving the session available.
-  Close, // Stop and leave after worker cleanup.
-  TerminalSignal // Close after a signal, retaining its distinct exit status.
+  Close // Stop and leave after worker cleanup.
 };
 
 // TuiSession owns one ActiveRun at a stable address; all collaborators outlive it
@@ -55,10 +54,10 @@ class ActiveRun final
   // TUI thread: bind session owners and a spinner callback to this stable address.
   // All collaborators and the timer registry must survive shutdown and destruction.
   // Worker publications wake the TUI thread through copies of wakeup.
-  ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state,
-            RuntimeRenderer& renderer, RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui,
-            TranscriptSearchController& transcript_search, SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions,
-            RuntimeMermaidPresentationController& mermaid, PendingAttachments& attachments, terminal::Context& terminal_context);
+  ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, RuntimeRenderer& renderer,
+            RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui, TranscriptSearchController& transcript_search,
+            SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions, RuntimeMermaidPresentationController& mermaid,
+            PendingAttachments& attachments, terminal::Context& terminal_context);
   // TUI thread: stop and join any submission before releasing owned resources.
   ~ActiveRun();
   // Not copyable or movable: one owner joins the worker, and callbacks retain its address.
@@ -149,8 +148,6 @@ class ActiveRun final
     bool close_after_submit = false;
     // TUI rendering failure survives cleanup until its exit outcome is captured.
     bool terminal_write_failed = false;
-    // Only real signal cancellation sets this; descriptor closure does not.
-    bool terminal_signal_received = false;
     // Set before calling finish so exceptional shutdown never invokes it twice.
     bool queues_finished = false;
     // TUI-thread queue completion failure; both complete and shutdown return a failure exit.

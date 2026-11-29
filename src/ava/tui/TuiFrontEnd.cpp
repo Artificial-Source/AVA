@@ -286,12 +286,11 @@ app::ExitCode TuiFrontEnd::run()
           }
           else if ((event & signals_event).any())
           {
-            // Resize first: a terminal signal may stop the session.
             if (wait_result.signal_received(SIGWINCH))
               session.terminal_resized();
-            // Handle at most one terminal signal per wakeup.
-            // SIGTERM subsumes a SIGINT that arrived together with it: every SIGTERM action (exit, closing the run,
-            // or exiting after the branch summary settled) already goes further than the SIGINT action would.
+            // Handle at most one terminal signal per wakeup. SIGTERM subsumes a SIGINT that arrived together with it.
+            // Note that SIGINT and SIGTERM are handled the same at the moment: the terminal is in raw mode, so Ctrl-C
+            // arrives as a key and either signal can only have been sent by another process to terminate this one.
             if (wait_result.signal_received(SIGTERM))
               session.terminal_signal_received(SIGTERM);
             else if (wait_result.signal_received(SIGINT))

@@ -38,8 +38,6 @@ struct RuntimeSubmitOutcome
   RuntimeSubmitDisposition disposition = RuntimeSubmitDisposition::NoAction;
   // Router propagates a failed rendering/action result for session exit status.
   bool terminal_write_failed = false;
-  // Reserved outcome evidence for actual signal observation; ordinary quit is distinct.
-  bool terminal_signal_received = false;
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 };
@@ -54,9 +52,8 @@ class RuntimeSubmitController final
   // retains the call-scoped submission or assumes ownership of their resources.
   RuntimeSubmitController(RuntimePresentationState& presentation_state, Composer& draft_state, RuntimeRenderer& renderer,
                           RuntimeNavigationController& navigation, RuntimeActionController& action_controller, ActiveRun& active_run_controller,
-                          RuntimePromptStashController& prompt_stash, TranscriptSearchController& transcript_search,
-                          SubagentsDialog& subagents_dialog, SelectorHost& selectors, SettingsDialog& settings_dialog,
-                          SessionSelector& session_selector);
+                          RuntimePromptStashController& prompt_stash, TranscriptSearchController& transcript_search, SubagentsDialog& subagents_dialog,
+                          SelectorHost& selectors, SettingsDialog& settings_dialog, SessionSelector& session_selector);
   // Not copyable: one router consumes drafts and records history using these session owners.
   RuntimeSubmitController(RuntimeSubmitController const&) = delete;
   RuntimeSubmitController& operator=(RuntimeSubmitController const&) = delete;

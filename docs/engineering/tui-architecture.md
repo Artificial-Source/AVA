@@ -256,8 +256,10 @@ subagent coordinator before `run` starts. Then `run` repeats:
    input, and the start of a terminal closure.
    The signals event calls `TuiSession::terminal_resized` for SIGWINCH, which
    resizes the ncurses screen to the kernel's size and so queues `KEY_RESIZE` for an input service;
-   for SIGTERM, or else SIGINT, it calls `TuiSession::terminal_signal_received` with that signal number,
-   which handles it at once; a SIGINT that arrives in the same wakeup as SIGTERM is subsumed by it.
+   for SIGINT or SIGTERM, which are treated the same (in raw mode Ctrl-C arrives as a key, so either
+   signal comes from another process), it calls `TuiSession::terminal_signal_received`, which stops the
+   session at once without waiting for an active run or branch summary: `TuiSession::shutdown` and the
+   application's teardown cancel and join those, and the exit status becomes `ExitCode::interrupted`.
    No pending-signal bits (`core::Signals`) are involved. The branch-summary event calls `TuiSession::branch_summary_changed`,
    which reads the latest summary state once and updates its modal before the next flush.
    The subagents event calls `TuiSession::subagents_changed`, which refreshes the subagents

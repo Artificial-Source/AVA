@@ -12,6 +12,7 @@
 #include "SessionSelector.h"
 #include "SessionTransitionCoordinator.h"
 #include "SettingsDialog.h"
+#include "SubagentsDialog.h"
 #include "TuiInputDispatcher.h"
 #include "TuiTimeoutHandler.h"
 #include "TuiWakeup.h"
@@ -24,7 +25,6 @@
 #include "runtime_prompts_internal.h"
 #include "runtime_render_internal.h"
 #include "runtime_state_internal.h"
-#include "SubagentsDialog.h"
 #include "runtime_submit_internal.h"
 #include "runtime_transcript_search_internal.h"
 #include "runtime_views_internal.h"
@@ -42,7 +42,8 @@ class TuiSessionActions;
 // TuiFrontEnd::run catches it around TuiTimeoutHandler::expire and calls TuiSession::frame_paint_failed there.
 // The callback can not stop the session itself: that stops every timer, including the one whose callback is running,
 // which would deadlock.
-struct TuiPaintFailure {
+struct TuiPaintFailure
+{
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
 
@@ -101,10 +102,11 @@ class TuiSession final
   // Resizes the ncurses screen to the kernel's terminal size, which queues KEY_RESIZE,
   // and requests an input service, which decodes that and requests the resized frame.
   void terminal_resized();
-  // TUI thread: the terminal signal signum (SIGINT or SIGTERM) arrived.
+  // TUI thread: SIGINT or SIGTERM arrived.
   //
-  // Handles it directly (see handle_terminal_signal): depending on the state this cancels the active run or branch summary,
-  // clears a non-empty draft, or stops the session. Does nothing when the session is already stopping.
+  // Stops the session at once, regardless of its state, and makes shutdown() return ExitCode::interrupted.
+  // An active run or branch summary is not waited for: shutdown() and the application's teardown cancel and join them.
+  // Does nothing when the session is already stopping.
   void terminal_signal_received(int signum);
   // TUI thread: a producer notified the wakeup token of this session.
   //
@@ -193,11 +195,6 @@ class TuiSession final
   //
   // The session then stays inert until TuiFrontEnd::run leaves its loop and calls shutdown().
   void request_stop();
-  // TUI thread, from terminal_signal_received: apply the policy for the terminal signal signum, which must be SIGINT or SIGTERM.
-  //
-  // An already answerable question resolves automatically before the signal cancels the active prompt.
-  // Never returns Pass: the signal is always handled.
-  [[nodiscard]] TuiInputOutcome handle_terminal_signal(int signum);
   // TUI input stage: retire wheel cadence and refresh search geometry before
   // requesting the resize frame. Pass leaves ordinary input to later stages.
   TuiInputOutcome handle_resize_input(runtime_input::RuntimeInput const& input);
@@ -261,7 +258,7 @@ class TuiSession final
   RuntimePluginUiCoordinator plugin_ui_;
   // TUI-thread failure latch set by rendering, descriptor, notification or shutdown failure; retained until run returns.
   bool terminal_write_failed_ = false;
-  // TUI-thread latch for a claimed signal that requests exit, preserving ExitCode::interrupted through cleanup.
+  // TUI-thread latch set by terminal_signal_received; makes shutdown() return ExitCode::interrupted.
   bool terminal_signal_received_ = false;
   // TUI-thread cleanup failure copied from completed or stopped runs; survives their reset.
   bool cleanup_failed_ = false;

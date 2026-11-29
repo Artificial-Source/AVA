@@ -3,6 +3,7 @@
 #include "ActiveRun.h"
 #include "Composer.h"
 #include "SelectorHost.h"
+#include "SubagentsDialog.h"
 #include "TuiFrontEnd.h"
 #include "TuiSession.h"
 #include "command_output.h"
@@ -17,7 +18,6 @@
 #include "runtime_prompts_internal.h"
 #include "runtime_render_internal.h"
 #include "runtime_state_internal.h"
-#include "SubagentsDialog.h"
 #include "runtime_submit_internal.h"
 #include "runtime_transcript_search_internal.h"
 #include "runtime_user_turn_selection_internal.h"
@@ -25,7 +25,6 @@
 #include "ava/core/Application.h"
 
 #include <chrono>
-#include <csignal>
 #include <cstdio>
 #include <functional>
 #include <utility>
@@ -72,8 +71,8 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       subagents_dialog_(presentation_state_, selectors_),
       session_transitions_(presentation_state_, draft_state_, renderer_, transcript_search_, subagents_dialog_, selectors_, attachments_,
                            command_session_grants_),
-      active_run_controller_(notify_wakeup_, frontend, presentation_state_, renderer_, prompt_coordinator_, plugin_ui_, transcript_search_,
-                             subagents_dialog_, session_transitions_, mermaid_presentation_, attachments_, terminal_context),
+      active_run_controller_(notify_wakeup_, frontend, presentation_state_, renderer_, prompt_coordinator_, plugin_ui_, transcript_search_, subagents_dialog_,
+                             session_transitions_, mermaid_presentation_, attachments_, terminal_context),
       active_run_input_(presentation_state_, draft_state_, renderer_, prompt_stash_, navigation_, action_controller_, transcript_search_, subagents_dialog_,
                         active_run_controller_, command_output_, terminal_context),
       submit_controller_(presentation_state_, draft_state_, renderer_, navigation_, action_controller_, active_run_controller_, prompt_stash_,
@@ -124,9 +123,6 @@ RuntimeSubmitDisposition TuiSession::handle_submit(std::optional<std::string> fo
 {
   auto const outcome = submit_controller_.submit(std::move(forced_submission));
   terminal_write_failed_ = outcome.terminal_write_failed;
-  terminal_signal_received_ = outcome.terminal_signal_received;
-  // A terminal signal must end submission; continuing would lose the session exit outcome.
-  ASSERT(!terminal_signal_received_ || outcome.disposition == RuntimeSubmitDisposition::BreakLoop);
   return outcome.disposition;
 }
 
@@ -142,71 +138,6 @@ bool TuiSession::synchronize_committed_session()
 {
   auto committed_session_id = frontend_.read_committed_session_id();
   return session_transitions_.apply(std::move(committed_session_id));
-}
-
-TuiInputOutcome TuiSession::handle_terminal_signal(int signum)
-{
-  // Only SIGINT and SIGTERM are terminal signals; TuiFrontEnd::run must dispatch SIGWINCH to terminal_resized instead.
-  ASSERT(signum == SIGINT || signum == SIGTERM);
-  bool const exit_requested = signum == SIGTERM;
-
-  if (active_run_controller_.active())
-  {
-    // An already answerable question resolves automatically before signal denial.
-    static_cast<void>(prompt_coordinator_.cancel_active(PromptCancelReason::TerminalSignal));
-    if (exit_requested || draft_state_.draft().text.empty())
-      return active_run_controller_.cancel(ActiveRunCancel::TerminalSignal) ? TuiInputOutcome::Handled : TuiInputOutcome::Failure;
-    // SIGINT with a nonempty draft: clear the draft and let the run continue.
-    static_cast<void>(action_controller_.clear_draft_for_interrupt());
-    // Keep plugin geometry retirement before this urgent redraw.
-    refresh_geometry_from_kernel();
-    // A changed size queued KEY_RESIZE, which does not make the terminal descriptor readable.
-    request_terminal_input_service();
-    auto const [width, height] = terminal_size();
-    presentation_state_.publish_dimensions(width, height);
-    static_cast<void>(plugin_ui_.cancel_unfittable_surfaces());
-    return renderer_.render() ? TuiInputOutcome::Handled : TuiInputOutcome::Failure;
-  }
-
-  // ┌────────┬─────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────┐
-  // │Signal  │UI state                                 │Intended action                                                      │
-  // ├────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
-  // │either  │Active branch summary                    │Request cancellation; additionally request eventual exit for SIGTERM │
-  // ├────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
-  // │SIGTERM │No active branch summary                 │Leave the loop (break), regardless of draft contents                 │
-  // ├────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
-  // │SIGINT  │No active branch summary, empty draft    │Leave the loop too (break)                                           │
-  // ├────────┼─────────────────────────────────────────┼─────────────────────────────────────────────────────────────────────┤
-  // │SIGINT  │No active branch summary, nonempty draft │Clear draft and continue                                             │
-  // └────────┴─────────────────────────────────────────┴─────────────────────────────────────────────────────────────────────┘
-  if (exit_requested)
-    terminal_signal_received_ = true;
-
-  if (branch_summary_.active())
-  {
-    // Request cancellation; additionally request eventual exit for SIGTERM.
-    auto const mode = exit_requested ? BranchSummaryCancelMode::ExitAfterSettlement : BranchSummaryCancelMode::ContinueSession;
-    if (stop_for_branch_summary(branch_summary_.cancel(mode)))
-      return terminal_write_failed_ ? TuiInputOutcome::Failure : TuiInputOutcome::Exit;
-    return TuiInputOutcome::Handled;
-  }
-
-  if (exit_requested)
-  {
-    // SIGTERM and no active branch summary. Leave the loop, regardless of draft contents.
-    return terminal_write_failed_ ? TuiInputOutcome::Failure : TuiInputOutcome::Exit;
-  }
-
-  // SIGINT, no active branch summary
-  if (draft_state_.draft().text.empty())
-  {
-    // and an empty draft. Leave the loop too.
-    terminal_signal_received_ = true;
-    return terminal_write_failed_ ? TuiInputOutcome::Failure : TuiInputOutcome::Exit;
-  }
-  // and nonempty draft. Clear draft and continue if successful.
-  static_cast<void>(action_controller_.clear_draft_for_interrupt());
-  return renderer_.render() ? TuiInputOutcome::Handled : TuiInputOutcome::Failure;
 }
 
 TuiInputOutcome TuiSession::handle_resize_input(runtime_input::RuntimeInput const& input)
@@ -700,10 +631,7 @@ bool TuiSession::service_application_updates()
   if (auto completed = active_run_controller_.complete())
   {
     terminal_write_failed_ = terminal_write_failed_ || completed->terminal_write_failed();
-    terminal_signal_received_ = terminal_signal_received_ || completed->terminal_signal_received();
     cleanup_failed_ = cleanup_failed_ || completed->cleanup_failed();
-    // A signal completion must exit; continuing would lose its claimed outcome.
-    ASSERT(!completed->terminal_signal_received() || completed->break_loop());
     if (completed->break_loop())
       request_stop();
     // service_input_batch stopped reading when this run published its final result; read what was held back.
@@ -804,12 +732,13 @@ void TuiSession::terminal_resized()
   request_terminal_input_service();
 }
 
-// The event loop calls this before flush(), so that flush() already sees the outcome (for example a stopped session).
-void TuiSession::terminal_signal_received(int signum)
+// The event loop calls this before flush(), so that flush() already sees the stopped session.
+void TuiSession::terminal_signal_received(int UNUSED_ARG(signum))
 {
   if (stopping_)
     return;
-  apply_input_outcome(handle_terminal_signal(signum));
+  terminal_signal_received_ = true;
+  request_stop();
 }
 
 void TuiSession::notified()
@@ -887,7 +816,6 @@ app::ExitCode TuiSession::shutdown(std::function<bool()> const& before_shutdown)
     prompt_coordinator_.fail_active_render();
   auto const stopped = active_run_controller_.shutdown();
   terminal_write_failed_ = terminal_write_failed_ || stopped.terminal_write_failed();
-  terminal_signal_received_ = terminal_signal_received_ || stopped.terminal_signal_received();
   cleanup_failed_ = cleanup_failed_ || stopped.cleanup_failed();
   mermaid_presentation_.shutdown();
   plugin_ui_.shutdown();

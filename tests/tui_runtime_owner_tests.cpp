@@ -437,21 +437,19 @@ void test_dispatcher_optional_event_handler_adaptation()
   }
 }
 
-// Named settlement decisions retain both failure causes regardless of annotation order.
-void test_active_run_outcomes_preserve_signal_and_write_failure()
+// Named settlement decisions retain a terminal write failure and request exit for it.
+void test_active_run_outcomes_preserve_write_failure()
 {
   using ava::tui::ActiveRunOutcome;
   auto const continued = ActiveRunOutcome::continue_session();
   auto const closed = ActiveRunOutcome::close_session();
-  auto const failed_then_signal = continued.with_terminal_write_failure().with_terminal_signal();
-  auto const signal_then_failed = closed.with_terminal_signal().with_terminal_write_failure();
-  expect(!continued.break_loop() && !continued.terminal_write_failed() && !continued.terminal_signal_received(),
-         "successful settlement continues without inventing an exit cause");
-  expect(closed.break_loop() && !closed.terminal_write_failed() && !closed.terminal_signal_received(),
-         "ordinary close remains distinct from terminal failure and signal exit");
-  expect(failed_then_signal.break_loop() && failed_then_signal.terminal_write_failed() && failed_then_signal.terminal_signal_received() &&
-             signal_then_failed.break_loop() && signal_then_failed.terminal_write_failed() && signal_then_failed.terminal_signal_received(),
-         "a terminal failure and signal both survive named outcome composition");
+  auto const continued_then_failed = continued.with_terminal_write_failure();
+  auto const closed_then_failed = closed.with_terminal_write_failure();
+  expect(!continued.break_loop() && !continued.terminal_write_failed(), "successful settlement continues without inventing an exit cause");
+  expect(closed.break_loop() && !closed.terminal_write_failed(), "ordinary close remains distinct from terminal failure");
+  expect(continued_then_failed.break_loop() && continued_then_failed.terminal_write_failed() && closed_then_failed.break_loop() &&
+             closed_then_failed.terminal_write_failed(),
+         "a terminal failure survives named outcome composition and requests exit");
 }
 
 } // namespace
@@ -459,7 +457,7 @@ void test_active_run_outcomes_preserve_signal_and_write_failure()
 // Register the direct owner contracts as one focused test suite.
 void run_tui_runtime_owner_tests()
 {
-  test_active_run_outcomes_preserve_signal_and_write_failure();
+  test_active_run_outcomes_preserve_write_failure();
   test_inbox_bounded_fifo_and_received_history();
   test_inbox_discard_preserves_result();
   test_inbox_retirement_preserves_accepted_work();
