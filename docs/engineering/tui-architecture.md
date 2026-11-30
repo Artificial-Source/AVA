@@ -218,8 +218,7 @@ subagent coordinator before `run` starts. Then `run` repeats:
    expired it only looks at the first running timer.
 2. **Flush.** `TuiSession::flush` does the remaining work, for now still by
    checking every mailbox:
-   1. **Control.** Observe terminal closure, descriptor errors and recorded
-      rendering failures. Cancellation may release a waiting worker.
+   1. **Control.** Stop the session when the renderer latched a failed paint.
    2. **Application updates.** Consume up to 256 active-run events, handle completion,
       and update feature presentation. An open host prompt holds provider events,
       Mermaid completions and display-settings reloads until the prompt retires.
@@ -252,8 +251,9 @@ subagent coordinator before `run` starts. Then `run` repeats:
    That Event is also notified by everything that can leave input which does not make the
    descriptor readable: session start (input captured during terminal initialization),
    every geometry refresh that may queue `KEY_RESIZE`, a new host prompt (which quarantines
-   input until a service finds none left), the settlement of a run whose final result held back
-   input, and the start of a terminal closure.
+   input until a service finds none left), and the settlement of a run whose final result held back
+   input. A hangup or error on the terminal input stops the session at once; input that is still
+   buffered is not read.
    The signals event calls `TuiSession::terminal_resized` for SIGWINCH, which
    resizes the ncurses screen to the kernel's size and so queues `KEY_RESIZE` for an input service;
    for SIGINT or SIGTERM, which are treated the same (in raw mode Ctrl-C arrives as a key, so either
@@ -273,9 +273,7 @@ Scheduled frames normally use a 16 ms interval from the previous completed paint
 urgent redraws are painted in the next turn and terminal handoffs paint synchronously.
 Once the session stopped it does no more work; it waits for the termination.
 
-Two exceptions are deliberate. After hangup or descriptor error, the session
-stops admission and drains the finite buffered input without dispatching it
-or painting. After a worker
+One exception is deliberate. After a worker
 publishes completion, `complete()` joins it and freezes further publication,
 then drains the finite final backlog in chunks of at most 256 events and settles
 in that same call. A large final backlog can therefore lengthen that turn.

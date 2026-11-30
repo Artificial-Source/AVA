@@ -541,25 +541,6 @@ void TuiSession::request_stop()
   core::Application::instance().request_shutdown();
 }
 
-// Control runs outside timer dispatch because it can release prompt waiters
-// and request cancellation. Terminal closure starts a drain, not another wait.
-void TuiSession::service_control()
-{
-  if (renderer_.render_failed())
-    request_stop();
-  if (stopping_ || terminal_closing_ || (!terminal_hangup_ && !terminal_error_))
-    return;
-
-  // Stop ordinary dispatch before draining final buffered bytes. HUP is a normal close;
-  // descriptor errors are failures. Neither can remain a level-triggered wait.
-  terminal_closing_ = true;
-  // Drain the final buffered input, also when no further readiness of the terminal descriptor would report it.
-  request_terminal_input_service();
-  if (active_run_controller_.active())
-    static_cast<void>(active_run_controller_.cancel(ActiveRunCancel::Close));
-  if (branch_summary_.active())
-    static_cast<void>(branch_summary_.cancel(BranchSummaryCancelMode::ExitAfterSettlement));
-}
 
 // Bounded live consumption preserves input fairness. A published completion
 // freezes its producers and settles the final finite backlog within complete().
@@ -583,7 +564,7 @@ bool TuiSession::service_application_updates()
 // Stop immediately on failure so later features cannot hide the exit cause.
 void TuiSession::service_presentations()
 {
-  if (stopping_ || terminal_closing_)
+  if (stopping_)
     return;
   // A host prompt freezes these display changes until it retires. Skip the
   // service call itself so the completion flag remains pending.
@@ -601,9 +582,8 @@ bool TuiSession::service_input_batch()
   for (std::size_t count = 0; count < kInputBatchLimit && !stopping_ && !renderer_.render_failed(); ++count)
   {
     // Process a published final result before decoding more keys: settling the run in service_application_updates
-    // requests another input service. Closing an unfinished run still decodes and discards input in the active handler;
-    // leaving those bytes on a level-triggered fd would make wait spin.
-    if (!terminal_closing_ && active_run_controller_.active() && !active_run_controller_.accepts_input())
+    // requests another input service.
+    if (active_run_controller_.active() && !active_run_controller_.accepts_input())
       return false;
     auto polled = runtime_input::poll_curses_input();
     if (polled.kind == runtime_input::InputPollKind::Empty)
@@ -615,8 +595,6 @@ bool TuiSession::service_input_batch()
         discarding_input_failed_ = true;
         request_stop();
       }
-      if (terminal_closing_)
-        request_stop();
       return false;
     }
     // Discarded control replies consumed input too. Count them toward fairness,
@@ -624,8 +602,6 @@ bool TuiSession::service_input_batch()
     if (polled.kind == runtime_input::InputPollKind::Discarded)
       continue;
     auto const& input = polled.input;
-    if (terminal_closing_ || stopping_)
-      continue;
     auto const outcome = active_run_controller_.active() ? active_run_input_.dispatch(input) : input_dispatcher_.dispatch(input);
     apply_input_outcome(outcome);
   }
@@ -657,13 +633,16 @@ void TuiSession::start()
 void TuiSession::terminal_input_ready(utils::threading::EventLoop::ReadyEvents ready)
 {
   using ReadyEvents = utils::threading::EventLoop::ReadyEvents;
-  // Readiness is transient, but terminal failure must survive until service_control
-  // observes it and starts draining the final buffered input.
-  terminal_hangup_ = terminal_hangup_ || has_event(ready, ReadyEvents::hangup);
+  // An error is a failure: shutdown() reports it (see terminal_io_failed).
   terminal_error_ = terminal_error_ || has_event(ready, ReadyEvents::error);
-  // Switch to closing before reading, so that the final input after a hangup or error is drained without being dispatched.
-  if (terminal_hangup_ || terminal_error_)
-    service_control();
+  // Without a terminal, nothing can be shown anymore. Stop at once; input that is still buffered is not read:
+  // the user could not see what it would act on. shutdown() retires an active run and the application's teardown
+  // a running branch summary.
+  if (terminal_error_ || has_event(ready, ReadyEvents::hangup))
+  {
+    request_stop();
+    return;
+  }
   service_terminal_input();
 }
 
@@ -694,9 +673,8 @@ void TuiSession::notified()
 // flush() decodes input and paints.
 void TuiSession::branch_summary_changed()
 {
-  // A stopping session no longer changes its modals; while the terminal is closing,
-  // flush() only drains the final input until the session stops.
-  if (stopping_ || terminal_closing_)
+  // A stopping session no longer changes its modals.
+  if (stopping_)
     return;
   BranchSummaryOutcome const outcome = branch_summary_.state_changed();
   if (stop_for_branch_summary(outcome))
@@ -706,18 +684,18 @@ void TuiSession::branch_summary_changed()
 // The event loop calls this before flush(), so the refreshed dialog is in place before flush() paints.
 void TuiSession::subagents_changed()
 {
-  if (stopping_ || terminal_closing_)
+  if (stopping_)
     return;
   if (subagents_dialog_.refresh())
     renderer_.request_render();
 }
 
 // Runs inside TuiTimeoutHandler::expire, as the callback of the frame timer.
-// A failed paint is latched by the renderer; the flush that follows expire then stops the session (see service_control).
+// A failed paint is latched by the renderer; the flush that follows expire then stops the session.
 void TuiSession::paint_due_frame()
 {
-  // A stopping session paints nothing anymore; a closing one only drains its final input.
-  if (stopping_ || terminal_closing_)
+  // A stopping session paints nothing anymore.
+  if (stopping_)
     return;
   renderer_.paint_ready_frame();
 }
@@ -727,13 +705,12 @@ void TuiSession::flush()
 {
   if (stopping_)
     return;
-  service_control();
-  if (stopping_)
+  // A failed paint is latched by the renderer (see RuntimeRenderer::render_failed). Nothing can be shown anymore.
+  if (renderer_.render_failed())
+  {
+    request_stop();
     return;
-  // Final buffered input is finite and service_terminal_input drains it until the session stops.
-  // Do not launch discovery/presentation work while draining these bytes.
-  if (terminal_closing_)
-    return;
+  }
   auto const application_pending = service_application_updates();
   service_presentations();
   if (stopping_)

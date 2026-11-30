@@ -225,7 +225,7 @@ class RuntimeRenderer final
   // from the handoff that needs the user to have seen this frame.
   [[nodiscard]] bool paint_for_handoff();
   // TUI thread: whether a paint failed. This latch is never reset: the session stops when it is set
-  // (TuiSession::service_control and TuiSession::service_input_batch), and shutdown reports a terminal I/O failure.
+  // (TuiSession::flush and TuiSession::service_input_batch), and shutdown reports a terminal I/O failure.
   [[nodiscard]] bool render_failed() const;
   // TUI thread before navigation: update the output count that reserves rows, rebuild as needed, then restore viewport and
   // selection from the same deferred anchor.

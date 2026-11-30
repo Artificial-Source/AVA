@@ -77,7 +77,7 @@ class TuiSession final
   void start();
   // TUI thread: the terminal input fd reported ready, with ready being the reported conditions, which may include a hangup or error.
   //
-  // Records a hangup or error, so that the following input service only drains the final input, then services the input.
+  // A hangup or error stops the session at once (an error is also reported by shutdown()); otherwise services the input.
   void terminal_input_ready(utils::threading::EventLoop::ReadyEvents ready);
   // TUI thread: read and dispatch terminal input until none is left.
   //
@@ -151,9 +151,6 @@ class TuiSession final
   bool synchronize_committed_session();
   // TUI thread: paint the frame that became due; the callback of the frame timer of renderer_.
   void paint_due_frame();
-  // TUI thread, at the start of flush() and before servicing input after a hangup or error. Observe paint and terminal
-  // failures; cancellation may release workers, so it must run outside timer callbacks.
-  void service_control();
   // TUI thread after due timers: consume at most 256 events, then attempt final
   // settlement. Return whether another turn can process accepted application work.
   // A settled run requests an input service, because its final result held back input.
@@ -163,7 +160,7 @@ class TuiSession final
   // Host prompts hold diagram work.
   void service_presentations();
   // TUI thread, from service_terminal_input only: poll at most 32 input results, including discarded replies,
-  // and dispatch them; closing input is drained only.
+  // and dispatch them.
   //
   // Returns true when the batch limit was reached, so that input may remain.
   // Returns false when no input was left, when the session is stopping, or when the active run published its final
@@ -249,10 +246,7 @@ class TuiSession final
   bool terminal_signal_received_ = false;
   // TUI-thread cleanup failure copied from completed or stopped runs; survives their reset.
   bool cleanup_failed_ = false;
-  // TUI-thread terminal-closure latch; once set, only drain buffered input and retire work.
-  bool terminal_closing_ = false;
-  // TUI-thread latches for a hangup or an error reported on the terminal input fd; they never reset.
-  bool terminal_hangup_ = false;
+  // TUI-thread latch for an error reported on the terminal input fd; it never resets.
   bool terminal_error_ = false;
   // TUI-thread latch set when discarding the input that a new host prompt quarantined failed; it never resets.
   bool discarding_input_failed_ = false;

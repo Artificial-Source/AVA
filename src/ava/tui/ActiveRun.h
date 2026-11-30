@@ -35,13 +35,6 @@ class TuiTimeoutHandler;
 enum class PromptServiceOutcome;
 struct TuiActiveNonblockingCommandDispatchResult;
 
-// TUI-thread cancellation policy.
-enum class ActiveRunCancel
-{
-  Stop, // Stop this run while leaving the session available.
-  Close // Stop and leave after worker cleanup.
-};
-
 // TuiSession owns one ActiveRun at a stable address; all collaborators outlive it
 // and its spinner timer. All methods except submit_worker use the TUI thread.
 // ActiveRunInput handles ordinary keys; this owner routes prompts and cancellation
@@ -81,10 +74,6 @@ class ActiveRun final
   // No value means inactive or no result yet. It does not wait for a result;
   // once one is stored, joining may still wait for the worker epilogue.
   [[nodiscard]] std::optional<ActiveRunOutcome> complete();
-  // TUI thread: resolve a ready automatic answer before control cancellation.
-  // Close stops ordinary input; complete() or shutdown() joins the worker.
-  // The worker has not necessarily stopped upon return.
-  void cancel(ActiveRunCancel reason);
   // TUI thread: an operation exists from launch through cleanup after worker join.
   [[nodiscard]] bool active() const { return operation_.has_value(); }
   // TUI thread: permit decoding until the worker publishes its final result.

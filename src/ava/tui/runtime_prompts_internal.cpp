@@ -753,28 +753,9 @@ PromptServiceOutcome RuntimePromptCoordinator::cancel_active_after_auto(PromptCa
   }
   // Interactive cancellation retains visible/audit feedback while the request is held.
   // Only completion below releases the worker after all borrowed callbacks retire.
-  if (auto const* permission = std::get_if<std::shared_ptr<PendingPermissionRequest>>(&active_request_))
-  {
-    if (reason == PromptCancelReason::RunStop)
-      return complete_permission(resolve_permission_choice(PermissionPromptChoice::Deny));
-    auto const& prompt = (*permission)->prompt();
-    emit_prompt_audit("tui:permission_deny", "permission denied: interrupted", prompt.permission_request_id, prompt.tool_name, prompt.reason, "interrupted");
-    {
-      presentation_.publish_permission_prompt(std::nullopt);
-      presentation_.publish_status("interrupted");
-    }
-    renderer_.render();
-    return complete_permission(ava::permissions::PermissionResolution::Deny);
-  }
-  if (reason == PromptCancelReason::RunStop)
-    return complete_question(cancel_question());
-  emit_prompt_audit("tui:question_cancel", "question canceled: interrupted");
-  {
-    presentation_.publish_question_prompt(std::nullopt);
-    presentation_.publish_status("interrupted");
-  }
-  renderer_.render();
-  return complete_question(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "question prompt interrupted")));
+  if (std::holds_alternative<std::shared_ptr<PendingPermissionRequest>>(active_request_))
+    return complete_permission(resolve_permission_choice(PermissionPromptChoice::Deny));
+  return complete_question(cancel_question());
 }
 
 PromptServiceOutcome RuntimePromptCoordinator::cancel_active(PromptCancelReason reason)

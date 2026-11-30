@@ -298,18 +298,6 @@ void ActiveRun::request_close_after_submit()
   prompt_coordinator_.fail_pending_requests();
 }
 
-void ActiveRun::cancel(ActiveRunCancel reason)
-{
-  if (!active())
-    return;
-  // Resolve a ready question automatically before publishing control cancellation.
-  static_cast<void>(prompt_coordinator_.cancel_active(reason == ActiveRunCancel::Stop ? PromptCancelReason::RunStop : PromptCancelReason::RunClose));
-  if (reason == ActiveRunCancel::Stop)
-    request_stop();
-  else
-    request_close_after_submit();
-}
-
 void ActiveRun::before_prompt()
 {
   // Stop the spinner while a host prompt is active. Restart from its displayed
