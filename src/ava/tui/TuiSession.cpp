@@ -56,7 +56,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       command_output_(presentation_state_),
       attachments_(presentation_state_),
       plugin_ui_(notify_wakeup_, presentation_state_),
-      renderer_([this]() { paint_due_frame(); }, presentation_state_, draft_state_, &terminal_context),
+      renderer_([this]() { paint_due_frame(); }, presentation_state_, draft_state_, &terminal_context, [this]() { request_stop(); }),
       navigation_(presentation_state_, draft_state_, renderer_),
       selectors_(presentation_state_),
       selector_input_(frontend, presentation_state_, selectors_, renderer_, terminal_context),
@@ -577,9 +577,9 @@ void TuiSession::service_presentations()
 // turn, which services providers, signals and timers before polling buffered input again.
 bool TuiSession::service_input_batch()
 {
-  // Stop dispatching input as soon as a paint failed (also during this batch): the user can no longer see
-  // what the remaining input would act on. The next flush stops the session.
-  for (std::size_t count = 0; count < kInputBatchLimit && !stopping_ && !renderer_.render_failed(); ++count)
+  // A failed handoff paint stops the session at once (also during this batch), so that no input is dispatched that the
+  // user can no longer see the effect of. A failed frame timer paint stops it in the flush that follows the timers.
+  for (std::size_t count = 0; count < kInputBatchLimit && !stopping_; ++count)
   {
     // Process a published final result before decoding more keys: settling the run in service_application_updates
     // requests another input service.

@@ -198,8 +198,11 @@ class RuntimeRenderer final
   //
   // frame_due is called, on the TUI thread from a timer callback, when a requested frame becomes due;
   // it should call paint_ready_frame.
-  RuntimeRenderer(std::function<void()> frame_due, RuntimePresentationState& presentation, Composer& draft_state,
-                  terminal::Context* terminal_context = nullptr);
+  // handoff_paint_failed, when not empty, is called on the TUI thread when a paint_for_handoff fails, never from a timer
+  // callback, so that it may stop the session at once. A failed paint_ready_frame does not call it: that runs inside a
+  // timer callback; the owner must check render_failed after the timers expired instead.
+  RuntimeRenderer(std::function<void()> frame_due, RuntimePresentationState& presentation, Composer& draft_state, terminal::Context* terminal_context = nullptr,
+                  std::function<void()> handoff_paint_failed = {});
   // Not copyable or movable: timer callbacks hold this address, and one owner manages caches and frames.
   RuntimeRenderer(RuntimeRenderer const&) = delete;
   RuntimeRenderer& operator=(RuntimeRenderer const&) = delete;
@@ -222,10 +225,10 @@ class RuntimeRenderer final
   // Paint synchronously when a prompt or terminal handoff needs completed output; never call from a timer.
   //
   // Returns false when painting failed, now or before (see render_failed), so that the caller can refrain
-  // from the handoff that needs the user to have seen this frame.
+  // from the handoff that needs the user to have seen this frame. A paint that fails now calls handoff_paint_failed.
   [[nodiscard]] bool paint_for_handoff();
   // TUI thread: whether a paint failed. This latch is never reset: the session stops when it is set
-  // (TuiSession::flush and TuiSession::service_input_batch), and shutdown reports a terminal I/O failure.
+  // (through handoff_paint_failed, or TuiSession::flush), and shutdown reports a terminal I/O failure.
   [[nodiscard]] bool render_failed() const;
   // TUI thread before navigation: update the output count that reserves rows, rebuild as needed, then restore viewport and
   // selection from the same deferred anchor.
@@ -332,6 +335,8 @@ class RuntimeRenderer final
   // Optional borrowed terminal context for cursor settings; when supplied it outlives the renderer and is
   // touched only on the TUI thread.
   terminal::Context* terminal_context_ = nullptr;
+  // Called on the TUI thread when a paint_for_handoff failed; may be empty.
+  std::function<void()> const handoff_paint_failed_;
   // Exclusive TUI-thread viewport/selection owner; timers declared later retire before its destruction.
   TranscriptView transcript_;
   // TUI-thread derived matches reused for completion hit-testing and layout; refresh invalidates exposed

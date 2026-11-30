@@ -180,6 +180,9 @@ class TuiSession final
   // TUI thread: stop all further work of this session and ask the application to shut down.
   //
   // The session then stays inert until TuiFrontEnd::run leaves its loop and calls shutdown().
+  // Never call this from a timer callback: that deadlocks. Stopping the timers (TuiTimeoutHandler::stop) takes the callback
+  // lock of every running timer, including the one whose callback is running, which TuiTimeoutHandler::expire holds
+  // until that callback returns.
   void request_stop();
   // TUI input stage: retire wheel cadence and refresh search geometry before
   // requesting the resize frame. Pass leaves ordinary input to later stages.

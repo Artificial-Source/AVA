@@ -138,10 +138,11 @@ bool FrameScheduler::failed() const
 }
 
 RuntimeRenderer::RuntimeRenderer(std::function<void()> frame_due, RuntimePresentationState& presentation, Composer& composer,
-                                 terminal::Context* terminal_context)
+                                 terminal::Context* terminal_context, std::function<void()> handoff_paint_failed)
     : presentation_(presentation),
       draft_state_(composer),
       terminal_context_(terminal_context),
+      handoff_paint_failed_(std::move(handoff_paint_failed)),
       // Only the address of autoscroll_timer_ is stored here; it is constructed before anything can start it.
       transcript_(presentation, composer, autoscroll_timer_),
       frame_scheduler_(std::move(frame_due)),
@@ -431,7 +432,11 @@ bool RuntimeRenderer::paint_for_handoff()
   auto const succeeded = render_full(false);
   frame_scheduler_.paint_completed(std::chrono::steady_clock::now(), succeeded);
   if (!succeeded)
+  {
     stop_after_paint_failure();
+    if (handoff_paint_failed_)
+      handoff_paint_failed_();
+  }
   return succeeded;
 }
 
