@@ -471,6 +471,9 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     send_literal(tmux_exe, session, old_new_marker)
     send_keys(tmux_exe, session, "Enter")
     wait_for(tmux_exe, session, old_new_marker, "old transcript marker before /new")
+    # The marker is visible as soon as its turn starts. An active run refuses commands
+    # ("commands run between turns") and keeps the draft, so wait until the turn settled.
+    wait_for_absent(tmux_exe, session, r"Esc stop|processing", "old transcript marker turn settled before /new")
     send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, "/new Presentation reset new")
     wait_for(tmux_exe, session, r"│  /new Presentation reset new(?:\s|$)", "presentation reset new command draft")
@@ -490,6 +493,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     send_literal(tmux_exe, session, old_clear_marker)
     send_keys(tmux_exe, session, "Enter")
     wait_for(tmux_exe, session, old_clear_marker, "old transcript marker before /clear")
+    wait_for_absent(tmux_exe, session, r"Esc stop|processing", "old transcript marker turn settled before /clear")
     send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, "/clear Presentation reset clear")
     wait_for(tmux_exe, session, r"│  /clear Presentation reset clear(?:\s|$)", "presentation reset clear command draft")
