@@ -696,8 +696,7 @@ bool test_active_run_session_transition_discards_prior_session_events()
                                                       transcript_search, subagents_dialog, active_select_list, settings_dialog, session_selector);
   // Exercise the production history boundary now that lifecycle no longer owns the editor.
   auto const submitted = submit_controller.submit(std::string("OLD SUBMITTED PROMPT"));
-  if (!ava::tests::require(submitted.disposition == ava::tui::RuntimeSubmitDisposition::ContinueLoop && active_run.active(),
-                           "start the old-session active submission"))
+  if (!ava::tests::require(submitted == ava::tui::RuntimeSubmitDisposition::ContinueLoop && active_run.active(), "start the old-session active submission"))
     return false;
   auto const outcome = complete_active_run_for_test(active_run, event_loop);
   if (!outcome)
@@ -708,7 +707,7 @@ bool test_active_run_session_transition_discards_prior_session_events()
   auto history_scratch = std::string{};
   auto const history_restored = ava::tui::browse_composer_input_history(history_probe, draft_state.history(), history_index, history_scratch, true);
   auto const passed =
-      !outcome->break_loop() && !outcome->terminal_write_failed() && finish_called && initial_identity_forwarded && backend_session_replaced &&
+      !outcome->break_loop() && !renderer.render_failed() && finish_called && initial_identity_forwarded && backend_session_replaced &&
       presentation.screen().session_id == committed_session_id && presentation.screen().mode == "build" && presentation.screen().transcript.size() == 1 &&
       presentation.screen().transcript.front().text == "NEW-SESSION-RECEIPT" && !presentation.screen().transcript.front().tool &&
       presentation.screen().queued_messages.empty() && presentation.sidebar().activity.empty() && presentation.sidebar().modified_files.empty() &&
@@ -735,8 +734,8 @@ bool test_active_run_session_transition_discards_prior_session_events()
   bool const retained_handled = active_input.dispatch(retained_key) == ava::tui::TuiInputOutcome::Handled;
   bool const retained_draft_unchanged = draft_state.draft().text == "retained draft" && draft_state.draft().cursor == 14;
   auto const prompt_outcome = complete_active_run_for_test(active_run, event_loop);
-  bool const retained_input_discarded = prompt_outcome && !prompt_outcome->break_loop() && !prompt_outcome->terminal_write_failed() && retained_handled &&
-                                        retained_draft_unchanged && retained_prompt_answered;
+  bool const retained_input_discarded =
+      prompt_outcome && !prompt_outcome->break_loop() && !renderer.render_failed() && retained_handled && retained_draft_unchanged && retained_prompt_answered;
   expect(retained_input_discarded, "ordinary retained input keeps the second prompt check and discards the event when that check claims a prompt");
   retained_prompt_case = false;
   quit_requested = true;
@@ -744,7 +743,7 @@ bool test_active_run_session_transition_discards_prior_session_events()
   if (!ava::tests::require(active_run.start("/exit"), "start a subsequent quit submission on the same active owner"))
     return false;
   auto const quit_outcome = complete_active_run_for_test(active_run, event_loop);
-  expect(quit_outcome && quit_outcome->break_loop() && !quit_outcome->terminal_write_failed() && presentation.sidebar().todos.size() == 1 &&
+  expect(quit_outcome && quit_outcome->break_loop() && !renderer.render_failed() && presentation.sidebar().todos.size() == 1 &&
              presentation.sidebar().todos.front().id == "new-todo",
          "quit completion performs no catalog or committed todo pull");
   // Shutdown must retire the operation even when a queue-finish callback throws.
@@ -1949,8 +1948,8 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
   ava::tui::RuntimeSubmitController submit_controller(presentation, draft_state, renderer, navigation, action_controller, active_run, prompt_stash,
                                                       transcript_search, subagents_dialog, active_select_list, settings_dialog, session_selector);
 
-  auto continued = [](ava::tui::RuntimeSubmitOutcome const& outcome) {
-    return outcome.disposition == ava::tui::RuntimeSubmitDisposition::ContinueLoop && !outcome.terminal_write_failed;
+  auto continued = [&renderer](ava::tui::RuntimeSubmitDisposition disposition) {
+    return disposition == ava::tui::RuntimeSubmitDisposition::ContinueLoop && !renderer.render_failed();
   };
 
   presentation.refresh_after_backend_action();
@@ -1975,14 +1974,14 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
 
   auto const models = submit_controller.submit(std::string("/reload models"));
   auto const models_completion = complete_active_run_for_test(active_run, event_loop);
-  bool const models_ok = continued(models) && models_completion && !models_completion->break_loop() && !models_completion->terminal_write_failed() &&
+  bool const models_ok = continued(models) && models_completion && !models_completion->break_loop() && !renderer.render_failed() &&
                          backend_submissions == std::vector<std::string>{"/reload models"} && display_reload_calls == 0 && keybinding_reload_calls == 0;
 
   auto const malformed = submit_controller.submit(std::string("/reload no-such"));
   auto const malformed_completion = complete_active_run_for_test(active_run, event_loop);
-  bool const malformed_ok =
-      continued(malformed) && malformed_completion && !malformed_completion->break_loop() && !malformed_completion->terminal_write_failed() &&
-      backend_submissions == std::vector<std::string>{"/reload models", "/reload no-such"} && display_reload_calls == 0 && keybinding_reload_calls == 0;
+  bool const malformed_ok = continued(malformed) && malformed_completion && !malformed_completion->break_loop() && !renderer.render_failed() &&
+                            backend_submissions == std::vector<std::string>{"/reload models", "/reload no-such"} && display_reload_calls == 0 &&
+                            keybinding_reload_calls == 0;
 
   auto const theme = submit_controller.submit(std::string("/reload theme"));
   bool const theme_ok = continued(theme) && backend_submissions.size() == 2 && display_reload_calls == 1 && keybinding_reload_calls == 0 &&
@@ -2012,9 +2011,9 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
 
   auto const help = submit_controller.submit(std::string("/help"));
   auto const help_completion = complete_active_run_for_test(active_run, event_loop);
-  bool const backend_help_uses_request_copy = continued(help) && help_completion && !help_completion->break_loop() &&
-                                              !help_completion->terminal_write_failed() && backend_submissions.size() == 3 &&
-                                              backend_submissions.back() == "/help" && submitted_request_mode_keys.back() == "Alt+Y";
+  bool const backend_help_uses_request_copy = continued(help) && help_completion && !help_completion->break_loop() && !renderer.render_failed() &&
+                                              backend_submissions.size() == 3 && backend_submissions.back() == "/help" &&
+                                              submitted_request_mode_keys.back() == "Alt+Y";
 
   auto const bare = submit_controller.submit(std::string("/reload"));
   bool const bare_ok = continued(bare) && backend_submissions.size() == 3 && display_reload_calls == 1 && keybinding_reload_calls == 2 &&
@@ -2022,7 +2021,7 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
 
   auto const trust = submit_controller.submit(std::string("/trust"));
   auto const trust_completion = complete_active_run_for_test(active_run, event_loop);
-  bool const trust_catalog_refreshed = continued(trust) && trust_completion && !trust_completion->break_loop() && !trust_completion->terminal_write_failed() &&
+  bool const trust_catalog_refreshed = continued(trust) && trust_completion && !trust_completion->break_loop() && !renderer.render_failed() &&
                                        trust_action_committed && catalog_delivery_reads == 5 &&
                                        std::ranges::any_of(presentation.screen().slash_commands, [](auto const& item) { return item.command == "/help"; });
   expect(trust_catalog_refreshed, "trust action completion pulls the newly published catalog into the palette at the serialized boundary");

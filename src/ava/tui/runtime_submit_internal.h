@@ -27,19 +27,9 @@ enum class RuntimeSubmitDisposition
 {
   NoAction, // Empty input produced no submission or local UI action.
   ContinueLoop, // Completion, local action or worker launch consumed this input.
-  BreakLoop // The caller must leave dispatch and perform session cleanup.
-};
-
-// TUI-call-owned control result consumed by TuiSession. Flags preserve why dispatch
-// must end; this value owns no worker or borrowed UI resources.
-struct RuntimeSubmitOutcome
-{
-  // Router chooses whether the input was empty, consumed or ended terminal service.
-  RuntimeSubmitDisposition disposition = RuntimeSubmitDisposition::NoAction;
-  // Router propagates a failed rendering/action result for session exit status.
-  bool terminal_write_failed = false;
-
-  AVA_DEBUG_PRINT_MEMBERS_ON
+  // The caller must stop the session. Only returned after a paint failure, which the renderer latched
+  // (RuntimeRenderer::render_failed), so the caller does not need to record why.
+  BreakLoop
 };
 
 // Session-owned TUI-thread router for idle Submit. It resolves completion before
@@ -61,7 +51,8 @@ class RuntimeSubmitController final
   // TUI thread while idle: accept completion first, then consume owned draft text.
   // An optional forced command bypasses slash selection but other visible completion
   // gates still run. Record history before local handling or ActiveRun launch.
-  [[nodiscard]] RuntimeSubmitOutcome submit(std::optional<std::string> forced_submission = std::nullopt);
+  // Returns whether the input was empty, consumed, or requires the session to stop.
+  [[nodiscard]] RuntimeSubmitDisposition submit(std::optional<std::string> forced_submission = std::nullopt);
 
   // Generated printing uses addresses for borrowed owners; it never traverses their content.
   AVA_DEBUG_PRINT_MEMBERS_ON

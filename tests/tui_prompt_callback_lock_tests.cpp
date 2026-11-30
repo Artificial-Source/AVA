@@ -424,7 +424,7 @@ void test_audit_emission_copy()
     expect(fixture.coordinator().start_pending() == Outcome::Active, "permission is active before installing the copy probe");
     fixture.coordinator().set_audit_sink(AuditTarget(&probe, nullptr, calls));
     probe.arm(fixture.coordinator(), ReentryOperation::ClearAudit);
-    expect(fixture.coordinator().cancel_active(CancelReason::TerminalSignal) == Outcome::Completed, "public cancellation emits the audit event");
+    expect(fixture.coordinator().cancel_active(CancelReason::RunClose) == Outcome::Completed, "public cancellation emits the audit event");
     probe.finish();
     fixture.coordinator().shutdown();
     expect(worker.result(), "audit reentry preserves permission denial");
@@ -439,8 +439,7 @@ void test_audit_emission_copy()
   auto second = start_permission(fixture.coordinator());
   expect(fixture.wait_for_enqueue(), "second permission reaches the public audit path");
   expect(fixture.coordinator().start_pending() == Outcome::Active, "permission startup emits the first copied-target event");
-  expect(fixture.coordinator().cancel_active(CancelReason::TerminalSignal) == Outcome::Completed,
-         "permission cancellation emits the second copied-target event");
+  expect(fixture.coordinator().cancel_active(CancelReason::RunClose) == Outcome::Completed, "permission cancellation emits the second copied-target event");
   fixture.coordinator().shutdown();
   expect(second.result(), "mutable audit-target check retains denial");
   expect(calls == std::vector<unsigned>({1, 1}), "each audit emission invokes a fresh copy of the stored mutable target");

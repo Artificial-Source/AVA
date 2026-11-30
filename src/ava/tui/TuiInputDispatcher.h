@@ -21,10 +21,9 @@ enum class TuiInputOutcome
   Pass,
   // This owner consumed the event successfully; lower-priority handlers must not see it.
   Handled,
-  // The event requests session exit; TuiSession must leave the input stage.
-  Exit,
-  // Handling failed, including a legacy paint failure; TuiSession terminates the turn.
-  Failure
+  // The session must stop: the event requested exit, or painting failed. TuiSession leaves the input stage.
+  // A paint failure needs no separate outcome: the renderer latched it (RuntimeRenderer::render_failed).
+  Exit
 };
 
 // TuiSession and ActiveRunInput own TUI-thread-only dispatchers with handlers in modal
@@ -39,7 +38,7 @@ class TuiInputDispatcher final
   // returning a non-Pass result. Captured targets must outlive the dispatcher.
   using Handler = std::function<TuiInputOutcome(runtime_input::RuntimeInput const&)>;
   // Legacy TUI-thread modal binding: nullopt declines input, true consumes it
-  // successfully, and false consumes it with a paint/handling failure.
+  // successfully, and false consumes it after a paint failure (the session must stop).
   using EventHandler = std::function<std::optional<bool>(InputEvent const&)>;
 
   // TUI thread: copy nonempty handler bindings in priority order. Their borrowed
@@ -47,11 +46,11 @@ class TuiInputDispatcher final
   explicit TuiInputDispatcher(std::initializer_list<Handler> handlers);
   // TUI thread with all targets alive: offer input in order until a handler returns
   // something other than Pass. Input is borrowed only until return; all-Pass leaves
-  // it unhandled, and Exit or Failure is returned unchanged for TuiSession to act on.
+  // it unhandled, and Exit is returned unchanged for TuiSession to act on.
   [[nodiscard]] TuiInputOutcome dispatch(runtime_input::RuntimeInput const& input) const;
   // TUI thread: wrap a nonempty legacy binding without invoking it. The returned
   // handler borrows only input.event on dispatch and maps optional render success
-  // to Pass/Handled/Failure; the original binding's targets still must outlive use.
+  // to Pass/Handled/Exit; the original binding's targets still must outlive use.
   [[nodiscard]] static Handler event_handler(EventHandler handler);
 
   AVA_DEBUG_PRINT_MEMBERS_ON

@@ -140,7 +140,7 @@ TuiInputOutcome ActiveRunInput::apply_composer_result(ComposerInputResult result
       // Route active submissions through handle_active_command_input, not a shared
       // editor phase: only that stage enforces local-command and queue policy.
       ASSERT(result.request != ComposerInputRequest::Submit);
-      return TuiInputOutcome::Failure;
+      return TuiInputOutcome::Exit;
   }
   return render_outcome(renderer_.request_render());
 }
@@ -160,7 +160,7 @@ bool ActiveRunInput::is_action(InputEvent const& event, TuiAction action) const
 
 TuiInputOutcome ActiveRunInput::render_outcome(bool render_result)
 {
-  return render_result ? TuiInputOutcome::Handled : TuiInputOutcome::Failure;
+  return render_result ? TuiInputOutcome::Handled : TuiInputOutcome::Exit;
 }
 
 ComposerSnapshot const& ActiveRunInput::completion_snapshot()

@@ -50,7 +50,7 @@ enum class PromptServiceOutcome
 enum class PromptCancelReason
 {
   RunStop, // Deny/cancel interactively after checking a ready automatic question answer.
-  TerminalSignal, // Report interruption while preserving a ready automatic answer.
+  RunClose, // The run closes with the session (ActiveRunCancel::Close): report interruption while preserving a ready automatic answer.
   Shutdown, // Retire callbacks and use prepared cancellation without automatic resolution.
 };
 

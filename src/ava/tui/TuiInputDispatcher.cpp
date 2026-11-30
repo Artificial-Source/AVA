@@ -29,7 +29,7 @@ TuiInputDispatcher::Handler TuiInputDispatcher::event_handler(EventHandler handl
     auto const outcome = handler(input.event);
     if (!outcome)
       return TuiInputOutcome::Pass;
-    return *outcome ? TuiInputOutcome::Handled : TuiInputOutcome::Failure;
+    return *outcome ? TuiInputOutcome::Handled : TuiInputOutcome::Exit;
   };
 }
 

@@ -146,14 +146,12 @@ class ActiveRun final
     bool is_command_submission = false;
     // TUI input/control discards later keys while waiting for worker cleanup.
     bool close_after_submit = false;
-    // TUI rendering failure survives cleanup until its exit outcome is captured.
-    bool terminal_write_failed = false;
     // Set before calling finish so exceptional shutdown never invokes it twice.
     bool queues_finished = false;
     // TUI-thread queue completion failure; both complete and shutdown return a failure exit.
     bool completion_failed = false;
 #ifdef CWDEBUG
-    // TUI thread while this operation is alive: show only its six lifecycle flags.
+    // TUI thread while this operation is alive: show only its four lifecycle flags.
     // Never inspect the inbox, reducer, future, submitted text or queue callbacks.
     void print_on(std::ostream& os) const;
 #endif

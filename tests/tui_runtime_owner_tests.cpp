@@ -385,10 +385,10 @@ void test_dispatcher_pass_falls_through_in_stage_order()
 }
 
 // Every non-Pass outcome terminates dispatch at the consuming stage and is returned unchanged.
-void test_dispatcher_stops_on_handled_failure_and_exit()
+void test_dispatcher_stops_on_handled_and_exit()
 {
   RuntimeInput input;
-  for (auto outcome : {TuiInputOutcome::Handled, TuiInputOutcome::Failure, TuiInputOutcome::Exit})
+  for (auto outcome : {TuiInputOutcome::Handled, TuiInputOutcome::Exit})
   {
     std::vector<int> calls;
     TuiInputDispatcher dispatcher({[&](RuntimeInput const&) {
@@ -404,11 +404,11 @@ void test_dispatcher_stops_on_handled_failure_and_exit()
                                      return TuiInputOutcome::Handled;
                                    }});
     ava::tests::expect_eq(dispatcher.dispatch(input), outcome, "dispatch returns the exact consuming stage outcome");
-    expect(calls == std::vector<int>{1, 2}, "Handled, Failure, and Exit each prevent all lower-priority stages from running");
+    expect(calls == std::vector<int>{1, 2}, "Handled and Exit each prevent all lower-priority stages from running");
   }
 }
 
-// Optional event-handler results adapt to Pass, Handled, or Failure and preserve dispatcher short-circuiting.
+// Optional event-handler results adapt to Pass, Handled, or Exit and preserve dispatcher short-circuiting.
 void test_dispatcher_optional_event_handler_adaptation()
 {
   RuntimeInput input;
@@ -417,7 +417,7 @@ void test_dispatcher_optional_event_handler_adaptation()
   input.event.mouse_column = 7;
   input.event.mouse_row = 9;
   auto const responses = std::array<std::optional<bool>, 3>{std::nullopt, true, false};
-  auto const outcomes = std::array{TuiInputOutcome::Pass, TuiInputOutcome::Handled, TuiInputOutcome::Failure};
+  auto const outcomes = std::array{TuiInputOutcome::Pass, TuiInputOutcome::Handled, TuiInputOutcome::Exit};
   for (std::size_t index = 0; index < responses.size(); ++index)
   {
     std::vector<int> calls;
@@ -437,27 +437,11 @@ void test_dispatcher_optional_event_handler_adaptation()
   }
 }
 
-// Named settlement decisions retain a terminal write failure and request exit for it.
-void test_active_run_outcomes_preserve_write_failure()
-{
-  using ava::tui::ActiveRunOutcome;
-  auto const continued = ActiveRunOutcome::continue_session();
-  auto const closed = ActiveRunOutcome::close_session();
-  auto const continued_then_failed = continued.with_terminal_write_failure();
-  auto const closed_then_failed = closed.with_terminal_write_failure();
-  expect(!continued.break_loop() && !continued.terminal_write_failed(), "successful settlement continues without inventing an exit cause");
-  expect(closed.break_loop() && !closed.terminal_write_failed(), "ordinary close remains distinct from terminal failure");
-  expect(continued_then_failed.break_loop() && continued_then_failed.terminal_write_failed() && closed_then_failed.break_loop() &&
-             closed_then_failed.terminal_write_failed(),
-         "a terminal failure survives named outcome composition and requests exit");
-}
-
 } // namespace
 
 // Register the direct owner contracts as one focused test suite.
 void run_tui_runtime_owner_tests()
 {
-  test_active_run_outcomes_preserve_write_failure();
   test_inbox_bounded_fifo_and_received_history();
   test_inbox_discard_preserves_result();
   test_inbox_retirement_preserves_accepted_work();
@@ -467,6 +451,6 @@ void run_tui_runtime_owner_tests()
   test_inbox_publication_wakes_event_loop();
   test_inbox_retained_endpoints_outlive_owner_and_loop();
   test_dispatcher_pass_falls_through_in_stage_order();
-  test_dispatcher_stops_on_handled_failure_and_exit();
+  test_dispatcher_stops_on_handled_and_exit();
   test_dispatcher_optional_event_handler_adaptation();
 }

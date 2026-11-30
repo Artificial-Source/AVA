@@ -307,10 +307,10 @@ void run_tui_active_input_route_tests()
   active_run.print_on(run_metadata);
   auto const logged_run = run_metadata.str();
   expect(logged_run.find("is_command_submission:") != std::string::npos && logged_run.find("close_after_submit:") != std::string::npos &&
-             logged_run.find("terminal_write_failed:") != std::string::npos && logged_run.find("queues_finished:") != std::string::npos &&
-             logged_run.find("completion_failed:") != std::string::npos && logged_run.find("keep the fake active run open") == std::string::npos &&
-             logged_run.find("active navigation transcript") == std::string::npos && logged_run.find("active-input-route-test") == std::string::npos,
-         "active run diagnostics retain five lifecycle flags and omit submitted, queue and transcript contents");
+             logged_run.find("queues_finished:") != std::string::npos && logged_run.find("completion_failed:") != std::string::npos &&
+             logged_run.find("keep the fake active run open") == std::string::npos && logged_run.find("active navigation transcript") == std::string::npos &&
+             logged_run.find("active-input-route-test") == std::string::npos,
+         "active run diagnostics retain four lifecycle flags and omit submitted, queue and transcript contents");
 
   // A host with a private title still prints only its kind and presentation address.
   ava::tui::SelectListView private_view;

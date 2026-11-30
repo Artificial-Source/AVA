@@ -50,8 +50,8 @@ namespace ava::tui {
 #ifdef CWDEBUG
 void ActiveRun::Operation::print_on(std::ostream& os) const
 {
-  os << "{is_command_submission:" << is_command_submission << ", close_after_submit:" << close_after_submit
-     << ", terminal_write_failed:" << terminal_write_failed << ", queues_finished:" << queues_finished << ", completion_failed:" << completion_failed << '}';
+  os << "{is_command_submission:" << is_command_submission << ", close_after_submit:" << close_after_submit << ", queues_finished:" << queues_finished
+     << ", completion_failed:" << completion_failed << '}';
 }
 #endif
 
@@ -107,8 +107,6 @@ void ActiveRun::apply_non_transcript_event_authority()
 ActiveRunOutcome ActiveRun::exit_outcome() const
 {
   auto outcome = ActiveRunOutcome::close_session();
-  if (active() && operation_->terminal_write_failed)
-    outcome = outcome.with_terminal_write_failure();
   if (active() && operation_->completion_failed)
     outcome = outcome.with_cleanup_failure();
   return outcome;
@@ -193,7 +191,6 @@ bool ActiveRun::start(std::string submitted)
     presentation_state_.publish_run_frame(true, std::nullopt, operation_->is_command_submission ? "running command..." : "thinking...");
     if (!render())
     {
-      operation_->terminal_write_failed = true;
       shutdown();
       return false;
     }
@@ -311,7 +308,7 @@ bool ActiveRun::cancel(ActiveRunCancel reason)
   if (!active())
     return true;
   // Resolve a ready question automatically before publishing control cancellation.
-  static_cast<void>(prompt_coordinator_.cancel_active(reason == ActiveRunCancel::Stop ? PromptCancelReason::RunStop : PromptCancelReason::TerminalSignal));
+  static_cast<void>(prompt_coordinator_.cancel_active(reason == ActiveRunCancel::Stop ? PromptCancelReason::RunStop : PromptCancelReason::RunClose));
   if (reason == ActiveRunCancel::Stop)
     return request_stop();
   request_close_after_submit();
@@ -378,22 +375,20 @@ void ActiveRun::publish_spinner_frame(std::size_t frame)
   {
     presentation_state_.publish_run_frame(true, frame);
   }
-  if (!subagents_dialog_.active() && !renderer_.request_render(FrameRenderKind::Footer))
-    operation_->terminal_write_failed = true;
+  // A failed request means painting already failed; the renderer latched that and the next flush stops the session.
+  if (!subagents_dialog_.active())
+    static_cast<void>(renderer_.request_render(FrameRenderKind::Footer));
 }
 
 RuntimeEventDrainResult ActiveRun::consume(std::size_t max_events)
 {
   if (!active())
     return RuntimeEventDrainResult::NoEvents;
-  if (operation_->terminal_write_failed)
+  if (renderer_.render_failed())
     return RuntimeEventDrainResult::RenderFailed;
   service_prompt();
   if (!poll_plugin_ui())
-  {
-    operation_->terminal_write_failed = true;
     return RuntimeEventDrainResult::RenderFailed;
-  }
   // Keep provider events queued while a host prompt is visible. TUI callbacks may
   // borrow worker-stack data (for example, QuestionPrompt::auto_resolve); retire
   // them before releasing that worker. Workers never read the prompt view.
@@ -404,10 +399,7 @@ RuntimeEventDrainResult ActiveRun::consume(std::size_t max_events)
     spinner_.start(presentation_state_.screen().spinner_frame);
     spinner_active_ = true;
   }
-  auto const drained = drain_events(max_events);
-  if (drained == RuntimeEventDrainResult::RenderFailed)
-    operation_->terminal_write_failed = true;
-  return drained;
+  return drain_events(max_events);
 }
 
 bool ActiveRun::handle_search_input_event(runtime_input::RuntimeInput const& active_input)
@@ -546,10 +538,7 @@ std::optional<ActiveRunOutcome> ActiveRun::complete()
     do
     {
       if (drain_events(256) == RuntimeEventDrainResult::RenderFailed)
-      {
-        operation_->terminal_write_failed = true;
         break;
-      }
     }
     while (operation_->inbox->has_pending());
     if (!session_changed)
@@ -570,8 +559,9 @@ std::optional<ActiveRunOutcome> ActiveRun::complete()
           presentation_state_.publish_tool(tool, TuiToolIndexOrigin::LocalCommand);
     }
     // Capture the final decision while operation flags still exist. Retirement below
-    // can then destroy all per-run values without losing I/O or completion failure evidence.
-    auto const outcome = operation_->terminal_write_failed || operation_->completion_failed ? exit_outcome() : settle_completion(result, session_changed);
+    // can then destroy all per-run values without losing completion failure evidence.
+    // After a paint failure (latched by the renderer) there is nothing left to present: just close the session.
+    auto const outcome = renderer_.render_failed() || operation_->completion_failed ? exit_outcome() : settle_completion(result, session_changed);
     retire_operation();
     return outcome;
   }
@@ -791,10 +781,7 @@ ActiveRunOutcome ActiveRun::settle_completion(TuiSubmitResult const& result, boo
   presentation_state_.publish_run_frame(false, std::nullopt, std::move(final_status));
   presentation_state_.refresh_prompt_metadata();
   if (mermaid_.service() == MermaidServiceOutcome::RenderFailed || !render())
-  {
-    operation_->terminal_write_failed = true;
     return exit_outcome();
-  }
 
   return operation_->close_after_submit || result.quit ? ActiveRunOutcome::close_session() : ActiveRunOutcome::continue_session();
 }

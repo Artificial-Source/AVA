@@ -185,9 +185,14 @@ class TuiSession final
   // Returns false when no input was left, when the session is stopping, or when the active run published its final
   // result: the input then waits until service_application_updates settled that run, which requests another service.
   [[nodiscard]] bool service_input_batch();
-  // TUI thread: centralize stop and I/O-failure latches after a stage returns.
+  // TUI thread: stop the session when the input stage result outcome is Exit.
   // Pass/Handled leave the next input or loop phase available.
   void apply_input_outcome(TuiInputOutcome outcome);
+  // TUI thread: whether writing to or reading from the terminal failed.
+  //
+  // That is the case after a paint failure (latched by the renderer), an error reported on the terminal input fd,
+  // or a failure to discard quarantined input. The cause is never reset.
+  [[nodiscard]] bool terminal_io_failed() const;
   // TUI thread: make TuiFrontEnd::run call service_terminal_input in its next turn, without waiting for the
   // terminal descriptor to become readable (see TuiFrontEnd::terminal_input_wakeup).
   void request_terminal_input_service() const { terminal_input_wakeup_.notify(); }
@@ -256,8 +261,6 @@ class TuiSession final
   TuiSessionGrantRegistry command_session_grants_;
   // Synchronized plugin request queue with TUI-only views; stop new requests before destroying the screen.
   RuntimePluginUiCoordinator plugin_ui_;
-  // TUI-thread failure latch set by rendering, descriptor, notification or shutdown failure; retained until run returns.
-  bool terminal_write_failed_ = false;
   // TUI-thread latch set by terminal_signal_received; makes shutdown() return ExitCode::interrupted.
   bool terminal_signal_received_ = false;
   // TUI-thread cleanup failure copied from completed or stopped runs; survives their reset.
@@ -267,6 +270,8 @@ class TuiSession final
   // TUI-thread latches for a hangup or an error reported on the terminal input fd; they never reset.
   bool terminal_hangup_ = false;
   bool terminal_error_ = false;
+  // TUI-thread latch set when discarding the input that a new host prompt quarantined failed; it never resets.
+  bool discarding_input_failed_ = false;
   // TUI-thread latch set by request_stop(); once set the session does no more work until shutdown().
   bool stopping_ = false;
   // The session's one TUI-thread editor; declared before every owner that borrows draft state.
