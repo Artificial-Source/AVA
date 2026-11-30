@@ -358,7 +358,7 @@ RuntimePromptCoordinator::QuestionResult RuntimePromptCoordinator::cancel_questi
     presentation_.publish_question_prompt(std::nullopt);
     presentation_.publish_status("question canceled");
   }
-  static_cast<void>(renderer_.render());
+  renderer_.render();
   return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "question prompt canceled"));
 }
 
@@ -426,10 +426,7 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_question_input(RuntimeInpu
       presentation_.publish_status(copy_text_to_terminal_clipboard(input_result.copy_text) ? "clipboard copy request sent" : "clipboard copy failed");
     }
     emit_prompt_audit("tui:question_copy", "question copy");
-    if (!renderer_.render())
-    {
-      return complete_question(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to render question prompt")));
-    }
+    renderer_.render();
     return PromptServiceOutcome::Active;
   }
 
@@ -469,17 +466,11 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_question_input(RuntimeInpu
 
   if (input_result.action == QuestionPromptInputAction::Redraw)
   {
-    if (!renderer_.render())
-    {
-      return complete_question(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to render question prompt")));
-    }
+    renderer_.render();
     return PromptServiceOutcome::Active;
   }
 
-  if (!renderer_.render())
-  {
-    return complete_question(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to render question prompt")));
-  }
+  renderer_.render();
   return PromptServiceOutcome::Active;
 }
 
@@ -521,8 +512,7 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_permission_input(RuntimeIn
     {
       presentation_.publish_permission_input(input_result.selected_choice, input_result.guidance_mode, std::move(input_result.guidance_text));
     }
-    if (!renderer_.render())
-      return complete_permission(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to render permission prompt")));
+    renderer_.render();
     return PromptServiceOutcome::Active;
   }
   {
@@ -538,8 +528,7 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_permission_input(RuntimeIn
                                                   snapshot.permission_prompt->deny_remember_available)
                        : "permission required: A=allow D=reject G=guide rejection Tab/Left/Right choose Enter/Space confirm Esc reject");
   }
-  if (!renderer_.render())
-    return complete_permission(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to render permission prompt")));
+  renderer_.render();
   return PromptServiceOutcome::Active;
 }
 
@@ -709,12 +698,7 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_input(RuntimeInput const& 
       return PromptServiceOutcome::Active;
     if (input.resize)
     {
-      if (!renderer_.render())
-      {
-        if (std::holds_alternative<std::shared_ptr<PendingPermissionRequest>>(active_request_))
-          return complete_permission(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to render permission prompt")));
-        return complete_question(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to render question prompt")));
-      }
+      renderer_.render();
       return PromptServiceOutcome::Active;
     }
     // Resize has its own repaint path. Filter wheel bursts before the prompt
@@ -779,7 +763,7 @@ PromptServiceOutcome RuntimePromptCoordinator::cancel_active_after_auto(PromptCa
       presentation_.publish_permission_prompt(std::nullopt);
       presentation_.publish_status("interrupted");
     }
-    static_cast<void>(renderer_.render());
+    renderer_.render();
     return complete_permission(ava::permissions::PermissionResolution::Deny);
   }
   if (reason == PromptCancelReason::RunStop)
@@ -789,7 +773,7 @@ PromptServiceOutcome RuntimePromptCoordinator::cancel_active_after_auto(PromptCa
     presentation_.publish_question_prompt(std::nullopt);
     presentation_.publish_status("interrupted");
   }
-  static_cast<void>(renderer_.render());
+  renderer_.render();
   return complete_question(std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "question prompt interrupted")));
 }
 
@@ -889,7 +873,7 @@ RuntimePromptCoordinator::ClaimedPromptRequest RuntimePromptCoordinator::claim_p
   return {};
 }
 
-SearchInputPromptDispatchResult RuntimePromptCoordinator::dispatch_search_input_with_prompt_precedence(std::function<bool()> const& dispatch_search_input,
+SearchInputPromptDispatchResult RuntimePromptCoordinator::dispatch_search_input_with_prompt_precedence(std::function<void()> const& dispatch_search_input,
                                                                                                        std::function<bool()> stop_requested,
                                                                                                        std::function<void()> before_prompt)
 {
@@ -906,7 +890,10 @@ SearchInputPromptDispatchResult RuntimePromptCoordinator::dispatch_search_input_
   // Search may render or reenter another owner. The queue decision is complete;
   // a worker arriving now waits for a later prompt check, without blocking this callback.
   if (std::holds_alternative<std::monostate>(request))
-    return dispatch_search_input() ? SearchInputPromptDispatchResult::InputHandled : SearchInputPromptDispatchResult::InputFailed;
+  {
+    dispatch_search_input();
+    return SearchInputPromptDispatchResult::InputHandled;
+  }
   static_cast<void>(start_claimed_request(std::move(request), std::move(stop_requested), std::move(before_prompt)));
   return SearchInputPromptDispatchResult::PromptServiced;
 }

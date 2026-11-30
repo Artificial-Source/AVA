@@ -92,7 +92,8 @@ BranchSummaryOutcome BranchSummaryOperation::settle(TuiBranchSummarySnapshot con
     selectors_.close();
     return BranchSummaryOutcome::ExitReady;
   }
-  return renderer_.request_render() ? BranchSummaryOutcome::Settled : BranchSummaryOutcome::RenderFailed;
+  renderer_.request_render();
+  return BranchSummaryOutcome::Settled;
 }
 
 BranchSummaryOutcome BranchSummaryOperation::consume(TuiBranchSummarySnapshot const& operation)
@@ -112,7 +113,8 @@ BranchSummaryOutcome BranchSummaryOperation::consume(TuiBranchSummarySnapshot co
     return settle(operation);
   }
   selectors_.open(ActiveSelectList::BranchSummary, runtime_views::branch_summary_operation_view(operation));
-  return renderer_.request_render() ? BranchSummaryOutcome::Pending : BranchSummaryOutcome::RenderFailed;
+  renderer_.request_render();
+  return BranchSummaryOutcome::Pending;
 }
 
 BranchSummaryOutcome BranchSummaryOperation::poll()
@@ -153,7 +155,8 @@ BranchSummaryOutcome BranchSummaryOperation::start(SelectListView session_view, 
   if (!prepared)
   {
     present_status(std::string(branch_summary_callback_failure_status(runtime_views::BranchSummaryCallbackFailure::Prepare)));
-    return renderer_.request_render() ? BranchSummaryOutcome::Settled : BranchSummaryOutcome::RenderFailed;
+    renderer_.request_render();
+    return BranchSummaryOutcome::Settled;
   }
   // Save the prior selector before reading a snapshot that may already report completion;
   // consume may immediately restore that selector without waiting for a notification.
@@ -185,7 +188,8 @@ BranchSummaryOutcome BranchSummaryOperation::cancel(BranchSummaryCancelMode mode
   if (!canceled || !*canceled)
   {
     present_status(std::string(branch_summary_callback_failure_status(runtime_views::BranchSummaryCallbackFailure::Cancel)));
-    return renderer_.request_render() ? BranchSummaryOutcome::Pending : BranchSummaryOutcome::RenderFailed;
+    renderer_.request_render();
+    return BranchSummaryOutcome::Pending;
   }
   presentation_state_.publish_status("canceling parent summary");
   return poll();
@@ -210,7 +214,8 @@ BranchSummaryOutcome BranchSummaryOperation::confirm()
   if (!confirmed || !*confirmed)
   {
     present_status(std::string(branch_summary_callback_failure_status(runtime_views::BranchSummaryCallbackFailure::Confirm)));
-    return renderer_.request_render() ? BranchSummaryOutcome::Pending : BranchSummaryOutcome::RenderFailed;
+    renderer_.request_render();
+    return BranchSummaryOutcome::Pending;
   }
   presentation_state_.publish_status("parent summary generation started");
   return poll();

@@ -92,20 +92,6 @@ struct RuntimeEventQueue
   bool received = false;
 };
 
-// TUI-thread reducer result preserves whether consumed updates require painting and whether a render request
-// failed.
-enum class RuntimeEventDrainResult
-{
-  // No queued events were consumed by this drain.
-  NoEvents,
-  // Events were consumed without painting here; a frame may be requested for the paint stage.
-  UpdatedNoRender,
-  // Reduction requested or performed its applicable render successfully.
-  Rendered,
-  // Reduction encountered renderer failure and session control must handle it.
-  RenderFailed
-};
-
 // TUI-thread selector owner identity; SelectorHost uses one active kind to route input and retire the matching
 // feature.
 enum class ActiveSelectList

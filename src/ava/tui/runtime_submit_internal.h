@@ -22,16 +22,6 @@ class SubagentsDialog;
 class TranscriptSearchController;
 class TuiFrontEnd;
 
-// TUI loop decision returned after synchronous submission routing.
-enum class RuntimeSubmitDisposition
-{
-  NoAction, // Empty input produced no submission or local UI action.
-  ContinueLoop, // Completion, local action or worker launch consumed this input.
-  // The caller must stop the session. Only returned after a paint failure, which the renderer latched
-  // (RuntimeRenderer::render_failed), so the caller does not need to record why.
-  BreakLoop
-};
-
 // Session-owned TUI-thread router for idle Submit. It resolves completion before
 // consuming a draft, handles local UI commands, then delegates worker lifetime to
 // ActiveRun. Every borrowed collaborator outlives it; no member crosses threads.
@@ -51,8 +41,8 @@ class RuntimeSubmitController final
   // TUI thread while idle: accept completion first, then consume owned draft text.
   // An optional forced command bypasses slash selection but other visible completion
   // gates still run. Record history before local handling or ActiveRun launch.
-  // Returns whether the input was empty, consumed, or requires the session to stop.
-  [[nodiscard]] RuntimeSubmitDisposition submit(std::optional<std::string> forced_submission = std::nullopt);
+  // Returns whether the input was consumed: false means empty input produced no submission or local UI action.
+  [[nodiscard]] bool submit(std::optional<std::string> forced_submission = std::nullopt);
 
   // Generated printing uses addresses for borrowed owners; it never traverses their content.
   AVA_DEBUG_PRINT_MEMBERS_ON

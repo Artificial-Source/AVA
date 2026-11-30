@@ -208,17 +208,24 @@ class RuntimeRenderer final
 
   // TUI thread: request an urgent full paint that thaws detached layout, in the next turn of the event loop
   // instead of at the frame deadline. Use paint_for_handoff only when synchronous output is required.
-  [[nodiscard]] bool render();
-  // TUI thread: coalesce invalidation without painting.
-  // Return false only for an already latched paint failure.
-  [[nodiscard]] bool request_render(FrameRenderKind kind = FrameRenderKind::Full);
+  //
+  // Does nothing after a paint failure (see render_failed).
+  void render();
+  // TUI thread: coalesce invalidation of kind without painting.
+  //
+  // Does nothing after a paint failure (see render_failed).
+  void request_render(FrameRenderKind kind = FrameRenderKind::Full);
   // TUI thread, from the frame_due callback: paint the pending frame if it is due, or urgent (render).
   //
-  // Returns false only for a latched paint failure, including one caused by this paint.
-  [[nodiscard]] bool paint_ready_frame();
+  // A failed paint is latched (see render_failed); does nothing once that happened.
+  void paint_ready_frame();
   // Paint synchronously when a prompt or terminal handoff needs completed output; never call from a timer.
+  //
+  // Returns false when painting failed, now or before (see render_failed), so that the caller can refrain
+  // from the handoff that needs the user to have seen this frame.
   [[nodiscard]] bool paint_for_handoff();
-  // TUI thread: expose the permanent paint-failure latch to session control without attempting more output.
+  // TUI thread: whether a paint failed. This latch is never reset: the session stops when it is set
+  // (TuiSession::service_control and TuiSession::service_input_batch), and shutdown reports a terminal I/O failure.
   [[nodiscard]] bool render_failed() const;
   // TUI thread before navigation: update the output count that reserves rows, rebuild as needed, then restore viewport and
   // selection from the same deferred anchor.

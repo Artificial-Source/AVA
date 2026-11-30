@@ -18,13 +18,13 @@ SessionSelector::SessionSelector(SessionSelectorActions& frontend, RuntimePresen
 {
 }
 
-bool SessionSelector::open()
+void SessionSelector::open()
 {
   cancel_confirmation();
   selectors_.open(ActiveSelectList::Session, frontend_.session_selector_view());
   presentation_state_.publish_status("session selector opened");
   renderer_.show_live_tail(LiveTailReason::Requested);
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
 void SessionSelector::cancel_confirmation()

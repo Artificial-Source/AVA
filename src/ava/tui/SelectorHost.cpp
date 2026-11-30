@@ -259,8 +259,6 @@ SelectorDispatchResult SelectorHost::dispatch(runtime_input::RuntimeInput const&
     auto result = classifier.handle(classified);
     if (auto const* request = std::get_if<SelectorInputRequest>(&result))
     {
-      if (*request == SelectorInputRequest::RenderFailed)
-        return Request::RenderFailed;
       if (*request == SelectorInputRequest::OpenReasoning)
         return Request::CurrentReasoning;
     }

@@ -67,24 +67,24 @@ class ActiveRun final
   ActiveRun& operator=(ActiveRun&&) = delete;
 
   // TUI thread: start only while inactive. Submission history is recorded by the caller.
-  [[nodiscard]] bool start(std::string submitted);
+  void start(std::string submitted);
   // TUI thread: service prompts/plugins before a bounded event batch. Host prompts
   // keep provider events queued until TUI callbacks borrowing worker data are removed.
-  [[nodiscard]] RuntimeEventDrainResult consume(std::size_t max_events = 256);
+  void consume(std::size_t max_events = 256);
   // TUI thread: route worker prompts and plugin dialogs, checking queued prompts
-  // before search or ordinary input. std::nullopt lets ActiveRunInput handle the key;
-  // true means it was consumed or discarded, and false reports input/render failure.
-  [[nodiscard]] std::optional<bool> handle_modal_input(runtime_input::RuntimeInput const& input);
+  // before search or ordinary input.
+  //
+  // Returns true when input was consumed or discarded; false lets ActiveRunInput handle the key.
+  [[nodiscard]] bool handle_modal_input(runtime_input::RuntimeInput const& input);
   // TUI thread: process a ready result by joining the worker, finishing queues,
   // closing the inbox, draining events and clearing the operation in this call.
   // No value means inactive or no result yet. It does not wait for a result;
   // once one is stored, joining may still wait for the worker epilogue.
   [[nodiscard]] std::optional<ActiveRunOutcome> complete();
   // TUI thread: resolve a ready automatic answer before control cancellation.
-  // Close/signals stop ordinary input; complete() or shutdown() joins the worker.
-  // True means cancellation was accepted, not that the worker has stopped. False
-  // means Stop could not request a frame because rendering has already failed.
-  [[nodiscard]] bool cancel(ActiveRunCancel reason);
+  // Close stops ordinary input; complete() or shutdown() joins the worker.
+  // The worker has not necessarily stopped upon return.
+  void cancel(ActiveRunCancel reason);
   // TUI thread: an operation exists from launch through cleanup after worker join.
   [[nodiscard]] bool active() const { return operation_.has_value(); }
   // TUI thread: permit decoding until the worker publishes its final result.
@@ -102,9 +102,8 @@ class ActiveRun final
   // Active input calls this on the TUI thread with an operation present.
   // No queue or inbox reference escapes.
   // Stop is published before any queued prompt waiter is released.
-  // True means the feedback frame was requested; false means rendering already
-  // failed. Neither result means the worker has finished; complete/shutdown joins it.
-  [[nodiscard]] bool request_stop();
+  // The worker has not necessarily finished upon return; complete/shutdown joins it.
+  void request_stop();
   // TUI thread while active: retain the worker until complete()/shutdown() joins it;
   // stop precedes queued-waiter release, and later keys are decoded and discarded.
   void request_close_after_submit();
@@ -162,11 +161,11 @@ class ActiveRun final
 
   // TUI thread: synchronous search-only callback after the coordinator has decided
   // no queued prompt takes this key. The queue mutex is unlocked before this call;
-  // new arrivals stay queued for a later prompt check. False reports input failure.
-  [[nodiscard]] bool handle_search_input_event(runtime_input::RuntimeInput const& input);
+  // new arrivals stay queued for a later prompt check.
+  void handle_search_input_event(runtime_input::RuntimeInput const& input);
   // TUI thread with an operation: reduce events in queue order, then update eligible
   // transcript text and viewport/search positions before requesting paint.
-  [[nodiscard]] RuntimeEventDrainResult drain_events(std::size_t max_events);
+  void drain_events(std::size_t max_events);
   // TUI-thread prompt predicate: whether a stop of the run was requested.
   // No operation means there is no worker whose prompt needs cancellation.
   [[nodiscard]] bool stop_requested() const;
@@ -178,20 +177,19 @@ class ActiveRun final
   void service_prompt();
   // TUI thread after the prompt handler returns: publish permission Escape stop
   // before releasing its waiting worker, avoiding reentry into the active input handler.
-  [[nodiscard]] bool apply_prompt_outcome(PromptServiceOutcome outcome);
+  void apply_prompt_outcome(PromptServiceOutcome outcome);
   // TUI thread: refresh kernel geometry before allowing any plugin surface input.
   // Returns whether an unfittable surface was removed and needs repaint.
   // Requests an input service, because a changed size queues KEY_RESIZE.
   [[nodiscard]] bool refresh_plugin_surface_fit();
   // TUI thread: validate plugin fit before asking the renderer for a frame.
-  [[nodiscard]] bool render();
+  void render();
   // TUI thread: defer plugin updates under a host prompt; otherwise apply transport updates.
-  [[nodiscard]] bool poll_plugin_ui();
+  void poll_plugin_ui();
   // TUI thread: treat existing host surfaces and completion palettes as input
   // owners so opening a plugin modal cannot steal their keys.
   [[nodiscard]] bool plugin_host_modal_conflict() const;
-  // TUI timer callback: update the spinner only while processing. If a frame request
-  // reports an earlier paint failure, retain it; an open subagents dialog suppresses footer requests.
+  // TUI timer callback: update the spinner only while processing; an open subagents dialog suppresses footer requests.
   void publish_spinner_frame(std::size_t frame);
   // TUI thread with an operation: update sidebar and queued-message display even
   // when command events cannot yet enter the conversation transcript.

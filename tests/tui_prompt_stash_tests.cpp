@@ -166,7 +166,8 @@ void test_prompt_stash_runtime_controller()
 
   draft_state.replace_draft("attachment-owned draft", 4);
   attachments.stage(ava::session::ImageAttachmentRef{}, ava::tui::PendingAttachmentItem{});
-  expect(controller.trigger() && draft_state.draft().text == "attachment-owned draft" && controller.stash().empty() && transcript_unchanged() &&
+  controller.trigger();
+  expect(draft_state.draft().text == "attachment-owned draft" && controller.stash().empty() && transcript_unchanged() &&
              presentation.screen().status == "cannot stash a prompt while image attachments are pending",
          "prompt stash rejects pending image attachments without draft, backend, or transcript mutation and reports the rejection");
   attachments.clear();
@@ -176,26 +177,30 @@ void test_prompt_stash_runtime_controller()
              draft_state.draft().text == "history browsing scratch" && draft_state.browse_history(true) && draft_state.history_index() == 0,
          "prompt stash fixture starts with active history browsing and a saved draft");
   draft_state.replace_draft("attachment-owned draft", 4);
-  expect(controller.trigger() && draft_state.draft().text.empty() && controller.stash().size() == 1 && !draft_state.history_index() &&
-             !draft_state.selection_bounds() && transcript_unchanged() && presentation.screen().status == "prompt stashed",
+  controller.trigger();
+  expect(draft_state.draft().text.empty() && controller.stash().size() == 1 && !draft_state.history_index() && !draft_state.selection_bounds() &&
+             transcript_unchanged() && presentation.screen().status == "prompt stashed",
          "prompt stash trigger stores and clears a nonempty draft while excluding history-browsing and selection state without transcript mutation");
   // Browsing itself clears selection; check restoration only after the stash assertions.
   expect(!draft_state.browse_history(false) && draft_state.draft().text.empty(), "a stashed draft cannot restore the old history scratch");
 
-  expect(controller.trigger() && active_list.kind() == ava::tui::ActiveSelectList::PromptStash && presentation.screen().select_list.has_value() &&
+  controller.trigger();
+  expect(active_list.kind() == ava::tui::ActiveSelectList::PromptStash && presentation.screen().select_list.has_value() &&
              presentation.screen().status == "prompt stash opened",
          "prompt stash trigger opens the newest-first selector when the draft is empty and reports the selector state");
   auto const count_before_cancel = controller.stash().size();
-  expect(controller.handle_selector_input(ava::tui::InputEvent{.key = ava::tui::terminal::Key::Escape}).value_or(false) &&
+  expect(controller.handle_selector_input(ava::tui::InputEvent{.key = ava::tui::terminal::Key::Escape}) &&
              active_list.kind() == ava::tui::ActiveSelectList::None && controller.stash().size() == count_before_cancel &&
              presentation.screen().status == "view canceled",
          "prompt stash selector Esc closes without mutation and reports cancellation");
 
   draft_state.replace_draft("newest selector draft");
-  expect(controller.trigger(), "prompt stash runtime fixture stores a second entry");
-  expect(controller.open_selector(), "prompt stash runtime fixture reopens selector");
-  expect(controller.handle_selector_input(ava::tui::InputEvent{.key = ava::tui::terminal::Key::ArrowDown}).value_or(false) &&
-             controller.handle_selector_input(ava::tui::InputEvent{.key = ava::tui::terminal::Key::Enter}).value_or(false) &&
+  controller.trigger();
+  expect(controller.stash().size() == 2, "prompt stash runtime fixture stores a second entry");
+  controller.open_selector();
+  expect(active_list.kind() == ava::tui::ActiveSelectList::PromptStash, "prompt stash runtime fixture reopens selector");
+  expect(controller.handle_selector_input(ava::tui::InputEvent{.key = ava::tui::terminal::Key::ArrowDown}) &&
+             controller.handle_selector_input(ava::tui::InputEvent{.key = ava::tui::terminal::Key::Enter}) &&
              draft_state.draft().text == "attachment-owned draft" && controller.stash().size() == 1 &&
              presentation.screen().status == "stashed prompt restored",
          "prompt stash selector restores and removes an arbitrary older entry by selected identity and reports success");
@@ -203,19 +208,25 @@ void test_prompt_stash_runtime_controller()
   draft_state.reset_draft();
   auto const backend_session_replaced = frontend.replace_session_identity();
   auto const session_changed = session_transition.apply_and_refresh(frontend.frontend()->read_committed_session_id());
-  expect(backend_session_replaced && session_changed && controller.stash().size() == 1 && controller.pop_latest() &&
-             draft_state.draft().text == "newest selector draft" && backend_submit_calls == 0 && presentation.screen().status == "stashed prompt restored",
+  bool const one_stashed = controller.stash().size() == 1;
+  controller.pop_latest();
+  expect(backend_session_replaced && session_changed && one_stashed && draft_state.draft().text == "newest selector draft" && backend_submit_calls == 0 &&
+             presentation.screen().status == "stashed prompt restored",
          "prompt stash survives a committed session transition in one runtime process, restores LIFO, and never dispatches backend work");
   draft_state.replace_draft("draft to clear from stash");
-  expect(controller.trigger() && controller.stash().size() == 1, "prompt stash runtime fixture stores an entry for clear");
-  expect(controller.clear() && controller.stash().empty() && presentation.screen().status == "prompt stash cleared",
+  controller.trigger();
+  expect(controller.stash().size() == 1, "prompt stash runtime fixture stores an entry for clear");
+  controller.clear();
+  expect(controller.stash().empty() && presentation.screen().status == "prompt stash cleared",
          "prompt stash clear command path empties runtime-owned memory and reports success");
 
   // Selecting text ends history browsing, so check selection cleanup independently.
   draft_state.replace_draft("selected draft", 0);
   draft_state.extend_selection_to(4);
-  expect(draft_state.selection_bounds() && controller.trigger() && !draft_state.selection_bounds() && draft_state.draft().text.empty() &&
-             controller.stash().size() == 1 && presentation.screen().status == "prompt stashed",
+  bool const had_selection = draft_state.selection_bounds().has_value();
+  controller.trigger();
+  expect(had_selection && !draft_state.selection_bounds() && draft_state.draft().text.empty() && controller.stash().size() == 1 &&
+             presentation.screen().status == "prompt stashed",
          "prompt stash clears an active composer selection when storing the draft");
 }
 

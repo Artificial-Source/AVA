@@ -37,9 +37,8 @@ class TuiInputDispatcher final
   // TUI-thread callable borrowing input only for the call; may consume it by
   // returning a non-Pass result. Captured targets must outlive the dispatcher.
   using Handler = std::function<TuiInputOutcome(runtime_input::RuntimeInput const&)>;
-  // Legacy TUI-thread modal binding: nullopt declines input, true consumes it
-  // successfully, and false consumes it after a paint failure (the session must stop).
-  using EventHandler = std::function<std::optional<bool>(InputEvent const&)>;
+  // Legacy TUI-thread modal binding: returns whether it consumed the input.
+  using EventHandler = std::function<bool(InputEvent const&)>;
 
   // TUI thread: copy nonempty handler bindings in priority order. Their borrowed
   // targets must be fully constructed before the first dispatch and outlive this owner.
@@ -49,8 +48,8 @@ class TuiInputDispatcher final
   // it unhandled, and Exit is returned unchanged for TuiSession to act on.
   [[nodiscard]] TuiInputOutcome dispatch(runtime_input::RuntimeInput const& input) const;
   // TUI thread: wrap a nonempty legacy binding without invoking it. The returned
-  // handler borrows only input.event on dispatch and maps optional render success
-  // to Pass/Handled/Exit; the original binding's targets still must outlive use.
+  // handler borrows only input.event on dispatch and maps a consumed event to Handled,
+  // otherwise to Pass; the original binding's targets still must outlive use.
   [[nodiscard]] static Handler event_handler(EventHandler handler);
 
   AVA_DEBUG_PRINT_MEMBERS_ON

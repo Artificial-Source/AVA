@@ -137,21 +137,19 @@ class RuntimePromptStashController final
   RuntimePromptStashController& operator=(RuntimePromptStashController const&) = delete;
 
   // TUI thread: stash a nonempty draft only when no images are pending; open the selector
-  // for an empty draft. Return whether the frame request succeeded, not whether the draft
-  // was stored or painted.
-  [[nodiscard]] bool trigger();
+  // for an empty draft. Then request a frame.
+  void trigger();
   // TUI thread: show newest-first stash rows and request a frame, even when empty.
-  // Return whether the frame request succeeded.
-  [[nodiscard]] bool open_selector();
-  // TUI thread: restore newest into an empty draft or show refusal; return frame-request success.
-  [[nodiscard]] bool pop_latest();
-  // TUI thread: discard all stash entries and close its view if hosted; show status and
-  // return whether the frame request succeeded.
-  [[nodiscard]] bool clear();
-  // TUI thread: no value declines non-stash input; false reports a known rendering failure.
-  // True means handled, with any requested paint deferred. Copy the selected identity
-  // before restore closes the view.
-  [[nodiscard]] std::optional<bool> handle_selector_input(InputEvent const& event);
+  void open_selector();
+  // TUI thread: restore newest into an empty draft or show refusal, then request a frame.
+  void pop_latest();
+  // TUI thread: discard all stash entries and close its view if hosted; show status and request a frame.
+  void clear();
+  // TUI thread: handle event when the stash selector is open.
+  //
+  // Returns false, declining the event, when the stash selector is not open; any requested paint is deferred.
+  // Copy the selected identity before restore closes the view.
+  [[nodiscard]] bool handle_selector_input(InputEvent const& event);
 
   // TUI thread: borrow read-only process-memory storage until controller destruction.
   [[nodiscard]] PromptStash const& stash() const noexcept { return stash_; }
@@ -161,9 +159,8 @@ class RuntimePromptStashController final
 
  private:
   // TUI thread: consume the selected identity only into an empty draft, then reset
-  // interaction and close the selector. Refusal preserves the view and beeps.
-  // Return whether the frame request succeeded, independently of restoration success.
-  [[nodiscard]] bool restore(std::uint64_t id);
+  // interaction and close the selector. Refusal preserves the view and beeps. Then request a frame.
+  void restore(std::uint64_t id);
 
   // Borrowed from Session; display state; receives status without adding transcript messages.
   RuntimePresentationState& presentation_state_;

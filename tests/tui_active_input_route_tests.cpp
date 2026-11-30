@@ -295,9 +295,11 @@ void run_tui_active_input_route_tests()
   auto release_run = at_scope_end([&finish_run] { finish_run.set_value(); });
   ava::tui::CommandOutput command_output(presentation);
   ava::tui::ActiveRunInput input(presentation, composer, renderer, stash, navigation, actions, search, workspace, active_run, command_output, terminal_context);
-  if (!ava::tests::require(active_run.start("keep the fake active run open"), "active input fixture starts its real lifecycle owner"))
+  active_run.start("keep the fake active run open");
+  if (!ava::tests::require(active_run.active(), "active input fixture starts its real lifecycle owner"))
     return;
-  if (!ava::tests::require(renderer.paint_ready_frame(), "active input fixture paints its initial transcript layout"))
+  renderer.paint_ready_frame();
+  if (!ava::tests::require(!renderer.render_failed(), "active input fixture paints its initial transcript layout"))
     return;
 
 #ifdef CWDEBUG

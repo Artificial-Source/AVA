@@ -239,17 +239,18 @@ std::size_t RuntimeNavigationController::sidebar_drawer_page_size() const
   return height > composer_lines + 2 ? height - composer_lines - 2 : std::size_t{1};
 }
 
-std::optional<bool> RuntimeNavigationController::handle_sidebar_drawer_input(InputEvent const& event)
+bool RuntimeNavigationController::handle_sidebar_drawer_input(InputEvent const& event)
 {
   TuiFrontEnd const& frontend = core::Application::tui_frontend();
   using Key = terminal::Key;
 
   if (!sidebar_drawer_focused())
-    return std::nullopt;
+    return false;
   if (event.key == Key::Escape || key_matches_action(frontend.key_bindings(), TuiAction::Cancel, event.key))
   {
     close_sidebar_drawer();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
 
   // Once drawer owns the event, clamp every navigation action to its own geometry and request a frame without
@@ -260,33 +261,39 @@ std::optional<bool> RuntimeNavigationController::handle_sidebar_drawer_input(Inp
     auto const page = sidebar_drawer_page_size();
     presentation_.publish_sidebar_drawer(
         true, page >= presentation_.screen().sidebar_drawer_scroll_offset ? 0 : presentation_.screen().sidebar_drawer_scroll_offset - page);
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (key_matches_action(frontend.key_bindings(), TuiAction::PageDown, event.key))
   {
     presentation_.publish_sidebar_drawer(true, std::min(max_scroll, presentation_.screen().sidebar_drawer_scroll_offset + sidebar_drawer_page_size()));
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (event.key == Key::Home)
   {
     presentation_.publish_sidebar_drawer(true, 0);
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (event.key == Key::End)
   {
     presentation_.publish_sidebar_drawer(true, max_scroll);
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (event.key == Key::MouseWheelUp)
   {
     if (presentation_.screen().sidebar_drawer_scroll_offset > 0)
       presentation_.publish_sidebar_drawer(true, presentation_.screen().sidebar_drawer_scroll_offset - 1);
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (event.key == Key::MouseWheelDown)
   {
     presentation_.publish_sidebar_drawer(true, std::min(max_scroll, presentation_.screen().sidebar_drawer_scroll_offset + 1));
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   ava::core::Application::instance().terminal_context().beep();
   return true;

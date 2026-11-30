@@ -35,18 +35,6 @@
 namespace ava::tui {
 class TuiSessionActions;
 
-// TuiPaintFailure
-//
-// Thrown by the callback of the frame timer (TuiSession::paint_due_frame) when painting the frame that became due failed.
-//
-// TuiFrontEnd::run catches it around TuiTimeoutHandler::expire and calls TuiSession::frame_paint_failed there.
-// The callback can not stop the session itself: that stops every timer, including the one whose callback is running,
-// which would deadlock.
-struct TuiPaintFailure
-{
-  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
-};
-
 // TuiFrontEnd::run owns this object for one interactive session on the TUI thread.
 // The application-owned frontend and initialized terminal Context outlive it.
 // Feature owners keep their own state; this object performs transitions between owners.
@@ -83,7 +71,7 @@ class TuiSession final
 
   // TUI thread, once before the first wait: paint the initial frame.
   //
-  // A paint failure stops the session immediately.
+  // A paint failure is latched by the renderer; the first flush() then stops the session.
   // Requests a first service of the terminal input: input captured while the terminal was initialized
   // waits above the descriptor and would otherwise not be read until the user types again.
   void start();
@@ -115,7 +103,7 @@ class TuiSession final
   // TUI thread: the branch-summary worker published a new operation state.
   //
   // Reads that state once and updates the summary modal; the following flush() paints it.
-  // Stops the session when the summary reports a paint failure or permits a requested exit.
+  // Stops the session when the summary permits a requested exit.
   void branch_summary_changed();
   // TUI thread: a subagent changed.
   //
@@ -128,10 +116,6 @@ class TuiSession final
   // It does not paint: changes request a frame, which the frame timer paints when it becomes due (paint_due_frame).
   // Work that is left behind notifies the session's own wakeup, so that the next wait returns immediately.
   void flush();
-  // TUI thread, outside any timer callback: the frame timer failed to paint (it threw TuiPaintFailure).
-  //
-  // Stops the session; shutdown() then reports ExitCode::terminal_io_failed.
-  void frame_paint_failed();
   // TUI thread, once after the event loop terminated: retire work before invoking before_shutdown.
   //
   // The callback is borrowed only for this call. Returns ExitCode::interrupted after a signal,
@@ -148,15 +132,17 @@ class TuiSession final
   // TUI thread: consume editor feedback at its dispatch stage before rendering.
   // Executes only the cross-owner request after Composer resolves key precedence.
   TuiInputOutcome handle_composer_input(ComposerInputPhase phase, runtime_input::RuntimeInput const& input);
-  // TUI thread: translate summary completion/cancellation into session exit policy
-  // without losing a terminal failure reported by the feature.
+  // TUI thread: translate summary completion/cancellation into session exit policy.
+  //
+  // Returns true when the summary permits a requested exit.
   bool stop_for_branch_summary(BranchSummaryOutcome outcome);
   // TUI thread: close the settings preview before opening the competing overview
   // so its snapshot reflects restored display settings.
-  bool toggle_startup_overview();
-  // TUI thread: cross from editor/selector intent into submission policy. Retain
-  // the returned run outcome before interpreting whether dispatch continues.
-  RuntimeSubmitDisposition handle_submit(std::optional<std::string> forced_submission = std::nullopt);
+  void toggle_startup_overview();
+  // TUI thread: cross from editor/selector intent into submission policy.
+  //
+  // Returns whether the submission consumed the input.
+  bool handle_submit(std::optional<std::string> forced_submission = std::nullopt);
   // TUI thread after a successful backend open: read committed identity, reset
   // dependent UI owners and publish optional feedback for the new session.
   void settle_opened_session(std::string status);
@@ -164,8 +150,6 @@ class TuiSession final
   // changed. The coordinator owns the ordered cross-feature reset.
   bool synchronize_committed_session();
   // TUI thread: paint the frame that became due; the callback of the frame timer of renderer_.
-  //
-  // Throws TuiPaintFailure when painting failed.
   void paint_due_frame();
   // TUI thread, at the start of flush() and before servicing input after a hangup or error. Observe paint and terminal
   // failures; cancellation may release workers, so it must run outside timer callbacks.

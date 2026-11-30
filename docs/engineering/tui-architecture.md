@@ -210,9 +210,9 @@ subagent coordinator before `run` starts. Then `run` repeats:
    it runs while a frame is pending and expires when that frame is due (16 ms after the previous
    paint, or in the next turn for an urgent `render()`); its callback `TuiSession::paint_due_frame`
    calls `RuntimeRenderer::paint_ready_frame`. A callback can not stop the session, because that
-   stops every timer, including the one whose callback is running. Therefore a failed paint throws
-   `TuiPaintFailure`, which `expire` passes on (leaving the timer as after a normal return) and
-   `run` catches right there, to stop the session with `TuiSession::frame_paint_failed`.
+   stops every timer, including the one whose callback is running. It does not need to either:
+   the renderer latches a failed paint (`RuntimeRenderer::render_failed`), after which it paints and
+   schedules nothing anymore, and the flush that follows stops the session.
    Running this before the wait
    also catches timers that expired while the previous events were handled. When nothing
    expired it only looks at the first running timer.

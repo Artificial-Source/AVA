@@ -346,7 +346,8 @@ MermaidServiceOutcome RuntimeMermaidPresentationController::service()
     renderer_.complete_transcript_update(update, 0, 0);
     renderer_.synchronize_detached_transcript_layout();
   }
-  return renderer_.request_render(FrameRenderKind::Full) ? MermaidServiceOutcome::Changed : MermaidServiceOutcome::RenderFailed;
+  renderer_.request_render(FrameRenderKind::Full);
+  return MermaidServiceOutcome::Changed;
 }
 
 std::optional<std::size_t> RuntimeMermaidPresentationController::service_projection()

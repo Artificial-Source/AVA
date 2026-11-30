@@ -66,7 +66,7 @@ RuntimeSubmitController::RuntimeSubmitController(RuntimePresentationState& prese
 {
 }
 
-RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::string> forced_submission)
+bool RuntimeSubmitController::submit(std::optional<std::string> forced_submission)
 {
   TuiFrontEnd& frontend = core::Application::tui_frontend();
   auto const& snapshot = presentation_state_.screen();
@@ -97,11 +97,8 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
       {
         presentation_state_.publish_status("command disabled: " + *disabled_reason);
         ava::core::Application::instance().terminal_context().beep();
-        if (!renderer_.render())
-        {
-          return RuntimeSubmitDisposition::BreakLoop;
-        }
-        return RuntimeSubmitDisposition::ContinueLoop;
+        renderer_.render();
+        return true;
       }
       auto const& selected_item = matches[draft_state_.completion_index()];
       auto const selection_text = slash_command_selection_text(draft.text, draft.cursor, snapshot.slash_commands, draft_state_.completion_index());
@@ -114,11 +111,8 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
         draft_state_.accept_completion(std::move(selection_text.text), selection_text.cursor);
         presentation_state_.publish_status("command selected - press Enter to run");
         presentation_state_.publish_completion(draft_state_);
-        if (!renderer_.render())
-        {
-          return RuntimeSubmitDisposition::BreakLoop;
-        }
-        return RuntimeSubmitDisposition::ContinueLoop;
+        renderer_.render();
+        return true;
       }
       draft_state_.reset_completion();
       presentation_state_.publish_completion(draft_state_);
@@ -133,17 +127,14 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
     {
       presentation_state_.publish_status("reference disabled: " + *disabled_reason);
       ava::core::Application::instance().terminal_context().beep();
-      return RuntimeSubmitDisposition::ContinueLoop;
+      return true;
     }
     auto selection = navigation_.selected_completion_text(draft_state_.completion_index());
     draft_state_.accept_completion(std::move(selection.text), selection.cursor);
     presentation_state_.publish_status("file reference selected");
     presentation_state_.publish_completion(draft_state_);
-    if (!renderer_.render())
-    {
-      return RuntimeSubmitDisposition::BreakLoop;
-    }
-    return RuntimeSubmitDisposition::ContinueLoop;
+    renderer_.render();
+    return true;
   }
   if (navigation_.path_completion_palette_active())
   {
@@ -152,17 +143,14 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
     {
       presentation_state_.publish_status("path disabled: " + *disabled_reason);
       ava::core::Application::instance().terminal_context().beep();
-      return RuntimeSubmitDisposition::ContinueLoop;
+      return true;
     }
     auto selection = navigation_.selected_completion_text(draft_state_.completion_index());
     draft_state_.accept_completion(std::move(selection.text), selection.cursor);
     presentation_state_.publish_status("path selected");
     presentation_state_.publish_completion(draft_state_);
-    if (!renderer_.render())
-    {
-      return RuntimeSubmitDisposition::BreakLoop;
-    }
-    return RuntimeSubmitDisposition::ContinueLoop;
+    renderer_.render();
+    return true;
   }
   // Capture expanded owned text before resetting editor state. Every accepted local
   // command records history at this boundary; ActiveRun never owns editor history.
@@ -174,22 +162,19 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
     if (auto stash_argument = stash_command_argument(submitted))
     {
       draft_state_.record_submission(submitted);
-      bool success = true;
       if (stash_argument->empty())
-        success = prompt_stash_.open_selector();
+        prompt_stash_.open_selector();
       else if (*stash_argument == "pop")
-        success = prompt_stash_.pop_latest();
+        prompt_stash_.pop_latest();
       else if (*stash_argument == "clear")
-        success = prompt_stash_.clear();
+        prompt_stash_.clear();
       else
       {
         presentation_state_.publish_status("invalid_argument: usage: /stash [pop|clear]");
         ava::core::Application::instance().terminal_context().beep();
-        success = renderer_.request_render();
+        renderer_.request_render();
       }
-      // Stash operations return the renderer request result even for rejected stash
-      // actions; false therefore reports terminal failure, not a missing stash entry.
-      return success ? RuntimeSubmitDisposition::ContinueLoop : RuntimeSubmitDisposition::BreakLoop;
+      return true;
     }
     // Session-local selectors and search consume the command without a worker. Their
     // owners retain dialog state; this router only interprets success for the loop.
@@ -197,57 +182,39 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
     {
       draft_state_.record_submission(submitted);
       static_cast<void>(subagents_dialog_.open());
-      if (!renderer_.request_render())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.request_render();
+      return true;
     }
     if (exact_command(submitted, "/models") || exact_command(submitted, "/model"))
     {
       draft_state_.record_submission(submitted);
-      if (!action_controller_.open_model_selector())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      action_controller_.open_model_selector();
+      return true;
     }
     if (exact_command(submitted, "/scoped-models"))
     {
       draft_state_.record_submission(submitted);
-      if (!action_controller_.open_scoped_model_selector())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      action_controller_.open_scoped_model_selector();
+      return true;
     }
     if (exact_command(submitted, "/sessions") || exact_command(submitted, "/tree") || exact_command(submitted, "/resume"))
     {
       draft_state_.record_submission(submitted);
-      if (!session_selector_.open())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      session_selector_.open();
+      return true;
     }
     if (auto fork_from_query = fork_from_command_argument(submitted))
     {
       draft_state_.record_submission(submitted);
-      if (!action_controller_.open_fork_user_turn_selector(*fork_from_query))
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      action_controller_.open_fork_user_turn_selector(*fork_from_query);
+      return true;
     }
     if (auto search_query = search_command_argument(submitted))
     {
       draft_state_.record_submission(submitted);
       static_cast<void>(transcript_search_.open(std::move(*search_query)));
-      if (!renderer_.request_render())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.request_render();
+      return true;
     }
     if (auto reload_target = reload_command_argument(submitted))
     {
@@ -284,11 +251,8 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
           presentation_state_.publish_local_error(submitted, reloaded.error().format());
           ava::core::Application::instance().terminal_context().beep();
         }
-        if (!renderer_.render())
-        {
-          return RuntimeSubmitDisposition::BreakLoop;
-        }
-        return RuntimeSubmitDisposition::ContinueLoop;
+        renderer_.render();
+        return true;
       }
     }
     if (runtime_commands::local_display_settings_command(submitted))
@@ -305,9 +269,8 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
         presentation_state_.apply_local_display_settings(std::move(applied->settings));
         presentation_state_.publish_local_completion(submitted, std::move(applied->output));
       }
-      if (!renderer_.render())
-        return RuntimeSubmitDisposition::BreakLoop;
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.render();
+      return true;
     }
     if (submitted == "/hotkeys" || submitted == "/keybindings")
     {
@@ -315,11 +278,8 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
       selectors_.open(ActiveSelectList::Hotkeys, hotkeys_select_list_view(frontend.key_bindings()));
       presentation_state_.publish_status("keybindings opened");
       renderer_.show_live_tail(LiveTailReason::Requested);
-      if (!renderer_.request_render())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.request_render();
+      return true;
     }
     if (submitted == "/sidebar")
     {
@@ -327,31 +287,22 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
       presentation_state_.publish_sidebar_drawer(true, 0);
       renderer_.show_live_tail(LiveTailReason::LocalCommand);
       presentation_state_.publish_status("session overview opened");
-      if (!renderer_.request_render())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.request_render();
+      return true;
     }
     if (submitted == "/settings")
     {
       draft_state_.record_submission(submitted);
       settings_dialog_.open();
       renderer_.show_live_tail(LiveTailReason::Requested);
-      if (!renderer_.request_render())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.request_render();
+      return true;
     }
     if (exact_command(submitted, "/overview"))
     {
       draft_state_.record_submission(submitted);
-      if (!action_controller_.toggle_startup_overview())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      action_controller_.toggle_startup_overview();
+      return true;
     }
     // Import through the frontend capability before staging attachment references.
     // Errors stay local to the command and never attach an unvalidated path to a run.
@@ -362,29 +313,20 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
       {
         presentation_state_.publish_local_error(submitted, "invalid_argument: usage: /attach <image-path>");
         ava::core::Application::instance().terminal_context().beep();
-        if (!renderer_.render())
-        {
-          return RuntimeSubmitDisposition::BreakLoop;
-        }
-        return RuntimeSubmitDisposition::ContinueLoop;
+        renderer_.render();
+        return true;
       }
       auto imported = frontend.on_attach_image(*attach_target);
       if (!imported)
       {
         presentation_state_.publish_local_error(submitted, imported.error().format());
         ava::core::Application::instance().terminal_context().beep();
-        if (!renderer_.render())
-        {
-          return RuntimeSubmitDisposition::BreakLoop;
-        }
-        return RuntimeSubmitDisposition::ContinueLoop;
+        renderer_.render();
+        return true;
       }
       auto label = compact_path_leaf(*attach_target);
-      if (!action_controller_.queue_pending_image_attachment(*imported, std::move(label), "attached image for next prompt"))
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      action_controller_.queue_pending_image_attachment(*imported, std::move(label), "attached image for next prompt");
+      return true;
     }
     // Tool/diff/copy commands read the session's indexed presentation. They produce
     // local output or clipboard requests without replaying backend tool execution.
@@ -409,11 +351,8 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
         presentation_state_.publish_local_error(submitted, status);
         ava::core::Application::instance().terminal_context().beep();
       }
-      if (!renderer_.render())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.render();
+      return true;
     }
     if (auto diff_query = diff_command_argument(submitted))
     {
@@ -429,11 +368,8 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
         presentation_state_.publish_local_error(submitted, diff_query->empty() ? "no tool diff to show" : "no matching tool diff to show");
         ava::core::Application::instance().terminal_context().beep();
       }
-      if (!renderer_.render())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.render();
+      return true;
     }
     if (auto copy_target = copy_command_argument(submitted))
     {
@@ -443,11 +379,8 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
       // accepted; remaining text becomes the selector's initial filter query.
       if (target.name == "user")
       {
-        if (!action_controller_.open_copy_user_turn_selector(target.query))
-        {
-          return RuntimeSubmitDisposition::BreakLoop;
-        }
-        return RuntimeSubmitDisposition::ContinueLoop;
+        action_controller_.open_copy_user_turn_selector(target.query);
+        return true;
       }
       std::optional<std::string> copy_text;
       std::string copied_status;
@@ -513,11 +446,8 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
         presentation_state_.publish_local_error(submitted, snapshot.status);
         ava::core::Application::instance().terminal_context().beep();
       }
-      if (!renderer_.render())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.render();
+      return true;
     }
     // Display toggles finish locally. Only text unhandled by every local command path
     // falls through to worker launch, where ActiveRun owns cancellation and completion.
@@ -534,11 +464,8 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
         presentation_state_.publish_tool_presentation(snapshot.tool_presentation == ToolPresentation::Expanded ? ToolPresentation::Rich
                                                                                                                : ToolPresentation::Expanded);
       presentation_state_.publish_local_status("tool details " + std::string(to_string(snapshot.tool_presentation)));
-      if (!renderer_.render())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.render();
+      return true;
     }
     if (submitted == "/thinking" || submitted == "/thinking details")
     {
@@ -562,19 +489,15 @@ RuntimeSubmitDisposition RuntimeSubmitController::submit(std::optional<std::stri
         action_controller_.toggle_thinking_visibility();
         presentation_state_.publish_local_status(snapshot.status);
       }
-      if (!renderer_.render())
-      {
-        return RuntimeSubmitDisposition::BreakLoop;
-      }
-      return RuntimeSubmitDisposition::ContinueLoop;
+      renderer_.render();
+      return true;
     }
     // History belongs to the editor boundary; ActiveRun owns only worker lifetime.
     draft_state_.record_submission(submitted);
-    if (!active_run_controller_.start(std::move(submitted)))
-      return RuntimeSubmitDisposition::BreakLoop;
-    return RuntimeSubmitDisposition::ContinueLoop;
+    active_run_controller_.start(std::move(submitted));
+    return true;
   }
-  return RuntimeSubmitDisposition::NoAction;
+  return false;
 }
 
 }  // namespace ava::tui

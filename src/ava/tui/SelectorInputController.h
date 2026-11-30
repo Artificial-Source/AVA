@@ -29,8 +29,6 @@ enum class SelectorInputRequest
   Pass,
   // The owner already applied the change or its feedback; Session performs final rendering.
   Handled,
-  // Painting failed before a synchronous frontend operation; Session stops dispatch.
-  RenderFailed,
   // A successful model switch requests thinking choices for the new model.
   OpenReasoning
 };

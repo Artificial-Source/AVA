@@ -124,7 +124,7 @@ bool RuntimeActionController::clear_draft_for_interrupt()
   return changed;
 }
 
-bool RuntimeActionController::open_external_editor()
+void RuntimeActionController::open_external_editor()
 {
   auto& terminal_context = core::Application::instance().terminal_context();
   draft_state_.reset_interaction();
@@ -134,7 +134,7 @@ bool RuntimeActionController::open_external_editor()
   terminal_reset_mouse_tracking();
   presentation_state_.publish_status("opening external editor");
   if (!renderer_.paint_for_handoff())
-    return false;
+    return;
 
   // Balance AVA-owned protocols after leaving curses/alt-screen so the shell
   // and $VISUAL/$EDITOR inherit a clean Kitty stack, paste, and mouse state.
@@ -149,19 +149,21 @@ bool RuntimeActionController::open_external_editor()
   {
     presentation_state_.publish_status(edited.error().format());
     static_cast<void>(terminal_context.beep());
-    return renderer_.paint_for_handoff();
+    static_cast<void>(renderer_.paint_for_handoff());
+    return;
   }
   if (!*edited)
   {
     presentation_state_.publish_status("external editor canceled");
-    return renderer_.paint_for_handoff();
+    static_cast<void>(renderer_.paint_for_handoff());
+    return;
   }
   presentation_state_.publish_status(draft_state_.replace_draft(std::move(**edited)) ? "external editor updated draft"
                                                                                      : "external editor closed without changes");
-  return renderer_.paint_for_handoff();
+  static_cast<void>(renderer_.paint_for_handoff());
 }
 
-bool RuntimeActionController::suspend_to_background()
+void RuntimeActionController::suspend_to_background()
 {
   auto& terminal_context = core::Application::instance().terminal_context();
   draft_state_.reset_interaction();
@@ -183,17 +185,18 @@ bool RuntimeActionController::suspend_to_background()
     terminal_context.restore_terminal_after_handoff();
     presentation_state_.publish_status(std::string("failed to suspend: ") + std::strerror(saved_errno));
     static_cast<void>(terminal_context.beep());
-    return renderer_.paint_for_handoff();
+    static_cast<void>(renderer_.paint_for_handoff());
+    return;
   }
   // Continues after fg/SIGCONT. Geometry may have changed while stopped.
   refresh_geometry_from_kernel();
   terminal_context.restore_terminal_after_handoff();
 
   presentation_state_.publish_status("resumed from background");
-  return renderer_.paint_for_handoff();
+  static_cast<void>(renderer_.paint_for_handoff());
 }
 
-bool RuntimeActionController::queue_pending_image_attachment(ava::session::ImageAttachmentRef const& imported, std::string label, std::string status)
+void RuntimeActionController::queue_pending_image_attachment(ava::session::ImageAttachmentRef const& imported, std::string label, std::string status)
 {
   if (label.empty())
     label = imported.id;
@@ -205,15 +208,15 @@ bool RuntimeActionController::queue_pending_image_attachment(ava::session::Image
   auto const preview = attachment_preview(frontend_, imported, image_capabilities, snapshot.show_images);
   attachments_.stage(imported, PendingAttachmentItem{.label = label, .detail = detail, .preview = preview});
   presentation_state_.publish_local_status(std::move(status));
-  return renderer_.render();
+  renderer_.render();
 }
 
-bool RuntimeActionController::paste_clipboard_image()
+void RuntimeActionController::paste_clipboard_image()
 {
   draft_state_.reset_interaction();
   presentation_state_.publish_status("reading clipboard image");
   if (!renderer_.paint_for_handoff())
-    return false;
+    return;
 
   // Paint the pending frame before the potentially blocking clipboard import. Stage nothing
   // until import succeeds with a reference; errors and an empty clipboard retain the draft.
@@ -222,25 +225,27 @@ bool RuntimeActionController::paste_clipboard_image()
   {
     presentation_state_.publish_status(imported.error().format());
     static_cast<void>(core::Application::instance().terminal_context().beep());
-    return renderer_.render();
+    renderer_.render();
+    return;
   }
   if (!*imported)
   {
     presentation_state_.publish_status("no clipboard image available");
     static_cast<void>(core::Application::instance().terminal_context().beep());
-    return renderer_.render();
+    renderer_.render();
+    return;
   }
-  return queue_pending_image_attachment(**imported, "clipboard image", "pasted clipboard image for next prompt");
+  queue_pending_image_attachment(**imported, "clipboard image", "pasted clipboard image for next prompt");
 }
 
-bool RuntimeActionController::copy_latest_assistant_message()
+void RuntimeActionController::copy_latest_assistant_message()
 {
   auto const& snapshot = presentation_state_.screen();
   auto const result = runtime_transcript::copy_latest_assistant_message(snapshot.transcript);
   presentation_state_.publish_status(runtime_transcript::latest_assistant_copy_status(result));
   if (result != runtime_transcript::LatestAssistantCopyResult::RequestSent)
     static_cast<void>(core::Application::instance().terminal_context().beep());
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
 void RuntimeActionController::cycle_reasoning()
@@ -263,17 +268,17 @@ void RuntimeActionController::toggle_thinking_visibility()
   renderer_.show_live_tail(LiveTailReason::Requested);
 }
 
-bool RuntimeActionController::open_model_selector()
+void RuntimeActionController::open_model_selector()
 {
   draft_state_.cancel_escape();
   session_selector_.cancel_confirmation();
   selectors_.open(ActiveSelectList::Model, frontend_.model_selector_view());
   presentation_state_.publish_status("model selector opened");
   renderer_.show_live_tail(LiveTailReason::Requested);
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
-bool RuntimeActionController::open_reasoning_selector(bool chained_from_model_selection)
+void RuntimeActionController::open_reasoning_selector(bool chained_from_model_selection)
 {
   auto view = frontend_.reasoning_selector_view(chained_from_model_selection);
   if (!view)
@@ -283,7 +288,7 @@ bool RuntimeActionController::open_reasoning_selector(bool chained_from_model_se
       presentation_state_.publish_status("thinking mode unavailable for current model");
       static_cast<void>(core::Application::instance().terminal_context().beep());
     }
-    return true;
+    return;
   }
   // After availability is known, clear stale input intents before exposing the new rows.
   // Unavailable chained requests preserve the just-completed model-switch feedback.
@@ -292,20 +297,20 @@ bool RuntimeActionController::open_reasoning_selector(bool chained_from_model_se
   selectors_.open(ActiveSelectList::Reasoning, std::move(*view));
   presentation_state_.publish_status("thinking mode selector opened");
   renderer_.show_live_tail(LiveTailReason::Requested);
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
-bool RuntimeActionController::open_scoped_model_selector()
+void RuntimeActionController::open_scoped_model_selector()
 {
   draft_state_.cancel_escape();
   session_selector_.cancel_confirmation();
   selectors_.open(ActiveSelectList::ScopedModels, frontend_.scoped_model_selector_view());
   presentation_state_.publish_status("scoped model selector opened");
   renderer_.show_live_tail(LiveTailReason::Requested);
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
-bool RuntimeActionController::toggle_startup_overview()
+void RuntimeActionController::toggle_startup_overview()
 {
   auto const& snapshot = presentation_state_.screen();
   draft_state_.cancel_escape();
@@ -315,7 +320,8 @@ bool RuntimeActionController::toggle_startup_overview()
     selectors_.close();
     presentation_state_.clear_startup_overview();
     presentation_state_.publish_status("overview closed");
-    return renderer_.request_render();
+    renderer_.request_render();
+    return;
   }
   // Read current backend facts exactly once for this popup lifetime. The callback
   // returns an owning safe DTO; local display and keybinding hints are composed here.
@@ -325,41 +331,43 @@ bool RuntimeActionController::toggle_startup_overview()
   selectors_.open(ActiveSelectList::Overview, overview_select_list_view(*snapshot.startup_overview));
   presentation_state_.publish_status("overview opened");
   renderer_.show_live_tail(LiveTailReason::Requested);
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
-bool RuntimeActionController::open_fork_user_turn_selector(std::string_view initial_query)
+void RuntimeActionController::open_fork_user_turn_selector(std::string_view initial_query)
 {
   auto opened = frontend_.on_open_fork_user_turn_selector(initial_query);
   if (!opened)
   {
     presentation_state_.publish_status(opened.error().format());
     static_cast<void>(core::Application::instance().terminal_context().beep());
-    return renderer_.request_render();
+    renderer_.request_render();
+    return;
   }
   draft_state_.cancel_escape();
   session_selector_.cancel_confirmation();
   selectors_.open(ActiveSelectList::ForkUserTurn, std::move(*opened));
   presentation_state_.publish_status("fork-from selector opened");
   renderer_.show_live_tail(LiveTailReason::Requested);
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
-bool RuntimeActionController::open_copy_user_turn_selector(std::string_view initial_query)
+void RuntimeActionController::open_copy_user_turn_selector(std::string_view initial_query)
 {
   auto opened = frontend_.on_open_copy_user_turn_selector(initial_query);
   if (!opened)
   {
     presentation_state_.publish_status(opened.error().format());
     static_cast<void>(core::Application::instance().terminal_context().beep());
-    return renderer_.request_render();
+    renderer_.request_render();
+    return;
   }
   draft_state_.cancel_escape();
   session_selector_.cancel_confirmation();
   selectors_.open(ActiveSelectList::CopyUserTurn, std::move(*opened));
   presentation_state_.publish_status("copy user-turn selector opened");
   renderer_.show_live_tail(LiveTailReason::Requested);
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
 void RuntimeActionController::cycle_model(bool forward)

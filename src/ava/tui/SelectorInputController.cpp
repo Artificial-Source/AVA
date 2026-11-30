@@ -210,9 +210,10 @@ SelectorInputOutcome SelectorInputController::handle(SelectListInputResult const
         return SelectorInputRequest::Handled;
       }
       // Paint the pending fork status before calling the blocking frontend callback.
+      // Do not fork when painting failed (the renderer latched that, which stops the session).
       presentation_state_.publish_status("forking session…");
       if (!renderer_.paint_for_handoff())
-        return SelectorInputRequest::RenderFailed;
+        return SelectorInputRequest::Handled;
       auto opened = frontend_.on_fork_user_turn_selected(selected_value);
       if (opened)
         return std::pair{SelectorInputTextKind::OpenedSession, std::move(*opened)};

@@ -930,17 +930,18 @@ void TranscriptSearchController::restore_saved_viewport(std::string status)
   authoritative_settings_valid_ = false;
 }
 
-std::optional<bool> TranscriptSearchController::handle_input(InputEvent const& event)
+bool TranscriptSearchController::handle_input(InputEvent const& event)
 {
   if (!is_open())
-    return std::nullopt;
+    return false;
   auto const& snapshot = presentation_state_.screen();
   if (!selectors_.view())
   {
     selectors_.close();
     projection_cache_.clear();
     query_.clear();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
 
   using Key = terminal::Key;
@@ -949,7 +950,10 @@ std::optional<bool> TranscriptSearchController::handle_input(InputEvent const& e
   {
     auto const clicked = select_list_selection_for_screen_position(snapshot, event.mouse_row, event.mouse_column);
     if (!clicked)
-      return renderer_.request_render();
+    {
+      renderer_.request_render();
+      return true;
+    }
     input_result = SelectListInputResult{.selected_item_index = *clicked, .query = query_, .action = SelectListInputAction::Resolve};
   }
   else
@@ -962,7 +966,8 @@ std::optional<bool> TranscriptSearchController::handle_input(InputEvent const& e
   if (input_result.action == SelectListInputAction::Cancel)
   {
     restore_saved_viewport("transcript search canceled");
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (input_result.action == SelectListInputAction::Resolve)
   {
@@ -975,7 +980,8 @@ std::optional<bool> TranscriptSearchController::handle_input(InputEvent const& e
       query_.clear();
       navigation_.jump_to_transcript_item(item_index, "transcript match");
     }
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   // Retain selected item across query changes and reconstruct only the changed suffix; arrow movement reuses
   // existing row storage.
@@ -1003,7 +1009,8 @@ std::optional<bool> TranscriptSearchController::handle_input(InputEvent const& e
       presentation_state_.publish_status("search query is limited to 1024 printable bytes");
     }
     rebuild(selected_item_index, input_result.selected_item_index, first_changed_match_row);
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   return true;
 }

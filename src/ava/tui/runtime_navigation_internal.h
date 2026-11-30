@@ -87,9 +87,10 @@ class RuntimeNavigationController final
   void close_sidebar_drawer();
   // TUI thread: compute drawable drawer rows using current terminal size without changing stored presentation.
   [[nodiscard]] std::size_t sidebar_drawer_page_size() const;
-  // TUI thread: nullopt lets later handlers run; an engaged bool reports handled input and whether frame
-  // invalidation succeeded.
-  [[nodiscard]] std::optional<bool> handle_sidebar_drawer_input(InputEvent const& event);
+  // TUI thread: handle event when the sidebar drawer has focus.
+  //
+  // Returns false, letting later handlers run, when the drawer does not take event.
+  [[nodiscard]] bool handle_sidebar_drawer_input(InputEvent const& event);
 
   // TUI thread: perform explicit live-tail cleanup, show position indicator, and publish caller-owned
   // navigation feedback.

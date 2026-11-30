@@ -408,16 +408,16 @@ void test_dispatcher_stops_on_handled_and_exit()
   }
 }
 
-// Optional event-handler results adapt to Pass, Handled, or Exit and preserve dispatcher short-circuiting.
-void test_dispatcher_optional_event_handler_adaptation()
+// Event-handler results adapt to Pass or Handled and preserve dispatcher short-circuiting.
+void test_dispatcher_event_handler_adaptation()
 {
   RuntimeInput input;
   input.event.character = 'q';
   input.event.text = "modal event";
   input.event.mouse_column = 7;
   input.event.mouse_row = 9;
-  auto const responses = std::array<std::optional<bool>, 3>{std::nullopt, true, false};
-  auto const outcomes = std::array{TuiInputOutcome::Pass, TuiInputOutcome::Handled, TuiInputOutcome::Exit};
+  auto const responses = std::array{false, true};
+  auto const outcomes = std::array{TuiInputOutcome::Pass, TuiInputOutcome::Handled};
   for (std::size_t index = 0; index < responses.size(); ++index)
   {
     std::vector<int> calls;
@@ -431,9 +431,9 @@ void test_dispatcher_optional_event_handler_adaptation()
                                      calls.push_back(2);
                                      return TuiInputOutcome::Pass;
                                    }});
-    ava::tests::expect_eq(dispatcher.dispatch(input), outcomes[index], "optional event-handler values map to the expected dispatch outcome");
-    auto const expected_calls = responses[index].has_value() ? std::vector<int>{1} : std::vector<int>{1, 2};
-    expect(same_event && calls == expected_calls, "adaptation forwards the original event exactly once and only nullopt reaches the next stage");
+    ava::tests::expect_eq(dispatcher.dispatch(input), outcomes[index], "event-handler values map to the expected dispatch outcome");
+    auto const expected_calls = responses[index] ? std::vector<int>{1} : std::vector<int>{1, 2};
+    expect(same_event && calls == expected_calls, "adaptation forwards the original event exactly once and only a declined event reaches the next stage");
   }
 }
 
@@ -452,5 +452,5 @@ void run_tui_runtime_owner_tests()
   test_inbox_retained_endpoints_outlive_owner_and_loop();
   test_dispatcher_pass_falls_through_in_stage_order();
   test_dispatcher_stops_on_handled_and_exit();
-  test_dispatcher_optional_event_handler_adaptation();
+  test_dispatcher_event_handler_adaptation();
 }

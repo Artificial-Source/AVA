@@ -1923,7 +1923,8 @@ void run_tui_selector_tests()
              controller_snapshot.subagent_inspector->launch_detail == "GPT-5.6 Terra · thinking default",
          "selector Enter opens the owner-bound frozen frame with launch metadata using hidden job identity");
   current_new_launch = "GPT-5.6 Luna · thinking default";
-  expect(subagents_dialog.refresh() && workspace_renderer.request_render(), "a change notification refreshes the changed workspace and schedules its frame");
+  expect(subagents_dialog.refresh(), "a change notification refreshes the changed workspace and schedules its frame");
+  workspace_renderer.request_render();
   expect(inspect_calls == 2 && list_calls == 2 && inspected_generations.back() == std::optional<std::uint64_t>{1} &&
              subagents_dialog.known_generation() == std::optional<std::uint64_t>{2} && controller_snapshot.subagent_inspector &&
              controller_snapshot.subagent_inspector->messages.size() == 2 &&
@@ -1948,7 +1949,8 @@ void run_tui_selector_tests()
   expect(subagents_dialog.known_generation() == unchanged_generation && inspect_calls == 3 && inspected_generations.back() == std::optional<std::uint64_t>{2},
          "not-modified inspector reads retain the frozen frame without requesting redraw");
   list_refresh_failure = true;
-  expect(subagents_dialog.refresh() && workspace_renderer.request_render(), "a refresh publishes and schedules a newly unavailable workspace");
+  expect(subagents_dialog.refresh(), "a refresh publishes and schedules a newly unavailable workspace");
+  workspace_renderer.request_render();
   expect(controller_snapshot.subagent_inspector && controller_snapshot.subagent_inspector->refresh_unavailable &&
              controller_snapshot.subagent_inspector->messages.size() == 2 && inspect_calls == 3,
          "metadata refresh failures retain the frozen child frame and expose only a fixed unavailable state");
@@ -1959,7 +1961,8 @@ void run_tui_selector_tests()
   expect(refresh_failure_screen.find("Live refresh unavail") != std::string::npos && refresh_failure_screen.find("private backend detail") == std::string::npos,
          "poll failure rendering is truthful and sanitized");
   list_refresh_failure = false;
-  expect(subagents_dialog.refresh() && workspace_renderer.request_render(), "a refresh publishes and schedules workspace recovery");
+  expect(subagents_dialog.refresh(), "a refresh publishes and schedules workspace recovery");
+  workspace_renderer.request_render();
   expect(controller_snapshot.subagent_inspector && !controller_snapshot.subagent_inspector->refresh_unavailable && inspect_calls == 4,
          "a successful metadata and known-generation refresh clears transient unavailable state");
   ava::tui::InputEvent escape_workspace;

@@ -22,7 +22,6 @@ enum class SelectorDispatchRequest
   Reasoning, // Open reasoning choices from Settings.
   CurrentReasoning, // Open reasoning choices for the just-selected model.
   Hotkeys, // Replace Settings with the keybinding selector.
-  RenderFailed, // Painting failed before a synchronous frontend operation.
   Beep, // The feature already published the reason; Session emits the bell.
 };
 

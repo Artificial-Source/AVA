@@ -59,7 +59,6 @@ enum class SearchInputPromptDispatchResult
 {
   PromptServiced, // A prompt was serviced; never replay this key into a newly opened view.
   InputHandled, // Search ran after unlocking the queue; later arrivals await a later prompt check.
-  InputFailed, // Search ran but its input/render path reported failure.
 };
 
 // TuiSession owns this coordinator. Only the TUI thread accesses prompt views and
@@ -140,7 +139,7 @@ class RuntimePromptCoordinator final
   // TUI thread: choose a queued prompt under the mutex, then invoke either prompt
   // startup or search after unlocking. A request queued during search waits for
   // a later prompt check; this retained key can never answer that new prompt.
-  [[nodiscard]] SearchInputPromptDispatchResult dispatch_search_input_with_prompt_precedence(std::function<bool()> const& dispatch_search_input,
+  [[nodiscard]] SearchInputPromptDispatchResult dispatch_search_input_with_prompt_precedence(std::function<void()> const& dispatch_search_input,
                                                                                              std::function<bool()> stop_requested = {},
                                                                                              std::function<void()> before_prompt = {});
   // Only called by the TUI thread: prepare a shared endpoint, swap ownership under its mutex,

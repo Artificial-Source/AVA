@@ -191,15 +191,19 @@ RuntimePromptStashController::RuntimePromptStashController(RuntimePresentationSt
 {
 }
 
-bool RuntimePromptStashController::trigger()
+void RuntimePromptStashController::trigger()
 {
   if (draft_state_.draft().text.empty())
-    return open_selector();
+  {
+    open_selector();
+    return;
+  }
   if (attachments_.has_pending())
   {
     presentation_state_.publish_status("cannot stash a prompt while image attachments are pending");
     ava::core::Application::instance().terminal_context().beep();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return;
   }
 
   // Only Stored transfers responsibility to the stash; keep live input untouched on
@@ -210,9 +214,11 @@ bool RuntimePromptStashController::trigger()
       draft_state_.reset_draft();
       draft_state_.reset_interaction();
       presentation_state_.publish_status("prompt stashed");
-      return renderer_.request_render();
+      renderer_.request_render();
+      return;
     case PromptStashPushResult::EmptyDraft:
-      return open_selector();
+      open_selector();
+      return;
     case PromptStashPushResult::EntryTooLarge:
       presentation_state_.publish_status("prompt stash entry exceeds 64 KiB expanded-text limit");
       break;
@@ -224,17 +230,17 @@ bool RuntimePromptStashController::trigger()
       break;
   }
   ava::core::Application::instance().terminal_context().beep();
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
-bool RuntimePromptStashController::open_selector()
+void RuntimePromptStashController::open_selector()
 {
   selectors_.open(ActiveSelectList::PromptStash, stash_.select_list_view());
   presentation_state_.publish_status(stash_.empty() ? "prompt stash is empty" : "prompt stash opened");
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
-bool RuntimePromptStashController::restore(std::uint64_t id)
+void RuntimePromptStashController::restore(std::uint64_t id)
 {
   // Restoration consumes the entry before editor interaction resets and view closure.
   // Failures preserve both the live draft and the selector so the user can recover.
@@ -244,7 +250,8 @@ bool RuntimePromptStashController::restore(std::uint64_t id)
       draft_state_.reset_interaction();
       selectors_.close();
       presentation_state_.publish_status("stashed prompt restored");
-      return renderer_.request_render();
+      renderer_.request_render();
+      return;
     case PromptStashRestoreResult::NonemptyDraft:
       presentation_state_.publish_status("cannot restore a stashed prompt over a nonempty draft");
       break;
@@ -253,28 +260,30 @@ bool RuntimePromptStashController::restore(std::uint64_t id)
       break;
   }
   ava::core::Application::instance().terminal_context().beep();
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
-bool RuntimePromptStashController::pop_latest()
+void RuntimePromptStashController::pop_latest()
 {
   if (!draft_state_.draft().text.empty())
   {
     presentation_state_.publish_status("cannot restore a stashed prompt over a nonempty draft");
     ava::core::Application::instance().terminal_context().beep();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return;
   }
   auto const ids = stash_.ids_newest_first();
   if (ids.empty())
   {
     presentation_state_.publish_status("prompt stash is empty");
     ava::core::Application::instance().terminal_context().beep();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return;
   }
-  return restore(ids.front());
+  restore(ids.front());
 }
 
-bool RuntimePromptStashController::clear()
+void RuntimePromptStashController::clear()
 {
   auto const count = stash_.size();
   stash_.clear();
@@ -283,14 +292,14 @@ bool RuntimePromptStashController::clear()
     selectors_.close();
   }
   presentation_state_.publish_status(count == 0 ? "prompt stash already empty" : "prompt stash cleared");
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
-std::optional<bool> RuntimePromptStashController::handle_selector_input(InputEvent const& event)
+bool RuntimePromptStashController::handle_selector_input(InputEvent const& event)
 {
   auto const& snapshot = presentation_state_.screen();
   if (selectors_.kind() != ActiveSelectList::PromptStash || !selectors_.view())
-    return std::nullopt;
+    return false;
 
   using Key = terminal::Key;
   SelectListInputResult result;
@@ -311,13 +320,15 @@ std::optional<bool> RuntimePromptStashController::handle_selector_input(InputEve
   if (result.action == SelectListInputAction::Redraw)
   {
     selectors_.update_selection(result.selected_item_index, std::move(result.query));
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (result.action == SelectListInputAction::Cancel)
   {
     selectors_.close();
     presentation_state_.publish_status("view canceled");
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (result.action != SelectListInputAction::Resolve)
     return true;
@@ -325,16 +336,19 @@ std::optional<bool> RuntimePromptStashController::handle_selector_input(InputEve
   {
     presentation_state_.publish_status("prompt stash is empty");
     ava::core::Application::instance().terminal_context().beep();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   auto const id = stash_id_from_value(selectors_.view()->items[result.selected_item_index].value);
   if (!id)
   {
     presentation_state_.publish_status("stashed prompt selection is invalid");
     ava::core::Application::instance().terminal_context().beep();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
-  return restore(*id);
+  restore(*id);
+  return true;
 }
 
 }  // namespace ava::tui

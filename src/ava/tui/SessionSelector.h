@@ -31,8 +31,7 @@ class SessionSelector final
   SessionSelector& operator=(SessionSelector const&) = delete;
 
   // TUI thread: cancel old archive intent, load current catalog and show the live tail.
-  // Return the render request result, not whether a session was opened.
-  [[nodiscard]] bool open();
+  void open();
   // TUI thread: disarm archive/restore after navigation or a change of selector ownership.
   void cancel_confirmation();
   // TUI thread: apply supported catalog sort/filter toggles and preserve the selected identity.

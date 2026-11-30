@@ -230,9 +230,10 @@ class TranscriptSearchController final
   [[nodiscard]] bool open(std::string query);
   // TUI thread: ask SelectorHost whether search still owns the visible selector before applying updates.
   [[nodiscard]] bool is_open() const noexcept;
-  // TUI thread: nullopt yields to other features; engaged result means handled input and reports renderer-
-  // request success.
-  [[nodiscard]] std::optional<bool> handle_input(InputEvent const& event);
+  // TUI thread: handle event while the search selector is open.
+  //
+  // Returns false, yielding event to other features, when search does not own the visible selector.
+  [[nodiscard]] bool handle_input(InputEvent const& event);
   // TUI thread after mutation, before next viewport preparation: accumulate eviction shift and preserve
   // selected item while refreshing affected matches.
   void refresh_after_transcript_mutation(std::ptrdiff_t item_index_shift, std::size_t changed_from_item_index);

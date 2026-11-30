@@ -59,18 +59,16 @@ class ActiveRunInput final
   [[nodiscard]] TuiInputOutcome handle_composer_input(runtime_input::RuntimeInput const& input, ComposerInputPhase phase);
   // Resolve this session's configurable bindings without duplicating lookup policy.
   [[nodiscard]] bool is_action(InputEvent const& event, TuiAction action) const;
-  // Map a synchronous invalidation/paint result to the dispatch stop condition.
-  [[nodiscard]] static TuiInputOutcome render_outcome(bool render_result);
   // Publish the current editor and prepare a read-only model before completion decisions.
   [[nodiscard]] ComposerSnapshot const& completion_snapshot();
   // Restore owned backend queue text only after the lifecycle owner authorizes dequeue.
-  [[nodiscard]] bool restore_latest_queued_message();
-  // Run allowed local/view commands; no value leaves submission/queue policy in charge.
-  [[nodiscard]] std::optional<bool> run_active_command();
-  // A disabled visible candidate consumes submission without discarding its draft.
-  [[nodiscard]] std::optional<bool> reject_disabled_visible_completion();
+  void restore_latest_queued_message();
+  // Run allowed local/view commands; returns false to leave submission/queue policy in charge.
+  [[nodiscard]] bool run_active_command();
+  // A disabled visible candidate consumes submission without discarding its draft; returns whether that happened.
+  [[nodiscard]] bool reject_disabled_visible_completion();
   // Validate the current draft, submit through ActiveRun, and clear only on acceptance.
-  [[nodiscard]] bool queue_active_draft(bool follow_up_only);
+  void queue_active_draft(bool follow_up_only);
   // Active worker prompts and queued prompt checks precede ordinary feature input.
   TuiInputOutcome handle_modal_input(runtime_input::RuntimeInput const& input);
   // Resize/wheel filtering precedes output, subagents dialog and prompt-stash capture.

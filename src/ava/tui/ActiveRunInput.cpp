@@ -75,8 +75,7 @@ TuiInputOutcome ActiveRunInput::dispatch(runtime_input::RuntimeInput const& inpu
 
 TuiInputOutcome ActiveRunInput::handle_modal_input(runtime_input::RuntimeInput const& input)
 {
-  auto const result = run_.handle_modal_input(input);
-  return result ? render_outcome(*result) : TuiInputOutcome::Pass;
+  return run_.handle_modal_input(input) ? TuiInputOutcome::Handled : TuiInputOutcome::Pass;
 }
 
 TuiInputOutcome ActiveRunInput::handle_surface_input(runtime_input::RuntimeInput const& input)
@@ -86,7 +85,10 @@ TuiInputOutcome ActiveRunInput::handle_surface_input(runtime_input::RuntimeInput
   // routing output/subagents-dialog/stash input, preserving their capture precedence.
   bool const wheel = input.event.key == Key::MouseWheelUp || input.event.key == Key::MouseWheelDown;
   if (input.resize)
-    return render_outcome(renderer_.render());
+  {
+    renderer_.render();
+    return TuiInputOutcome::Handled;
+  }
   if (wheel && !renderer_.accept_wheel_input(input.event.key))
     return TuiInputOutcome::Handled;
   switch (command_output_.handle_input(input.event))
@@ -94,7 +96,8 @@ TuiInputOutcome ActiveRunInput::handle_surface_input(runtime_input::RuntimeInput
     case CommandOutputDisposition::Consumed:
       return TuiInputOutcome::Handled;
     case CommandOutputDisposition::Redraw:
-      return render_outcome(renderer_.request_render());
+      renderer_.request_render();
+      return TuiInputOutcome::Handled;
     case CommandOutputDisposition::Pass:
       break;
   }
@@ -103,10 +106,12 @@ TuiInputOutcome ActiveRunInput::handle_surface_input(runtime_input::RuntimeInput
     auto const result = subagents_dialog_.handle_input(input.event);
     if (result.beep)
       terminal_context_.beep();
-    return render_outcome(!result.changed || renderer_.request_render());
+    if (result.changed)
+      renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
-  if (auto result = prompt_stash_.handle_selector_input(input.event))
-    return render_outcome(*result);
+  if (prompt_stash_.handle_selector_input(input.event))
+    return TuiInputOutcome::Handled;
   return TuiInputOutcome::Pass;
 }
 
@@ -142,7 +147,8 @@ TuiInputOutcome ActiveRunInput::apply_composer_result(ComposerInputResult result
       ASSERT(result.request != ComposerInputRequest::Submit);
       return TuiInputOutcome::Exit;
   }
-  return render_outcome(renderer_.request_render());
+  renderer_.request_render();
+  return TuiInputOutcome::Handled;
 }
 
 TuiInputOutcome ActiveRunInput::handle_composer_input(runtime_input::RuntimeInput const& input, ComposerInputPhase phase)
@@ -158,11 +164,6 @@ bool ActiveRunInput::is_action(InputEvent const& event, TuiAction action) const
   return key_matches_action(frontend.key_bindings(), action, event.key);
 }
 
-TuiInputOutcome ActiveRunInput::render_outcome(bool render_result)
-{
-  return render_result ? TuiInputOutcome::Handled : TuiInputOutcome::Exit;
-}
-
 ComposerSnapshot const& ActiveRunInput::completion_snapshot()
 {
   auto const& snapshot = presentation_state_.screen();
@@ -171,18 +172,21 @@ ComposerSnapshot const& ActiveRunInput::completion_snapshot()
   return snapshot;
 }
 
-bool ActiveRunInput::restore_latest_queued_message()
+void ActiveRunInput::restore_latest_queued_message()
 {
   auto restored = run_.restore_message();
   if (!restored)
-    return renderer_.request_render();
+  {
+    renderer_.request_render();
+    return;
+  }
   auto const restored_text = restored->steering ? "/steer " + restored->message : restored->message;
   draft_state_.restore_draft(restored_text);
   presentation_state_.publish_status(restored->steering ? "steering restored" : "follow-up restored");
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
-std::optional<bool> ActiveRunInput::run_active_command()
+bool ActiveRunInput::run_active_command()
 {
   TuiFrontEnd& frontend = core::Application::tui_frontend();
   auto const& snapshot = presentation_state_.screen();
@@ -196,44 +200,58 @@ std::optional<bool> ActiveRunInput::run_active_command()
     presentation_state_.publish_sidebar_drawer(true, 0);
     renderer_.show_live_tail(LiveTailReason::LocalCommand);
     presentation_state_.publish_status("session overview opened");
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (runtime_commands::exact_command(draft.text, "/overview"))
   {
     draft_state_.record_submission(draft.text);
     draft_state_.reset_local_command();
-    return action_controller_.toggle_startup_overview();
+    action_controller_.toggle_startup_overview();
+    return true;
   }
   if (draft.text.empty())
-    return std::nullopt;
+    return false;
   auto const submitted_command = expanded_composer_draft_text(draft);
   if (auto stash_argument = runtime_commands::stash_command_argument(submitted_command))
   {
     draft_state_.record_submission(submitted_command);
     draft_state_.reset_local_command();
     if (stash_argument->empty())
-      return prompt_stash_.open_selector();
+    {
+      prompt_stash_.open_selector();
+      return true;
+    }
     if (*stash_argument == "pop")
-      return prompt_stash_.pop_latest();
+    {
+      prompt_stash_.pop_latest();
+      return true;
+    }
     if (*stash_argument == "clear")
-      return prompt_stash_.clear();
+    {
+      prompt_stash_.clear();
+      return true;
+    }
     presentation_state_.publish_status("invalid_argument: usage: /stash [pop|clear]");
     terminal_context_.beep();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (runtime_commands::exact_command(submitted_command, "/jobs"))
   {
     draft_state_.record_submission(submitted_command);
     draft_state_.reset_local_command();
     static_cast<void>(subagents_dialog_.open());
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (auto search_query = search_command_argument(submitted_command))
   {
     draft_state_.record_submission(submitted_command);
     draft_state_.reset_local_command();
     static_cast<void>(transcript_search_.open(std::move(*search_query)));
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (runtime_commands::local_display_settings_command(submitted_command))
   {
@@ -250,7 +268,8 @@ std::optional<bool> ActiveRunInput::run_active_command()
       presentation_state_.apply_local_display_settings(std::move(applied->settings));
       presentation_state_.publish_local_completion(submitted_command, std::move(applied->output));
     }
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (submitted_command == "/details" || submitted_command == "/details compact" || submitted_command == "/details rich" ||
       submitted_command == "/details expanded")
@@ -269,7 +288,8 @@ std::optional<bool> ActiveRunInput::run_active_command()
     draft_state_.reset_local_command();
     renderer_.show_live_tail(LiveTailReason::LocalCommand);
     presentation_state_.publish_local_status("tool details " + std::string(to_string(snapshot.tool_presentation)));
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (submitted_command == "/thinking" || submitted_command == "/thinking details")
   {
@@ -289,7 +309,8 @@ std::optional<bool> ActiveRunInput::run_active_command()
       presentation_state_.invalidate_transcript_layout();
       presentation_state_.publish_status(snapshot.thinking_visible ? "thinking visible" : "thinking hidden");
     }
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   if (auto const tool_query = tool_command_argument(submitted_command))
   {
@@ -312,18 +333,20 @@ std::optional<bool> ActiveRunInput::run_active_command()
       terminal_context_.beep();
     }
     draft_state_.reset_local_command();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   // Other active commands require the backend queue capability plus completion
   // gating. Unrecognized text remains available for the queue/submission decision.
   auto const dispatch = run_.dispatch_command(completion_snapshot(), submitted_command);
   if (dispatch.kind == TuiActiveNonblockingCommandDispatchKind::Unrecognized)
-    return std::nullopt;
+    return false;
   if (dispatch.kind == TuiActiveNonblockingCommandDispatchKind::Blocked)
   {
     presentation_state_.publish_status(dispatch.status);
     terminal_context_.beep();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
   draft_state_.record_submission(submitted_command);
   presentation_state_.publish_local_completion(submitted_command, dispatch.output);
@@ -331,34 +354,38 @@ std::optional<bool> ActiveRunInput::run_active_command()
   renderer_.show_live_tail(LiveTailReason::Requested);
   if (dispatch.output.empty())
     presentation_state_.publish_status("job command complete");
-  return renderer_.request_render();
+  renderer_.request_render();
+  return true;
 }
 
-std::optional<bool> ActiveRunInput::reject_disabled_visible_completion()
+bool ActiveRunInput::reject_disabled_visible_completion()
 {
   auto const& current = completion_snapshot();
   if (auto const disabled_status = detail::disabled_visible_completion_selection_status(current, renderer_.completion_cache()))
   {
     presentation_state_.publish_status(*disabled_status);
     terminal_context_.beep();
-    return renderer_.request_render();
+    renderer_.request_render();
+    return true;
   }
-  return std::nullopt;
+  return false;
 }
 
-bool ActiveRunInput::queue_active_draft(bool follow_up_only)
+void ActiveRunInput::queue_active_draft(bool follow_up_only)
 {
   auto const& draft = draft_state_.draft();
-  if (auto handled = reject_disabled_visible_completion())
-    return *handled;
+  if (reject_disabled_visible_completion())
+    return;
   if (draft.text.empty())
   {
     presentation_state_.publish_status("type a follow-up before queueing");
-    return renderer_.request_render();
+    renderer_.request_render();
+    return;
   }
   if (!follow_up_only && draft.text == "/restore")
   {
-    return restore_latest_queued_message();
+    restore_latest_queued_message();
+    return;
   }
   // Only an explicit steering prefix may turn command-looking text into queue text.
   // Keep all rejected drafts intact so the user can edit or submit them between runs.
@@ -367,16 +394,20 @@ bool ActiveRunInput::queue_active_draft(bool follow_up_only)
   if ((draft.text.starts_with('/') || shell_helper_submission(draft.text)) && !steering_draft)
   {
     presentation_state_.publish_status("commands run between turns");
-    return renderer_.request_render();
+    renderer_.request_render();
+    return;
   }
   auto queued_text = expanded_composer_draft_text(draft);
   if (!run_.queue_message(steering_draft ? queued_text.substr(steering_prefix.size()) : queued_text, steering_draft))
-    return renderer_.request_render();
+  {
+    renderer_.request_render();
+    return;
+  }
   // Backend acceptance is the commit point for history and editor reset.
   draft_state_.record_submission(queued_text);
   draft_state_.reset_after_queue();
   presentation_state_.publish_status(steering_draft ? "steering queued" : "follow-up queued");
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
 // Pure TUI selection policy: dismiss the nearest active selection before allowing
@@ -400,14 +431,20 @@ TuiInputOutcome ActiveRunInput::handle_preemptive_input(runtime_input::RuntimeIn
 
   // A drawer or armed character jump consumes its input before global cancel/edit
   // keys. An unrelated key disarms jump and continues through the normal precedence.
-  if (auto handled = navigation_.handle_sidebar_drawer_input(active_event))
-    return render_outcome(*handled);
+  if (navigation_.handle_sidebar_drawer_input(active_event))
+    return TuiInputOutcome::Handled;
   if (auto result = handle_composer_input(active_input, ComposerInputPhase::Jump); result != TuiInputOutcome::Pass)
     return result;
   if (is_action(active_event, TuiAction::CopyLatestAssistant))
-    return render_outcome(action_controller_.copy_latest_assistant_message());
+  {
+    action_controller_.copy_latest_assistant_message();
+    return TuiInputOutcome::Handled;
+  }
   if (is_action(active_event, TuiAction::PromptStash))
-    return render_outcome(prompt_stash_.trigger());
+  {
+    prompt_stash_.trigger();
+    return TuiInputOutcome::Handled;
+  }
   if (active_event.key == Key::Escape || is_action(active_event, TuiAction::Cancel))
   {
     switch (detail::active_run_cancel_disposition(draft_state_.selection_bounds().has_value(), renderer_.transcript().has_selection()))
@@ -415,13 +452,16 @@ TuiInputOutcome ActiveRunInput::handle_preemptive_input(runtime_input::RuntimeIn
       case detail::ActiveRunCancelDisposition::ClearDraftSelection:
         draft_state_.clear_selection();
         presentation_state_.publish_status({});
-        return render_outcome(renderer_.request_render());
+        renderer_.request_render();
+        return TuiInputOutcome::Handled;
       case detail::ActiveRunCancelDisposition::ClearTranscriptSelection:
         renderer_.clear_transcript_selection();
         presentation_state_.publish_status({});
-        return render_outcome(renderer_.request_render());
+        renderer_.request_render();
+        return TuiInputOutcome::Handled;
       case detail::ActiveRunCancelDisposition::RequestStop:
-        return render_outcome(run_.request_stop());
+        run_.request_stop();
+        return TuiInputOutcome::Handled;
     }
   }
   if (is_action(active_event, TuiAction::CopySelection) && draft_state_.selection_bounds())
@@ -436,7 +476,8 @@ TuiInputOutcome ActiveRunInput::handle_preemptive_input(runtime_input::RuntimeIn
   {
     draft_state_.cancel_escape();
     static_cast<void>(renderer_.copy_transcript_selection());
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   // A nonempty draft gives Interrupt a local clear operation. Only an empty draft
   // requests session close; Ctrl+D retains its delete behavior when text exists.
@@ -445,7 +486,8 @@ TuiInputOutcome ActiveRunInput::handle_preemptive_input(runtime_input::RuntimeIn
     if (!draft.text.empty())
     {
       static_cast<void>(action_controller_.clear_draft_for_interrupt());
-      return render_outcome(renderer_.render());
+      renderer_.render();
+      return TuiInputOutcome::Handled;
     }
     run_.request_close_after_submit();
     return TuiInputOutcome::Handled;
@@ -482,44 +524,51 @@ TuiInputOutcome ActiveRunInput::handle_active_command_input(runtime_input::Runti
   if (is_action(active_event, TuiAction::NewLine))
   {
     draft_state_.insert_newline();
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::ExternalEditor))
   {
-    return render_outcome(action_controller_.open_external_editor());
+    action_controller_.open_external_editor();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::Suspend))
   {
-    return render_outcome(action_controller_.suspend_to_background());
+    action_controller_.suspend_to_background();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::ClipboardPasteImage))
   {
-    return render_outcome(action_controller_.paste_clipboard_image());
+    action_controller_.paste_clipboard_image();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::MessageDequeue))
   {
-    return render_outcome(restore_latest_queued_message());
+    restore_latest_queued_message();
+    return TuiInputOutcome::Handled;
   }
   if (auto result = handle_composer_input(active_input, ComposerInputPhase::JumpStart); result != TuiInputOutcome::Pass)
     return result;
   if (is_action(active_event, TuiAction::MessageFollowUp))
   {
     renderer_.clear_transcript_selection();
-    return render_outcome(queue_active_draft(true));
+    queue_active_draft(true);
+    return TuiInputOutcome::Handled;
   }
   // Reject disabled visible choices before interpreting Enter or dispatching commands.
   // Backslash-Enter remains an edit; accepted local commands never enter the queue.
   if (is_action(active_event, TuiAction::Submit))
   {
-    if (auto handled = reject_disabled_visible_completion())
-      return render_outcome(*handled);
+    if (reject_disabled_visible_completion())
+      return TuiInputOutcome::Handled;
     if (active_event.key == terminal::Key::Enter)
       if (auto result = apply_composer_result(draft_state_.convert_backslash_enter_to_newline()); result != TuiInputOutcome::Pass)
         return result;
     renderer_.clear_transcript_selection();
-    if (auto handled = run_active_command())
-      return render_outcome(*handled);
-    return render_outcome(queue_active_draft(false));
+    if (run_active_command())
+      return TuiInputOutcome::Handled;
+    queue_active_draft(false);
+    return TuiInputOutcome::Handled;
   }
   return TuiInputOutcome::Pass;
 }
@@ -545,37 +594,44 @@ TuiInputOutcome ActiveRunInput::handle_navigation_input(runtime_input::RuntimeIn
   if (is_action(active_event, TuiAction::TranscriptHalfPageUp))
   {
     navigation_.scroll_up(navigation_.transcript_page_size());
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::TranscriptHalfPageDown))
   {
     navigation_.scroll_down(navigation_.transcript_page_size());
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::PageUp))
   {
     navigation_.scroll_up(navigation_.transcript_page_size());
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::PageDown))
   {
     navigation_.scroll_down(navigation_.transcript_page_size());
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::MessagePrev))
   {
     navigation_.scroll_to_message_boundary(true);
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::MessageNext))
   {
     navigation_.scroll_to_message_boundary(false);
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::JumpToBottom))
   {
     navigation_.jump_to_bottom("live tail");
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   return handle_composer_input(active_input, ComposerInputPhase::Navigation);
 }
@@ -612,7 +668,8 @@ TuiInputOutcome ActiveRunInput::handle_mouse_input(runtime_input::RuntimeInput c
           draft_state_.accept_completion(std::move(selection.text), selection.cursor, ComposerCompletionOrigin::Pointer);
           presentation_state_.publish_status("command selected - press Enter to queue");
         }
-        return render_outcome(renderer_.request_render());
+        renderer_.request_render();
+        return TuiInputOutcome::Handled;
       }
       if (auto const clicked = renderer_.file_reference_completion_at(active_event.mouse_row, active_event.mouse_column))
       {
@@ -629,7 +686,8 @@ TuiInputOutcome ActiveRunInput::handle_mouse_input(runtime_input::RuntimeInput c
           draft_state_.accept_completion(std::move(selection.text), selection.cursor, ComposerCompletionOrigin::Pointer);
           presentation_state_.publish_status("file reference selected");
         }
-        return render_outcome(renderer_.request_render());
+        renderer_.request_render();
+        return TuiInputOutcome::Handled;
       }
       if (auto const clicked = renderer_.path_completion_at(active_event.mouse_row, active_event.mouse_column))
       {
@@ -646,7 +704,8 @@ TuiInputOutcome ActiveRunInput::handle_mouse_input(runtime_input::RuntimeInput c
           draft_state_.accept_completion(std::move(selection.text), selection.cursor, ComposerCompletionOrigin::PointerPath);
           presentation_state_.publish_status("path selected");
         }
-        return render_outcome(renderer_.request_render());
+        renderer_.request_render();
+        return TuiInputOutcome::Handled;
       }
     }
 
@@ -656,7 +715,10 @@ TuiInputOutcome ActiveRunInput::handle_mouse_input(runtime_input::RuntimeInput c
         renderer_.handle_transcript_selection_mouse(active_event, std::bind_front(&RuntimeNavigationController::toggle_tool_details_at, &navigation_),
                                                     std::bind_front(&RuntimeNavigationController::toggle_thinking_at, &navigation_));
     if (transcript_mouse != TranscriptSelectionMouseResult::Ignored)
-      return render_outcome(renderer_.request_render());
+    {
+      renderer_.request_render();
+      return TuiInputOutcome::Handled;
+    }
 
     if (begins_click)
     {
@@ -665,7 +727,8 @@ TuiInputOutcome ActiveRunInput::handle_mouse_input(runtime_input::RuntimeInput c
         renderer_.clear_transcript_selection();
         draft_state_.begin_pointer_selection(*cursor, active_event.key == Key::MouseLeftPress, ComposerEditContext::ActiveRun);
         presentation_state_.publish_status("cursor moved");
-        return render_outcome(renderer_.request_render());
+        renderer_.request_render();
+        return TuiInputOutcome::Handled;
       }
     }
     else if (draft_state_.mouse_selecting())
@@ -677,18 +740,21 @@ TuiInputOutcome ActiveRunInput::handle_mouse_input(runtime_input::RuntimeInput c
       }
       if (active_event.key == Key::MouseLeftRelease)
         draft_state_.end_pointer_selection();
-      return render_outcome(renderer_.request_render());
+      renderer_.request_render();
+      return TuiInputOutcome::Handled;
     }
   }
   if (active_event.key == Key::MouseWheelUp)
   {
     navigation_.scroll_up(kTranscriptWheelScrollRows);
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (active_event.key == Key::MouseWheelDown)
   {
     navigation_.scroll_down(kTranscriptWheelScrollRows);
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   return TuiInputOutcome::Pass;
 }
@@ -708,41 +774,49 @@ TuiInputOutcome ActiveRunInput::handle_restricted_toggle_input(runtime_input::Ru
     presentation_state_.publish_tool_presentation(snapshot.tool_presentation == ToolPresentation::Expanded ? ToolPresentation::Rich
                                                                                                            : ToolPresentation::Expanded);
     presentation_state_.publish_status("tool details " + std::string(to_string(snapshot.tool_presentation)));
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::OverviewToggle))
   {
-    return render_outcome(action_controller_.toggle_startup_overview());
+    action_controller_.toggle_startup_overview();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::VariantCycle))
   {
     presentation_state_.publish_status("reasoning can be changed between turns");
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::ReasoningSelect))
   {
     presentation_state_.publish_status("thinking mode can be changed between turns");
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::ThinkingToggle))
   {
     action_controller_.toggle_thinking_visibility();
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::ModelSelect))
   {
     presentation_state_.publish_status("model selection is available between turns");
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::ModelCycleForward) || is_action(active_event, TuiAction::ModelCycleBackward))
   {
     presentation_state_.publish_status("model cycling is available between turns");
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   if (is_action(active_event, TuiAction::MessageDequeue))
   {
     presentation_state_.publish_status("queued-message restore is available during active runs");
-    return render_outcome(renderer_.request_render());
+    renderer_.request_render();
+    return TuiInputOutcome::Handled;
   }
   // Space is ordinary text only after all configured actions, including Submit,
   // have declined it; moving this earlier changes overlapping bindings.

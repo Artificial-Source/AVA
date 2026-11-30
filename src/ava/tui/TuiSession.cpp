@@ -108,16 +108,16 @@ TuiSession::~TuiSession()
 
 bool TuiSession::stop_for_branch_summary(BranchSummaryOutcome outcome)
 {
-  return outcome == BranchSummaryOutcome::RenderFailed || outcome == BranchSummaryOutcome::ExitReady;
+  return outcome == BranchSummaryOutcome::ExitReady;
 }
 
-bool TuiSession::toggle_startup_overview()
+void TuiSession::toggle_startup_overview()
 {
   settings_.close();
-  return action_controller_.toggle_startup_overview();
+  action_controller_.toggle_startup_overview();
 }
 
-RuntimeSubmitDisposition TuiSession::handle_submit(std::optional<std::string> forced_submission)
+bool TuiSession::handle_submit(std::optional<std::string> forced_submission)
 {
   return submit_controller_.submit(std::move(forced_submission));
 }
@@ -141,10 +141,7 @@ TuiInputOutcome TuiSession::handle_resize_input(runtime_input::RuntimeInput cons
   if (input.resize)
   {
     transcript_search_.refresh_after_resize();
-    if (!renderer_.render())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    renderer_.render();
     return TuiInputOutcome::Handled;
   }
   return TuiInputOutcome::Pass;
@@ -166,7 +163,8 @@ TuiInputOutcome TuiSession::handle_command_output_input(runtime_input::RuntimeIn
     case CommandOutputDisposition::Consumed:
       return TuiInputOutcome::Handled;
     case CommandOutputDisposition::Redraw:
-      return renderer_.request_render() ? TuiInputOutcome::Handled : TuiInputOutcome::Exit;
+      renderer_.request_render();
+      return TuiInputOutcome::Handled;
   }
   return TuiInputOutcome::Pass;
 }
@@ -178,10 +176,8 @@ TuiInputOutcome TuiSession::handle_subagents_dialog_input(runtime_input::Runtime
     auto const handled = subagents_dialog_.handle_input(input.event);
     if (handled.beep)
       terminal_context_.beep();
-    if (handled.changed && !renderer_.request_render())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    if (handled.changed)
+      renderer_.request_render();
     return TuiInputOutcome::Handled;
   }
   return TuiInputOutcome::Pass;
@@ -201,15 +197,7 @@ TuiInputOutcome TuiSession::handle_branch_summary_input(runtime_input::RuntimeIn
 TuiInputOutcome TuiSession::handle_search_input(runtime_input::RuntimeInput const& input)
 {
   presentation_state_.clear_input_feedback();
-  if (auto handled = transcript_search_.handle_input(input.event))
-  {
-    if (!*handled)
-    {
-      return TuiInputOutcome::Exit;
-    }
-    return TuiInputOutcome::Handled;
-  }
-  return TuiInputOutcome::Pass;
+  return transcript_search_.handle_input(input.event) ? TuiInputOutcome::Handled : TuiInputOutcome::Pass;
 }
 
 // Selector owners decide row behavior. Composition performs only returned
@@ -250,31 +238,29 @@ TuiInputOutcome TuiSession::handle_selector_input(runtime_input::RuntimeInput co
       case Request::None:
         break;
       case Request::Models:
-        static_cast<void>(action_controller_.open_model_selector());
+        action_controller_.open_model_selector();
         break;
       case Request::ScopedModels:
-        static_cast<void>(action_controller_.open_scoped_model_selector());
+        action_controller_.open_scoped_model_selector();
         break;
       case Request::Reasoning:
-        static_cast<void>(action_controller_.open_reasoning_selector(false));
+        action_controller_.open_reasoning_selector(false);
         break;
       case Request::CurrentReasoning:
-        if (!action_controller_.open_reasoning_selector(true))
-          return TuiInputOutcome::Exit;
+        action_controller_.open_reasoning_selector(true);
         break;
       case Request::Hotkeys:
         selectors_.open(ActiveSelectList::Hotkeys, hotkeys_select_list_view(frontend_.key_bindings()));
         presentation_state_.publish_status("keybindings opened");
         renderer_.show_live_tail(LiveTailReason::Requested);
         break;
-      case Request::RenderFailed:
-        return TuiInputOutcome::Exit;
       case Request::Beep:
         terminal_context_.beep();
         break;
     }
   }
-  return renderer_.request_render() ? TuiInputOutcome::Handled : TuiInputOutcome::Exit;
+  renderer_.request_render();
+  return TuiInputOutcome::Handled;
 }
 
 // Preserve binding collisions: copy and stash precede ordinary editor input;
@@ -284,18 +270,12 @@ TuiInputOutcome TuiSession::handle_primary_input(runtime_input::RuntimeInput con
   auto const& event = input.event;
   if (is_action(TuiAction::CopyLatestAssistant, event))
   {
-    if (!action_controller_.copy_latest_assistant_message())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    action_controller_.copy_latest_assistant_message();
     return TuiInputOutcome::Handled;
   }
   else if (is_action(TuiAction::PromptStash, event))
   {
-    if (!prompt_stash_.trigger())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    prompt_stash_.trigger();
     return TuiInputOutcome::Handled;
   }
   // Editing wins over a colliding terminal-handoff binding. A consumed key
@@ -306,26 +286,17 @@ TuiInputOutcome TuiSession::handle_primary_input(runtime_input::RuntimeInput con
   }
   else if (is_action(TuiAction::ExternalEditor, event))
   {
-    if (!action_controller_.open_external_editor())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    action_controller_.open_external_editor();
     return TuiInputOutcome::Handled;
   }
   else if (is_action(TuiAction::Suspend, event))
   {
-    if (!action_controller_.suspend_to_background())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    action_controller_.suspend_to_background();
     return TuiInputOutcome::Handled;
   }
   else if (is_action(TuiAction::ClipboardPasteImage, event))
   {
-    if (!action_controller_.paste_clipboard_image())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    action_controller_.paste_clipboard_image();
     return TuiInputOutcome::Handled;
   }
   else
@@ -357,10 +328,7 @@ TuiInputOutcome TuiSession::handle_session_input(runtime_input::RuntimeInput con
     if (!draft_state_.draft().text.empty())
     {
       static_cast<void>(action_controller_.clear_draft_for_interrupt());
-      if (!renderer_.render())
-      {
-        return TuiInputOutcome::Exit;
-      }
+      renderer_.render();
       return TuiInputOutcome::Handled;
     }
     return TuiInputOutcome::Exit;
@@ -377,10 +345,7 @@ TuiInputOutcome TuiSession::handle_session_input(runtime_input::RuntimeInput con
   else if (is_action(TuiAction::ReasoningSelect, event))
   {
     draft_state_.cancel_escape();
-    if (!action_controller_.open_reasoning_selector())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    action_controller_.open_reasoning_selector();
   }
   else if (is_action(TuiAction::ThinkingToggle, event))
   {
@@ -390,17 +355,11 @@ TuiInputOutcome TuiSession::handle_session_input(runtime_input::RuntimeInput con
   else if (is_action(TuiAction::OverviewToggle, event))
   {
     draft_state_.cancel_escape();
-    if (!toggle_startup_overview())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    toggle_startup_overview();
   }
   else if (is_action(TuiAction::ModelSelect, event))
   {
-    if (!action_controller_.open_model_selector())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    action_controller_.open_model_selector();
   }
   else if (is_action(TuiAction::ModelCycleForward, event))
   {
@@ -415,19 +374,13 @@ TuiInputOutcome TuiSession::handle_session_input(runtime_input::RuntimeInput con
   else if (is_action(TuiAction::SessionResume, event) || is_action(TuiAction::SessionTree, event))
   {
     draft_state_.cancel_escape();
-    if (!session_selector_.open())
-    {
-      return TuiInputOutcome::Exit;
-    }
+    session_selector_.open();
   }
   // Session creation uses the same command/submission boundary as typed input,
   // preserving backend validation and the committed-session reset order.
   else if (is_action(TuiAction::SessionNew, event) || is_action(TuiAction::SessionFork, event))
   {
-    auto const action = handle_submit(is_action(TuiAction::SessionNew, event) ? "/new" : "/fork");
-    if (action == RuntimeSubmitDisposition::BreakLoop)
-      return TuiInputOutcome::Exit;
-    if (action == RuntimeSubmitDisposition::ContinueLoop)
+    if (handle_submit(is_action(TuiAction::SessionNew, event) ? "/new" : "/fork"))
       return TuiInputOutcome::Handled;
   }
   else if (is_action(TuiAction::MessageDequeue, event))
@@ -529,10 +482,7 @@ TuiInputOutcome TuiSession::handle_composer_input(ComposerInputPhase phase, runt
       navigation_.scroll_down(kKeyboardScrollRows);
       break;
     case ComposerInputRequest::Submit: {
-      auto const action = handle_submit();
-      if (action == RuntimeSubmitDisposition::BreakLoop)
-        return TuiInputOutcome::Exit;
-      if (action == RuntimeSubmitDisposition::ContinueLoop)
+      if (handle_submit())
         return TuiInputOutcome::Handled;
       break;
     }
@@ -570,7 +520,8 @@ TuiInputOutcome TuiSession::handle_tail_input(runtime_input::RuntimeInput const&
 TuiInputOutcome TuiSession::render_input()
 {
   presentation_state_.publish_completion(draft_state_);
-  return renderer_.request_render() ? TuiInputOutcome::Handled : TuiInputOutcome::Exit;
+  renderer_.request_render();
+  return TuiInputOutcome::Handled;
 }
 
 void TuiSession::apply_input_outcome(TuiInputOutcome outcome)
@@ -616,11 +567,7 @@ bool TuiSession::service_application_updates()
 {
   if (!active_run_controller_.active())
     return false;
-  if (active_run_controller_.consume(256) == RuntimeEventDrainResult::RenderFailed)
-  {
-    request_stop();
-    return false;
-  }
+  active_run_controller_.consume(256);
   if (auto completed = active_run_controller_.complete())
   {
     cleanup_failed_ = cleanup_failed_ || completed->cleanup_failed();
@@ -642,15 +589,16 @@ void TuiSession::service_presentations()
   // service call itself so the completion flag remains pending.
   if (prompt_coordinator_.has_active())
     return;
-  if (mermaid_presentation_.service_if_changed() == MermaidServiceOutcome::RenderFailed)
-    request_stop();
+  static_cast<void>(mermaid_presentation_.service_if_changed());
 }
 
 // Count decoded and discarded results alike. A full batch makes service_terminal_input request another
 // turn, which services providers, signals and timers before polling buffered input again.
 bool TuiSession::service_input_batch()
 {
-  for (std::size_t count = 0; count < kInputBatchLimit && !stopping_; ++count)
+  // Stop dispatching input as soon as a paint failed (also during this batch): the user can no longer see
+  // what the remaining input would act on. The next flush stops the session.
+  for (std::size_t count = 0; count < kInputBatchLimit && !stopping_ && !renderer_.render_failed(); ++count)
   {
     // Process a published final result before decoding more keys: settling the run in service_application_updates
     // requests another input service. Closing an unfinished run still decodes and discards input in the active handler;
@@ -698,8 +646,9 @@ void TuiSession::start()
 {
   // Establish one initial frame before the first wait. Later ordinary changes share
   // the flush paint boundary; terminal handoffs remain synchronous.
-  if (mermaid_presentation_.service_if_changed() == MermaidServiceOutcome::RenderFailed || !renderer_.paint_for_handoff())
-    request_stop();
+  // A failed paint is latched by the renderer; the first flush then stops the session.
+  static_cast<void>(mermaid_presentation_.service_if_changed());
+  static_cast<void>(renderer_.paint_for_handoff());
   // Input that arrived while the terminal was initialized (the startup replay queue, the keyboard negotiation buffer)
   // does not make the terminal descriptor readable.
   request_terminal_input_service();
@@ -759,24 +708,18 @@ void TuiSession::subagents_changed()
 {
   if (stopping_ || terminal_closing_)
     return;
-  // A false return of request_render means an already latched paint failure; stop the session for it here.
-  if (subagents_dialog_.refresh() && !renderer_.request_render())
-    request_stop();
+  if (subagents_dialog_.refresh())
+    renderer_.request_render();
 }
 
-// Runs inside TuiTimeoutHandler::expire, as the callback of the frame timer: see TuiPaintFailure for why a failure is thrown.
+// Runs inside TuiTimeoutHandler::expire, as the callback of the frame timer.
+// A failed paint is latched by the renderer; the flush that follows expire then stops the session (see service_control).
 void TuiSession::paint_due_frame()
 {
   // A stopping session paints nothing anymore; a closing one only drains its final input.
   if (stopping_ || terminal_closing_)
     return;
-  if (!renderer_.paint_ready_frame())
-    throw TuiPaintFailure{};
-}
-
-void TuiSession::frame_paint_failed()
-{
-  request_stop();
+  renderer_.paint_ready_frame();
 }
 
 // Keep the phases together: feature helpers must not secretly perform a second turn.

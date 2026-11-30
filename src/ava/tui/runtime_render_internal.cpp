@@ -412,15 +412,14 @@ void RuntimeRenderer::reset_for_session_transition()
   wheel_governor_.reset();
 }
 
-bool RuntimeRenderer::render()
+void RuntimeRenderer::render()
 {
   if (frame_scheduler_.failed())
-    return false;
+    return;
   frame_scheduler_.request(FrameRenderKind::Full, std::chrono::steady_clock::now());
   pending_thaw_ = true;
   // Paint in the next turn of the event loop, without waiting for the frame deadline.
   frame_scheduler_.expedite();
-  return true;
 }
 
 bool RuntimeRenderer::paint_for_handoff()
@@ -506,21 +505,20 @@ bool RuntimeRenderer::render_full(bool freeze_transcript_layout)
   return wrote;
 }
 
-bool RuntimeRenderer::request_render(FrameRenderKind kind)
+void RuntimeRenderer::request_render(FrameRenderKind kind)
 {
   frame_scheduler_.request(kind, std::chrono::steady_clock::now());
-  return !frame_scheduler_.failed();
 }
 
-bool RuntimeRenderer::paint_ready_frame()
+void RuntimeRenderer::paint_ready_frame()
 {
   if (frame_scheduler_.failed())
-    return false;
+    return;
   // An urgent render keeps its existing end-of-batch priority. Ordinary
   // requests become paintable by time, without another timer-dispatch turn.
   auto const kind = pending_thaw_ ? frame_scheduler_.take_pending() : frame_scheduler_.take_due(std::chrono::steady_clock::now());
   if (kind == FrameRenderKind::None)
-    return true;
+    return;
   auto const freeze_transcript_layout = !std::exchange(pending_thaw_, false);
   // The frame was consumed (stopping its timer) before terminal output, so a later invalidation starts a fresh
   // pending frame; then latch failure.
@@ -528,7 +526,6 @@ bool RuntimeRenderer::paint_ready_frame()
   frame_scheduler_.paint_completed(std::chrono::steady_clock::now(), succeeded);
   if (!succeeded)
     stop_after_paint_failure();
-  return succeeded;
 }
 
 bool RuntimeRenderer::render_failed() const

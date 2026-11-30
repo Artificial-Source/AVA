@@ -25,9 +25,7 @@ enum class BranchSummaryOutcome
   // The modal finished or prepare failed. A successfully prepared operation restores its prior list.
   Settled,
   // Modal cleanup permits the requested exit and closes the selector; app teardown still joins work.
-  ExitReady,
-  // The renderer reports a known failure when a frame is requested; Session must shut down.
-  RenderFailed
+  ExitReady
 };
 
 // TUI-thread cancellation intent; neither choice synchronously joins the backend worker.

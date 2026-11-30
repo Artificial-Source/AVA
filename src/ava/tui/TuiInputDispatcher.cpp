@@ -1,5 +1,4 @@
-// Applies modal priority to decoded input and adapts legacy optional paint results
-// to the session's explicit handled/exit/failure outcomes.
+// Applies modal priority to decoded input and adapts legacy handlers that only report whether they consumed it.
 #include "sys.h"
 #include "TuiInputDispatcher.h"
 #include "runtime_input_internal.h"
@@ -26,10 +25,7 @@ TuiInputOutcome TuiInputDispatcher::dispatch(runtime_input::RuntimeInput const& 
 TuiInputDispatcher::Handler TuiInputDispatcher::event_handler(EventHandler handler)
 {
   return [handler = std::move(handler)](runtime_input::RuntimeInput const& input) {
-    auto const outcome = handler(input.event);
-    if (!outcome)
-      return TuiInputOutcome::Pass;
-    return *outcome ? TuiInputOutcome::Handled : TuiInputOutcome::Exit;
+    return handler(input.event) ? TuiInputOutcome::Handled : TuiInputOutcome::Pass;
   };
 }
 

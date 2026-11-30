@@ -22,16 +22,13 @@ class RuntimePresentationState;
 class RuntimeRenderer;
 class TranscriptSearchController;
 
-// TUI-thread application-stage result; session control distinguishes a changed projection from latched renderer
-// failure.
+// TUI-thread application-stage result: whether the accepted diagram projection changed.
 enum class MermaidServiceOutcome
 {
   // No accepted presentation changed, so service adds no frame invalidation.
   Unchanged,
-  // Accepted diagram projection changed and a full frame was successfully requested.
-  Changed,
-  // Projection changed but renderer failure prevented its frame request.
-  RenderFailed
+  // Accepted diagram projection changed and a full frame was requested.
+  Changed
 };
 
 // Session-owned TUI-thread reconciliation of retained fences and accepted output.

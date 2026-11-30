@@ -133,6 +133,14 @@ Value join_released_worker(std::future<Value>& worker, char const* label)
   return worker.get();
 }
 
+// Request an urgent full frame of renderer and paint it now; returns whether painting succeeded.
+bool paint_now(ava::tui::RuntimeRenderer& renderer)
+{
+  renderer.render();
+  renderer.paint_ready_frame();
+  return !renderer.render_failed();
+}
+
 // Normal submissions retire in the same complete() call that consumes their
 // published result. Real notifications/timers drive retries instead of a spin.
 std::optional<ava::tui::ActiveRunOutcome> complete_active_run_for_test(ava::tui::ActiveRun& active_run, EventLoopFixture& event_loop)
@@ -144,8 +152,7 @@ std::optional<ava::tui::ActiveRunOutcome> complete_active_run_for_test(ava::tui:
   while (!deadline.expired && !loop_wait_failed(event_loop))
   {
     tui_timeout_handler.expire(ava::tui::TuiTimeoutHandler::Clock::now());
-    if (active_run.consume() == ava::tui::RuntimeEventDrainResult::RenderFailed)
-      break;
+    active_run.consume();
     bool const completion_published = !active_run.accepts_input();
     auto outcome = active_run.complete();
     expect(!completion_published || outcome.has_value(), "a published completion settles in one call without a finalizing turn");
@@ -290,7 +297,7 @@ bool test_transcript_search_controller_tail_refresh_avoids_full_layout()
 
   // Drive the session's scheduled paint path after the modal handoff has
   // established the underlying geometry that this detached frame must preserve.
-  auto const scheduled = renderer.request_render(ava::tui::FrameRenderKind::Full);
+  renderer.request_render(ava::tui::FrameRenderKind::Full);
   // The real frame timer must wake this wait. A separate fallback makes a lost
   // registration fail the test instead of blocking forever.
   LoopWaitDeadline deadline;
@@ -299,10 +306,10 @@ bool test_transcript_search_controller_tail_refresh_avoids_full_layout()
   event_loop.wait(LoopWait::Block);
   event_loop.tui_timeout_handler().expire(ava::tui::TuiTimeoutHandler::Clock::now());
   timeout.force_idle();
-  auto const flushed = renderer.paint_ready_frame();
+  renderer.paint_ready_frame();
   auto const after_flush = controller.diagnostics();
   auto const scheduled_render_passed =
-      scheduled && !deadline.expired && !loop_wait_failed(event_loop) && flushed && !renderer.render_failed() &&
+      !deadline.expired && !loop_wait_failed(event_loop) && !renderer.render_failed() &&
       renderer.prepared_transcript_layout().layout_build_count == full_layout_builds && renderer.prepared_transcript_layout().width == 141 &&
       renderer.transcript().has_deferred_update() && after_flush.authoritative_mutation_item_render_count == after.authoritative_mutation_item_render_count &&
       after_flush.projection_build_count == after.projection_build_count && after_flush.layout_position_visit_count == after.layout_position_visit_count &&
@@ -404,7 +411,7 @@ bool test_changed_session_snapshot_resets_presentation()
   presentation.publish_activity_item({.id = "activity-old", .label = "tool", .detail = "new live activity while detached"});
   // The open output/search modal freezes the prepared transcript. This frame
   // publishes the count/sidebar without consuming the deferred anchor under test.
-  bool const detached_frame = renderer.render() && renderer.paint_ready_frame();
+  bool const detached_frame = paint_now(renderer);
   auto const& detached_sidebar = presentation.screen().sidebar;
   bool const detached_state_seeded = count_waited_for_paint && detached_frame && renderer.transcript().scroll_offset() == 3 &&
                                      presentation.screen().transcript_new_output_count == 2 && detached_sidebar && detached_sidebar->activity.size() == 1 &&
@@ -452,7 +459,7 @@ bool test_changed_session_snapshot_resets_presentation()
   // Re-scroll before the first new-session frame. Painting at live tail would
   // repair a broken frozen-sidebar/count reset and conceal the regression.
   navigation.scroll_up(3);
-  bool const reset_probe_painted = renderer.render() && renderer.paint_ready_frame();
+  bool const reset_probe_painted = paint_now(renderer);
   auto const& reset_sidebar = presentation.screen().sidebar;
   bool const detached_reset_observed = reset_probe_painted && renderer.transcript().scroll_offset() > 0 &&
                                        presentation.screen().transcript_new_output_count == 0 && reset_sidebar && reset_sidebar->activity.size() == 1 &&
@@ -531,7 +538,7 @@ bool test_changed_session_snapshot_resets_presentation()
   presentation.publish_command_output(std::nullopt);
   active_select_list.close();
   draft_state.reset_draft();
-  bool const selection_frame = renderer.render() && renderer.paint_ready_frame();
+  bool const selection_frame = paint_now(renderer);
   auto const selection_geometry = ava::tui::detail::transcript_body_screen_geometry(presentation.screen());
   auto const& selection_layout = renderer.prepared_transcript_layout().layout;
   auto const selection_row = selection_layout.content_starts.empty() ? std::size_t{1} : selection_layout.content_starts.front() + 1;
@@ -696,7 +703,7 @@ bool test_active_run_session_transition_discards_prior_session_events()
                                                       transcript_search, subagents_dialog, active_select_list, settings_dialog, session_selector);
   // Exercise the production history boundary now that lifecycle no longer owns the editor.
   auto const submitted = submit_controller.submit(std::string("OLD SUBMITTED PROMPT"));
-  if (!ava::tests::require(submitted == ava::tui::RuntimeSubmitDisposition::ContinueLoop && active_run.active(), "start the old-session active submission"))
+  if (!ava::tests::require(submitted && active_run.active(), "start the old-session active submission"))
     return false;
   auto const outcome = complete_active_run_for_test(active_run, event_loop);
   if (!outcome)
@@ -716,7 +723,8 @@ bool test_active_run_session_transition_discards_prior_session_events()
 
   queues_enabled = false;
   retained_prompt_case = true;
-  if (!ava::tests::require(active_run.start("PROMPT SUBMISSION"), "start a submission with a pending question"))
+  active_run.start("PROMPT SUBMISSION");
+  if (!ava::tests::require(active_run.active(), "start a submission with a pending question"))
     return false;
   draft_state.replace_draft("retained draft", 14);
   // Do not consume here: retained input must perform the claim itself.
@@ -740,7 +748,8 @@ bool test_active_run_session_transition_discards_prior_session_events()
   retained_prompt_case = false;
   quit_requested = true;
   frontend.seed_committed_todos({{.id = "quit-hidden", .content = "QUIT MUST NOT REFRESH", .status = ava::agent::TodoStatus::Pending}});
-  if (!ava::tests::require(active_run.start("/exit"), "start a subsequent quit submission on the same active owner"))
+  active_run.start("/exit");
+  if (!ava::tests::require(active_run.active(), "start a subsequent quit submission on the same active owner"))
     return false;
   auto const quit_outcome = complete_active_run_for_test(active_run, event_loop);
   expect(quit_outcome && quit_outcome->break_loop() && !renderer.render_failed() && presentation.sidebar().todos.size() == 1 &&
@@ -750,7 +759,8 @@ bool test_active_run_session_transition_discards_prior_session_events()
   queues_enabled = true;
   finish_called = false;
   finish_throws = true;
-  if (!active_run.start("SHUTDOWN CALLBACK"))
+  active_run.start("SHUTDOWN CALLBACK");
+  if (!active_run.active())
     return false;
   static_cast<void>(active_run.shutdown());
   bool const cleanup_completed = finish_called && !active_run.active() && !presentation.screen().processing;
@@ -813,7 +823,8 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
       // Declare after ActiveRun so every return or exception opens the worker's
       // gate before ActiveRun destruction can join it. once() prevents duplicate release.
       auto release_run = at_scope_end([finish = &finish_run] { finish->set_value(); });
-      if (!active_run.start("/plugin run demo choose {}"))
+      active_run.start("/plugin run demo choose {}");
+      if (!active_run.active())
         return false;
       bool const endpoint_ready = endpoint_future.wait_until(ava::tests::now_plus_seconds(2)) == std::future_status::ready;
       if (!ava::tests::require(endpoint_ready, "active worker publishes its plugin endpoint before waiting"))
@@ -940,7 +951,8 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
                                  attachments, context);
   // Every early return releases the provider before ActiveRun's destructor joins it.
   auto release_run = at_scope_end([finish = &finish_run] { finish->set_value(); });
-  if (!ava::tests::require(active_run.start("/plugin run demo choose {}"), "start held run for prompt completion wake"))
+  active_run.start("/plugin run demo choose {}");
+  if (!ava::tests::require(active_run.active(), "start held run for prompt completion wake"))
     return false;
   // start installs an inbox audit sink. Disable it afterward so an audit event
   // cannot supply the notification that this regression is intended to require.
@@ -1019,8 +1031,8 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
   timeout.start(std::chrono::seconds{2});
   ava::tui::runtime_input::RuntimeInput enter;
   enter.event.key = ava::tui::terminal::Key::Enter;
-  auto const answer = active_run.handle_modal_input(enter);
-  if (!ava::tests::require(answer && *answer && !prompts.has_active() && !active_run.has_pending_updates(),
+  bool const answer = active_run.handle_modal_input(enter);
+  if (!ava::tests::require(answer && !prompts.has_active() && !active_run.has_pending_updates(),
                            "host answer completes without a provider result, audit event or run-stop wake"))
     return false;
   // Do not manually consume, notify, or finish the provider here. Only prompt
@@ -1365,7 +1377,7 @@ bool test_transcript_message_boundary_navigation_and_live_tail_reset()
   navigation.scroll_up(ava::tui::kTranscriptWheelScrollRows);
   auto const wheel_up_offset = renderer.transcript().scroll_offset();
   presentation.publish_activity_item({.id = "wheel-probe", .label = "new live wheel activity"});
-  bool const detached_painted = renderer.render() && renderer.paint_ready_frame();
+  bool const detached_painted = paint_now(renderer);
   bool const wheel_up_detached = detached_painted && wheel_up_offset == ava::tui::kTranscriptWheelScrollRows && presentation.screen().sidebar &&
                                  presentation.screen().sidebar->activity.size() == 1 &&
                                  presentation.screen().sidebar->activity.front().label == "before wheel detachment";
@@ -1375,7 +1387,7 @@ bool test_transcript_message_boundary_navigation_and_live_tail_reset()
   presentation.publish_activity_item({.id = "wheel-probe", .label = "after wheel reattachment"});
   // Use the existing first upward step before a live-tail frame could clear stale state.
   navigation.scroll_up(ava::tui::kTranscriptWheelScrollRows);
-  bool const reattached_painted = renderer.render() && renderer.paint_ready_frame();
+  bool const reattached_painted = paint_now(renderer);
   bool const wheel_reverse_reattached = wheel_reverse_at_tail && reattached_painted && presentation.screen().transcript_new_output_count == 0 &&
                                         presentation.screen().sidebar && presentation.screen().sidebar->activity.size() == 1 &&
                                         presentation.screen().sidebar->activity.front().label == "after wheel reattachment";
@@ -1948,9 +1960,7 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
   ava::tui::RuntimeSubmitController submit_controller(presentation, draft_state, renderer, navigation, action_controller, active_run, prompt_stash,
                                                       transcript_search, subagents_dialog, active_select_list, settings_dialog, session_selector);
 
-  auto continued = [&renderer](ava::tui::RuntimeSubmitDisposition disposition) {
-    return disposition == ava::tui::RuntimeSubmitDisposition::ContinueLoop && !renderer.render_failed();
-  };
+  auto continued = [&renderer](bool consumed) { return consumed && !renderer.render_failed(); };
 
   presentation.refresh_after_backend_action();
   bool const settings_not_read_by_snapshot = project_trust_reads == 0;

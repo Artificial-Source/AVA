@@ -127,10 +127,10 @@ bool ActiveRun::refresh_plugin_surface_fit()
   return plugin_ui_.cancel_unfittable_surfaces();
 }
 
-bool ActiveRun::render()
+void ActiveRun::render()
 {
   static_cast<void>(refresh_plugin_surface_fit());
-  return renderer_.render();
+  renderer_.render();
 }
 
 void ActiveRun::submit_worker(TuiFrontEnd const& frontend, std::shared_ptr<ActiveRunInbox> inbox, std::string submitted, TuiSubmitContext context)
@@ -153,12 +153,12 @@ void ActiveRun::submit_worker(TuiFrontEnd const& frontend, std::shared_ptr<Activ
   inbox->publish_result(std::move(final_result));
 }
 
-bool ActiveRun::start(std::string submitted)
+void ActiveRun::start(std::string submitted)
 {
   // Finish or shut down the previous submission before starting another one.
   ASSERT(!active());
   if (active())
-    return false;
+    return;
   operation_.emplace();
   operation_->submitted = std::move(submitted);
   operation_->is_command_submission = operation_->submitted.starts_with('/') || shell_helper_submission(operation_->submitted);
@@ -189,11 +189,7 @@ bool ActiveRun::start(std::string submitted)
     prompt_coordinator_.set_audit_sink(operation_->inbox->event_sink());
     operation_->turn_started_at = std::chrono::steady_clock::now();
     presentation_state_.publish_run_frame(true, std::nullopt, operation_->is_command_submission ? "running command..." : "thinking...");
-    if (!render())
-    {
-      shutdown();
-      return false;
-    }
+    render();
     // Request the initial processing frame before accepting prompts and launching work.
     // The catch path retires any partially constructed operation through shutdown.
     prompt_coordinator_.open_admission();
@@ -221,7 +217,6 @@ bool ActiveRun::start(std::string submitted)
         "tui_submit", std::bind_front(&ActiveRun::submit_worker, std::cref(frontend_), operation_->inbox, operation_->submitted, std::move(context)));
     spinner_.start(snapshot.spinner_frame);
     spinner_active_ = true;
-    return true;
   }
   catch (...)
   {
@@ -281,7 +276,7 @@ bool ActiveRun::stop_requested() const
   return active() && operation_->inbox && operation_->inbox->stop_requested();
 }
 
-bool ActiveRun::request_stop()
+void ActiveRun::request_stop()
 {
   auto const newly_requested = operation_->inbox->request_stop();
   plugin_ui_.cancel_active();
@@ -292,7 +287,7 @@ bool ActiveRun::request_stop()
     presentation_state_.publish_status("stop requested");
     upsert_stopping_activity();
   }
-  return renderer_.request_render();
+  renderer_.request_render();
 }
 
 void ActiveRun::request_close_after_submit()
@@ -303,16 +298,16 @@ void ActiveRun::request_close_after_submit()
   prompt_coordinator_.fail_pending_requests();
 }
 
-bool ActiveRun::cancel(ActiveRunCancel reason)
+void ActiveRun::cancel(ActiveRunCancel reason)
 {
   if (!active())
-    return true;
+    return;
   // Resolve a ready question automatically before publishing control cancellation.
   static_cast<void>(prompt_coordinator_.cancel_active(reason == ActiveRunCancel::Stop ? PromptCancelReason::RunStop : PromptCancelReason::RunClose));
   if (reason == ActiveRunCancel::Stop)
-    return request_stop();
-  request_close_after_submit();
-  return true;
+    request_stop();
+  else
+    request_close_after_submit();
 }
 
 void ActiveRun::before_prompt()
@@ -336,15 +331,14 @@ void ActiveRun::service_prompt()
     static_cast<void>(prompt_coordinator_.start_pending(std::bind_front(&ActiveRun::stop_requested, this), std::bind_front(&ActiveRun::before_prompt, this)));
 }
 
-bool ActiveRun::apply_prompt_outcome(PromptServiceOutcome outcome)
+void ActiveRun::apply_prompt_outcome(PromptServiceOutcome outcome)
 {
   if (outcome != PromptServiceOutcome::RequestRunStop)
-    return true;
+    return;
   // Escape keeps the permission request held until stop is visible to the worker.
   // Complete it only after the input callback has returned, avoiding reentrancy.
-  auto const rendered = request_stop();
+  request_stop();
   static_cast<void>(prompt_coordinator_.cancel_active(PromptCancelReason::RunStop));
-  return rendered;
 }
 
 bool ActiveRun::plugin_host_modal_conflict() const
@@ -357,15 +351,16 @@ bool ActiveRun::plugin_host_modal_conflict() const
          path_completion_palette_visible(snapshot.input, snapshot.input_cursor, snapshot.file_references, snapshot.path_completion_force_active);
 }
 
-bool ActiveRun::poll_plugin_ui()
+void ActiveRun::poll_plugin_ui()
 {
   // Host prompts own input until their callbacks retire. Keep plugin requests
   // queued (and any visible modal intact) so they can resume after the prompt.
   if (prompt_coordinator_.has_active())
-    return true;
+    return;
   auto const geometry_changed = refresh_plugin_surface_fit();
   auto const polled = plugin_ui_.poll(plugin_host_modal_conflict());
-  return (!geometry_changed && !polled.changed) || renderer_.request_render();
+  if (geometry_changed || polled.changed)
+    renderer_.request_render();
 }
 
 void ActiveRun::publish_spinner_frame(std::size_t frame)
@@ -375,72 +370,80 @@ void ActiveRun::publish_spinner_frame(std::size_t frame)
   {
     presentation_state_.publish_run_frame(true, frame);
   }
-  // A failed request means painting already failed; the renderer latched that and the next flush stops the session.
   if (!subagents_dialog_.active())
-    static_cast<void>(renderer_.request_render(FrameRenderKind::Footer));
+    renderer_.request_render(FrameRenderKind::Footer);
 }
 
-RuntimeEventDrainResult ActiveRun::consume(std::size_t max_events)
+void ActiveRun::consume(std::size_t max_events)
 {
   if (!active())
-    return RuntimeEventDrainResult::NoEvents;
-  if (renderer_.render_failed())
-    return RuntimeEventDrainResult::RenderFailed;
+    return;
   service_prompt();
-  if (!poll_plugin_ui())
-    return RuntimeEventDrainResult::RenderFailed;
+  poll_plugin_ui();
   // Keep provider events queued while a host prompt is visible. TUI callbacks may
   // borrow worker-stack data (for example, QuestionPrompt::auto_resolve); retire
   // them before releasing that worker. Workers never read the prompt view.
   if (prompt_coordinator_.has_active())
-    return RuntimeEventDrainResult::NoEvents;
+    return;
   if (!spinner_active_)
   {
     spinner_.start(presentation_state_.screen().spinner_frame);
     spinner_active_ = true;
   }
-  return drain_events(max_events);
+  drain_events(max_events);
 }
 
-bool ActiveRun::handle_search_input_event(runtime_input::RuntimeInput const& active_input)
+void ActiveRun::handle_search_input_event(runtime_input::RuntimeInput const& active_input)
 {
   using Key = terminal::Key;
   if (active_input.resize)
   {
     transcript_search_.refresh_after_resize();
-    return renderer_.render();
+    renderer_.render();
+    return;
   }
   if ((active_input.event.key == Key::MouseWheelUp || active_input.event.key == Key::MouseWheelDown) && !renderer_.accept_wheel_input(active_input.event.key))
-  {
-    return true;
-  }
-  return transcript_search_.handle_input(active_input.event).value_or(true);
+    return;
+  // Search owns every key while it is open, also one it does not handle.
+  static_cast<void>(transcript_search_.handle_input(active_input.event));
 }
 
-std::optional<bool> ActiveRun::handle_modal_input(runtime_input::RuntimeInput const& input)
+bool ActiveRun::handle_modal_input(runtime_input::RuntimeInput const& input)
 {
   if (!active() || operation_->close_after_submit)
     return true;
   // An active host prompt receives the retained key before plugin or search routing.
-  // Returning a value prevents ordinary active-input stages from seeing it.
+  // Returning true prevents ordinary active-input stages from seeing it.
   if (prompt_coordinator_.has_active())
   {
-    auto const outcome = prompt_coordinator_.handle_input(input);
-    return apply_prompt_outcome(outcome);
+    apply_prompt_outcome(prompt_coordinator_.handle_input(input));
+    return true;
   }
   auto const& snapshot = presentation_state_.screen();
   if (snapshot.plugin_ui_modal)
   {
     auto const geometry_changed = input.event.key != terminal::Key::CtrlC && refresh_plugin_surface_fit();
     if (input.resize)
-      return renderer_.render();
+    {
+      renderer_.render();
+      return true;
+    }
     if (geometry_changed)
-      return renderer_.request_render();
+    {
+      renderer_.request_render();
+      return true;
+    }
     auto const outcome = plugin_ui_.handle_input(input.event);
     if (outcome == TuiPluginUiInputResult::RequestStop)
-      return request_stop();
+    {
+      request_stop();
+      return true;
+    }
     if (outcome == TuiPluginUiInputResult::Redraw)
-      return renderer_.request_render();
+    {
+      renderer_.request_render();
+      return true;
+    }
     if (outcome == TuiPluginUiInputResult::Handled)
       return true;
   }
@@ -448,17 +451,15 @@ std::optional<bool> ActiveRun::handle_modal_input(runtime_input::RuntimeInput co
   {
     // This binding is synchronous: the coordinator chooses a queued prompt or
     // search under its mutex, then unlocks before invoking either callback.
-    auto const outcome = prompt_coordinator_.dispatch_search_input_with_prompt_precedence(std::bind_front(&ActiveRun::handle_search_input_event, this, input),
-                                                                                          std::bind_front(&ActiveRun::stop_requested, this),
-                                                                                          std::bind_front(&ActiveRun::before_prompt, this));
-    return outcome != SearchInputPromptDispatchResult::InputFailed;
+    static_cast<void>(prompt_coordinator_.dispatch_search_input_with_prompt_precedence(std::bind_front(&ActiveRun::handle_search_input_event, this, input),
+                                                                                       std::bind_front(&ActiveRun::stop_requested, this),
+                                                                                       std::bind_front(&ActiveRun::before_prompt, this)));
+    return true;
   }
   // Check again for a prompt queued after earlier service. If one starts, discard
   // the old key because it was decoded for a different view.
   auto const prompt = prompt_coordinator_.start_pending(std::bind_front(&ActiveRun::stop_requested, this), std::bind_front(&ActiveRun::before_prompt, this));
-  if (prompt != PromptServiceOutcome::None)
-    return true; // Discard the retained key; it never answers the newly opened prompt.
-  return std::nullopt;
+  return prompt != PromptServiceOutcome::None; // Discard the retained key; it never answers the newly opened prompt.
 }
 
 bool ActiveRun::accepts_input() const
@@ -537,8 +538,7 @@ std::optional<ActiveRunOutcome> ActiveRun::complete()
     // transcript with command events matching the backend's ordinary-turn IDs.
     do
     {
-      if (drain_events(256) == RuntimeEventDrainResult::RenderFailed)
-        break;
+      drain_events(256);
     }
     while (operation_->inbox->has_pending());
     if (!session_changed)
@@ -560,8 +560,7 @@ std::optional<ActiveRunOutcome> ActiveRun::complete()
     }
     // Capture the final decision while operation flags still exist. Retirement below
     // can then destroy all per-run values without losing completion failure evidence.
-    // After a paint failure (latched by the renderer) there is nothing left to present: just close the session.
-    auto const outcome = renderer_.render_failed() || operation_->completion_failed ? exit_outcome() : settle_completion(result, session_changed);
+    auto const outcome = operation_->completion_failed ? exit_outcome() : settle_completion(result, session_changed);
     retire_operation();
     return outcome;
   }
@@ -647,7 +646,7 @@ ActiveRunOutcome ActiveRun::shutdown() noexcept
   return outcome;
 }
 
-RuntimeEventDrainResult ActiveRun::drain_events(std::size_t max_events)
+void ActiveRun::drain_events(std::size_t max_events)
 {
   // Reduce before updating the transcript: command events can update the sidebar
   // even while conversation text awaits the backend's ordinary-turn request IDs.
@@ -658,11 +657,12 @@ RuntimeEventDrainResult ActiveRun::drain_events(std::size_t max_events)
   if (!projection)
   {
     if (batch.empty())
-      return RuntimeEventDrainResult::NoEvents;
+      return;
     {
       apply_non_transcript_event_authority();
     }
-    return renderer_.request_render() ? RuntimeEventDrainResult::UpdatedNoRender : RuntimeEventDrainResult::RenderFailed;
+    renderer_.request_render();
+    return;
   }
   if (operation_->is_command_submission)
   {
@@ -684,10 +684,10 @@ RuntimeEventDrainResult ActiveRun::drain_events(std::size_t max_events)
     renderer_.complete_transcript_update(update, capped.item_index_shift, batch.size());
   }
   if (subagents_dialog_.active() && !snapshot.permission_prompt && !snapshot.question_prompt)
-    return RuntimeEventDrainResult::UpdatedNoRender;
+    return;
   if (renderer_.transcript().scroll_offset() > 0 && !snapshot.permission_prompt && !snapshot.question_prompt && !snapshot.select_list)
-    return RuntimeEventDrainResult::UpdatedNoRender;
-  return renderer_.request_render() ? RuntimeEventDrainResult::UpdatedNoRender : RuntimeEventDrainResult::RenderFailed;
+    return;
+  renderer_.request_render();
 }
 ActiveRunOutcome ActiveRun::settle_completion(TuiSubmitResult const& result, bool session_changed)
 {
@@ -780,8 +780,8 @@ ActiveRunOutcome ActiveRun::settle_completion(TuiSubmitResult const& result, boo
   }
   presentation_state_.publish_run_frame(false, std::nullopt, std::move(final_status));
   presentation_state_.refresh_prompt_metadata();
-  if (mermaid_.service() == MermaidServiceOutcome::RenderFailed || !render())
-    return exit_outcome();
+  static_cast<void>(mermaid_.service());
+  render();
 
   return operation_->close_after_submit || result.quit ? ActiveRunOutcome::close_session() : ActiveRunOutcome::continue_session();
 }
