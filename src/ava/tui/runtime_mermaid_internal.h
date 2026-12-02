@@ -18,6 +18,7 @@
 namespace ava::tui {
 
 class RuntimePresentationState;
+struct TranscriptChange;
 
 class RuntimeRenderer;
 class TranscriptSearchController;
@@ -123,9 +124,16 @@ class RuntimeMermaidPresentationController final
   // TUI thread: cancel retained pending records and release their source/output; callers decide whether old
   // outstanding slots still need drainage.
   void cancel_all() noexcept;
-  // TUI thread: scan completed fences across the transcript, keep only the newest bounded candidate set,
-  // reuse matching records, then cancel records no longer present.
-  void reconcile(ComposerSnapshot const& snapshot);
+  // TUI thread: bring records_ in line with the transcript of snapshot after change, the transcript change since the last reconcile.
+  //
+  // Only the items from change.changed_from_item_index onward are scanned for completed fences; the records of the items
+  // before it are kept (moved by change.item_index_shift). Keeps only the newest bounded candidate set, reuses matching
+  // records, then cancels the records that are no longer present.
+  // A change from item 0 rescans the whole transcript.
+  // Fences that were left out to stay within the bound are not looked for again until such a full rescan: a change that
+  // removes fences normally replaces the whole transcript, so a change after the unchanged items practically never
+  // leaves room for them.
+  void reconcile(ComposerSnapshot const& snapshot, TranscriptChange const& change);
   // TUI thread: reserve completion bookkeeping before submitting to the bridge; QueueFull awaits a
   // completion wake, rejection leaves fallback.
   void enqueue_waiting() noexcept;
@@ -166,11 +174,6 @@ class RuntimeMermaidPresentationController final
   // TUI-thread last observed session identity; a session change cancels retained records before discovering new
   // ones.
   std::string session_id_;
-  // TUI-thread transcript generation at the end of the last service; a changed generation triggers fence discovery
-  // even without a completion wake.
-  // Empty before the first service and after a session or configuration change: the next service then reconciles,
-  // whatever the generation is.
-  std::optional<std::size_t> observed_transcript_generation_;
   // TUI-thread allocator cursor retained across sessions; it is monotonic until uint64_t wrap.
   // Wrap skips zero but does not check for collisions with retained/outstanding identities.
   std::uint64_t next_identity_ = 1;

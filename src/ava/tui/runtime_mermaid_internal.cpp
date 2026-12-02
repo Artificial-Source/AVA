@@ -114,9 +114,8 @@ void RuntimeMermaidPresentationController::register_wakeup(TuiWakeup wakeup)
 MermaidServiceOutcome RuntimeMermaidPresentationController::service_if_changed()
 {
   auto const completion_ready = completion_ready_->exchange(false, std::memory_order_acq_rel);
-  if (shutdown_ || (!completion_ready && observed_transcript_generation_ == presentation_.screen().transcript_generation &&
-                    session_id_ == presentation_.screen().session_id && config_epoch_ == presentation_.screen().mermaid_config_epoch &&
-                    enabled_ == presentation_.screen().mermaid_enabled))
+  if (shutdown_ || (!completion_ready && !presentation_.has_transcript_change() && session_id_ == presentation_.screen().session_id &&
+                    config_epoch_ == presentation_.screen().mermaid_config_epoch && enabled_ == presentation_.screen().mermaid_enabled))
     return MermaidServiceOutcome::Unchanged;
   return service();
 }
@@ -153,7 +152,7 @@ void RuntimeMermaidPresentationController::cancel_all() noexcept
   records_.clear();
 }
 
-void RuntimeMermaidPresentationController::reconcile(ComposerSnapshot const& snapshot)
+void RuntimeMermaidPresentationController::reconcile(ComposerSnapshot const& snapshot, TranscriptChange const& change)
 {
   // Temporary TUI-thread owned scanned fence awaiting reconciliation. Source/offsets are moved into retained
   // records before candidates are destroyed.
@@ -167,25 +166,51 @@ void RuntimeMermaidPresentationController::reconcile(ComposerSnapshot const& sna
 
     AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
   };
-  // Scan completed fences across the full transcript, then trim the candidate set before reconciling records.
-  // This limits retained records, not peak scan allocation; incomplete streaming fences remain ordinary text.
+  // The records of the unchanged items, moved to their current index. Records are ordered by item index, so these
+  // form one range [first_kept, end_kept) of records_; the records before it belong to evicted items.
+  std::size_t const changed_from = std::min(change.changed_from_item_index, snapshot.transcript.size());
+  auto const current_index = [&change](Record const& record) { return static_cast<std::ptrdiff_t>(record.item_index) + change.item_index_shift; };
+  std::size_t first_kept = 0;
+  while (first_kept < records_.size() && current_index(records_[first_kept]) < 0)
+    ++first_kept;
+  std::size_t end_kept = first_kept;
+  while (end_kept < records_.size() && current_index(records_[end_kept]) < static_cast<std::ptrdiff_t>(changed_from))
+    ++end_kept;
+
+  // Scan the changed items: the fences of the unchanged items are those of the kept records.
+  // Incomplete streaming fences remain ordinary text.
   std::vector<Candidate> candidates;
-  for (std::size_t item_index = 0; item_index < snapshot.transcript.size(); ++item_index)
+  for (std::size_t item_index = changed_from; item_index < snapshot.transcript.size(); ++item_index)
   {
     auto blocks = detail::scan_completed_assistant_mermaid_fences(snapshot.transcript[item_index]);
     for (auto& block : blocks)
       candidates.push_back(Candidate{.item_index = item_index, .block = std::move(block)});
   }
-  if (candidates.size() > detail::kMaxMermaidPresentationEntries)
+
+  // Keep only the newest kMaxMermaidPresentationEntries fences: leave out the oldest kept records first, then the oldest
+  // candidates. This limits retained records, not peak scan allocation.
+  std::size_t const fences = (end_kept - first_kept) + candidates.size();
+  if (fences > detail::kMaxMermaidPresentationEntries)
   {
-    candidates.erase(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(candidates.size() - detail::kMaxMermaidPresentationEntries));
+    std::size_t excess = fences - detail::kMaxMermaidPresentationEntries;
+    std::size_t const left_out_records = std::min(excess, end_kept - first_kept);
+    first_kept += left_out_records;
+    excess -= left_out_records;
+    candidates.erase(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(excess));
+  }
+
+  std::vector<Record> next;
+  next.reserve((end_kept - first_kept) + candidates.size());
+  std::vector<bool> retained(records_.size(), false);
+  for (std::size_t kept = first_kept; kept < end_kept; ++kept)
+  {
+    retained[kept] = true;
+    Record& kept_record = next.emplace_back(std::move(records_[kept]));
+    kept_record.item_index = static_cast<std::size_t>(current_index(kept_record));
   }
 
   // Match stable source/offset identity before allocating requests so item movement does not resubmit work or
   // lose accepted output.
-  std::vector<Record> next;
-  next.reserve(candidates.size());
-  std::vector<bool> retained(records_.size(), false);
   std::size_t previous_item_index = std::numeric_limits<std::size_t>::max();
   std::uint64_t item_identity = 0;
   for (auto& candidate : candidates)
@@ -373,15 +398,17 @@ std::optional<std::size_t> RuntimeMermaidPresentationController::service_project
     session_id_ = snapshot.session_id;
     config_epoch_ = snapshot.mermaid_config_epoch;
     enabled_ = snapshot.mermaid_enabled;
-    // Rediscover the fences of the new session or configuration.
-    observed_transcript_generation_.reset();
   }
 
   // Bring the records in line with the transcript. An unchanged transcript has the fences that the records already describe.
+  // Take the change even when it is not used: a disabled presentation has no records, and enabling it is a configuration change.
+  std::optional<TranscriptChange> change = presentation_.take_transcript_change();
+  if (session_changed || configuration_changed)
+    change = TranscriptChange{};       // The records were canceled: rediscover every fence.
   if (!presentation_enabled())
     cancel_all();
-  else if (observed_transcript_generation_ != snapshot.transcript_generation)
-    reconcile(snapshot);
+  else if (change)
+    reconcile(snapshot, *change);
 
   // Drain canceled/old-session results before submitting more work, so that they release their bridge slots.
   // Disabled presentation must also release those slots.
@@ -409,9 +436,6 @@ std::optional<std::size_t> RuntimeMermaidPresentationController::service_project
     presentation_.publish_mermaid(accepted.empty() ? std::shared_ptr<detail::MermaidTranscriptProjection const>{}
                                                    : std::make_shared<detail::MermaidTranscriptProjection const>(config_epoch_, std::move(accepted)));
   }
-
-  // Record the generation after publishing, so that this controller's own publication does not trigger another reconcile.
-  observed_transcript_generation_ = snapshot.transcript_generation;
 
   return visual_changed ? std::optional{earliest_difference(before, after)} : std::nullopt;
 }

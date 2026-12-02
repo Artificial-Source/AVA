@@ -13,6 +13,7 @@
 #include "ava/tui/runtime_navigation_internal.h"
 #include "ava/tui/runtime_render_internal.h"
 #include "ava/tui/runtime_state_internal.h"
+#include "ava/tui/runtime_transcript_internal.h"
 #include "ava/tui/runtime_transcript_search_internal.h"
 #include "ava/tui/runtime_transcript_selection_internal.h"
 #include "ava/core/UniqueFd.h"
@@ -543,6 +544,79 @@ void test_attached_mermaid_content_change_notifies()
          "after shutdown the presentation no longer notifies the Mermaid wakeup");
 }
 
+// Return a plain transcript item without Mermaid fences.
+ava::tui::TranscriptItem plain_item(std::size_t number)
+{
+  return {.label = "ava", .text = "plain " + std::to_string(number)};
+}
+
+// Protect the change bookkeeping that incremental reconciliation relies on: appended items, leading evictions and
+// whole-transcript replacements each widen the reported change, and taking the change resets it.
+void test_transcript_change_accumulates()
+{
+  B5AttachedMermaidFixture fixture;
+  auto& presentation = fixture.presentation;
+  expect(presentation.take_transcript_change().has_value() && !presentation.take_transcript_change().has_value(),
+         "the setup reported a change, and taking it leaves none");
+  std::size_t const size = presentation.screen().transcript.size();
+  static_cast<void>(presentation.append_transcript(plain_item(0)));
+  static_cast<void>(presentation.append_transcript(plain_item(1)));
+  auto change = presentation.take_transcript_change();
+  expect(change && change->item_index_shift == 0 && change->changed_from_item_index == size, "two appends report the first appended item, without a shift");
+
+  std::vector<ava::tui::TranscriptItem> full;
+  for (std::size_t number = 0; number < ava::tui::kMaxTranscriptItems; ++number)
+    full.push_back(plain_item(number));
+  presentation.publish_transcript(std::move(full));
+  change = presentation.take_transcript_change();
+  expect(change && change->changed_from_item_index == 0, "replacing the transcript reports every item as changed");
+
+  static_cast<void>(presentation.append_transcript(plain_item(1000)));
+  static_cast<void>(presentation.append_transcript(plain_item(1001)));
+  change = presentation.take_transcript_change();
+  expect(change && change->item_index_shift == -2 && change->changed_from_item_index == ava::tui::kMaxTranscriptItems - 2,
+         "appends to a full transcript report the leading evictions as a shift, and the earliest appended item");
+}
+
+// Protect incremental reconciliation: the record of an unchanged item keeps its accepted diagram and follows its item when
+// leading evictions move it, only a new fence is submitted, and an evicted fence is withdrawn.
+void test_incremental_reconcile_follows_shifted_items()
+{
+  B5AttachedMermaidFixture fixture;
+  auto& presentation = fixture.presentation;
+  auto const& snapshot = presentation.screen();
+  std::string const fence = "```mermaid\ngraph TD; A-->B\n```";
+  // A full transcript minus one item, with the fence in the second item.
+  std::vector<ava::tui::TranscriptItem> transcript{plain_item(0), {.label = "ava", .text = fence}};
+  for (std::size_t number = 2; number < ava::tui::kMaxTranscriptItems - 1; ++number)
+    transcript.push_back(plain_item(number));
+  presentation.publish_transcript(std::move(transcript));
+  static_cast<void>(fixture.controller.service_if_changed());
+  if (!ava::tests::require(fixture.state->requests.size() == 1, "the fence is submitted once"))
+    return;
+  fixture.state->completions.push_back({.identity = fixture.state->requests.front().identity, .config_epoch = 1, .accepted = true, .text = "diagram"});
+  fixture.state->notify();
+  static_cast<void>(fixture.controller.service_if_changed());
+  if (!ava::tests::require(
+          snapshot.mermaid_projection && snapshot.mermaid_projection->accepted().size() == 1 && snapshot.mermaid_projection->accepted().front().item_index == 1,
+          "the accepted diagram is presented at the fence's item"))
+    return;
+
+  // Fill the transcript, then append a second fence: that evicts the first item and moves the first fence to index 0.
+  static_cast<void>(presentation.append_transcript(plain_item(998)));
+  static_cast<void>(presentation.append_transcript({.label = "ava", .text = fence + "\n"}));
+  static_cast<void>(fixture.controller.service_if_changed());
+  expect(fixture.state->requests.size() == 2, "only the new fence is submitted; the unchanged one is not submitted again");
+  expect(snapshot.mermaid_projection && snapshot.mermaid_projection->accepted().size() == 1 &&
+             snapshot.mermaid_projection->accepted().front().item_index == 0 && snapshot.mermaid_projection->accepted().front().text == "diagram",
+         "the accepted diagram follows its item to its shifted index");
+
+  // One more append evicts the item of the accepted diagram.
+  static_cast<void>(presentation.append_transcript(plain_item(1000)));
+  static_cast<void>(fixture.controller.service_if_changed());
+  expect(!snapshot.mermaid_projection, "the diagram of an evicted item is withdrawn");
+}
+
 }  // namespace
 
 // Run diagram projection and notification regressions through the TUI owner.
@@ -552,6 +626,8 @@ void run_tui_mermaid_tests()
   test_attached_mermaid_queue_full_does_not_poll();
   test_attached_mermaid_late_notification_lifetime();
   test_attached_mermaid_content_change_notifies();
+  test_transcript_change_accumulates();
+  test_incremental_reconcile_follows_shifted_items();
   test_mermaid_fence_scanner_matrix();
   test_mermaid_fence_scanner_text_model();
   test_projection_rendering_is_nonrecursive_and_shared_by_geometry();

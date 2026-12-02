@@ -248,7 +248,8 @@ subagent coordinator before `run` starts. Then `run` repeats:
    The Mermaid Event (`TuiFrontEnd::mermaid_wakeup`) calls `TuiSession::mermaid_changed`, which services
    `RuntimeMermaidPresentationController`. It is notified by the rendering workers when a diagram finished, and by
    `RuntimePresentationState` when the transcript text, the session or the Mermaid configuration changed;
-   nothing polls the Mermaid presentation.
+   nothing polls the Mermaid presentation. A service looks for fences only in the transcript items that changed since
+   the previous one (`RuntimePresentationState::take_transcript_change`), and keeps the records of the other items.
    Pass input readiness, including hangup and error, to
    `TuiTerminalInputHandler::input_ready`, the terminal-input-pending Event to
    `TuiTerminalInputHandler::input_pending`, and notifications to

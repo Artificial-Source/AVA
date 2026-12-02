@@ -267,7 +267,7 @@ void RuntimePresentationState::reset_session_projection(bool close_overview)
 {
   snapshot_.transcript.clear();
   ++snapshot_.transcript_generation;
-  content_change_wakeup_.notify();
+  note_transcript_change(0, 0);
   snapshot_.command_output.reset();
   snapshot_.tool_index.clear();
   snapshot_.evicted_tool_index_identities.clear();
@@ -513,18 +513,23 @@ void RuntimePresentationState::publish_transcript(std::vector<TranscriptItem> tr
 {
   snapshot_.transcript = std::move(transcript);
   ++snapshot_.transcript_generation;
-  content_change_wakeup_.notify();
+  note_transcript_change(0, 0);
 }
 std::ptrdiff_t RuntimePresentationState::append_transcript(TranscriptItem item)
 {
   auto const item_index_shift = runtime_transcript::push_transcript(snapshot_, std::move(item));
-  content_change_wakeup_.notify();
+  // The appended item is the last one.
+  note_transcript_change(item_index_shift, snapshot_.transcript.size() - 1);
   return item_index_shift;
 }
 std::ptrdiff_t RuntimePresentationState::append_fallback_outputs(std::vector<std::string> const& output, std::string const& meta)
 {
+  if (output.empty())
+    return 0;
+  auto const size_before = static_cast<std::ptrdiff_t>(snapshot_.transcript.size());
   auto const item_index_shift = runtime_transcript::push_fallback_assistant_outputs(snapshot_, output, meta);
-  content_change_wakeup_.notify();
+  // The first appended item follows the items that were there before, which moved by item_index_shift.
+  note_transcript_change(item_index_shift, static_cast<std::size_t>(std::max(std::ptrdiff_t{0}, size_before + item_index_shift)));
   return item_index_shift;
 }
 CappedTranscriptSnapshotUpdate RuntimePresentationState::publish_run_transcript(ActiveRunEvents& events, std::vector<TranscriptItem> turn)
@@ -537,8 +542,25 @@ CappedTranscriptSnapshotUpdate RuntimePresentationState::publish_run_transcript(
   runtime_transcript::carry_tool_detail_visibility(tools, snapshot_.transcript);
   runtime_transcript::carry_thinking_expansion(thinking, snapshot_.transcript, capped.item_index_shift);
   ++snapshot_.transcript_generation;
-  content_change_wakeup_.notify();
+  // The transcript is the run's baseline, minus its leading evictions, followed by the replaced turn.
+  std::size_t const baseline_size = events.baseline().size();
+  note_transcript_change(capped.item_index_shift, baseline_size > capped.leading_evictions ? baseline_size - capped.leading_evictions : std::size_t{0});
   return capped;
+}
+
+void RuntimePresentationState::note_transcript_change(std::ptrdiff_t item_index_shift, std::size_t changed_from_item_index)
+{
+  if (!transcript_change_)
+    transcript_change_ = TranscriptChange{.item_index_shift = item_index_shift, .changed_from_item_index = changed_from_item_index};
+  else
+  {
+    // The earlier change moves along with the items, and the union of both changed ranges starts at the earliest of them.
+    TranscriptChange& change = *transcript_change_;
+    change.item_index_shift += item_index_shift;
+    std::ptrdiff_t const moved_changed_from = static_cast<std::ptrdiff_t>(change.changed_from_item_index) + item_index_shift;
+    change.changed_from_item_index = std::min(static_cast<std::size_t>(std::max(std::ptrdiff_t{0}, moved_changed_from)), changed_from_item_index);
+  }
+  content_change_wakeup_.notify();
 }
 void RuntimePresentationState::publish_tool(ToolTimelineItem tool, TuiToolIndexOrigin origin)
 {

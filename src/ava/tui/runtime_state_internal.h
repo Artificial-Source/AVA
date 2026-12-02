@@ -152,6 +152,22 @@ struct PendingSessionArchiveAction
   AVA_DEBUG_PRINT_MEMBERS_ON
 };
 
+// Which transcript items changed since a reader last looked (see RuntimePresentationState::take_transcript_change).
+//
+// The items before changed_from_item_index are unchanged, apart from having moved by item_index_shift: an item that
+// was at index i is now at i + item_index_shift, or was evicted when that is negative.
+// Every item from changed_from_item_index onward may have changed, been replaced or be new.
+// A replacement of the whole transcript has changed_from_item_index 0.
+struct TranscriptChange
+{
+  // How far the unchanged items moved; negative after leading evictions.
+  std::ptrdiff_t item_index_shift = 0;
+  // The first item, in current indices, that may differ.
+  std::size_t changed_from_item_index = 0;
+
+  AVA_DEBUG_PRINT_MEMBERS_ON
+};
+
 // Session-owned display storage used only by the TUI thread. Features update it through named
 // operations; renderers borrow const views. Features still own their behavior, and the backend
 // still validates actions. The fully constructed frontend outlives this object. There is no
@@ -384,6 +400,13 @@ class RuntimePresentationState final
   // a published Mermaid projection) do not notify it.
   void set_content_change_wakeup(TuiWakeup wakeup) noexcept { content_change_wakeup_ = std::move(wakeup); }
 
+  // TUI thread: return which transcript items changed since the previous call, and forget that; nullopt when none did.
+  //
+  // The first call reports the whole transcript as changed. There is one reader: the Mermaid presentation.
+  [[nodiscard]] std::optional<TranscriptChange> take_transcript_change() noexcept { return std::exchange(transcript_change_, std::nullopt); }
+  // TUI thread: return true when take_transcript_change would return a change.
+  [[nodiscard]] bool has_transcript_change() const noexcept { return transcript_change_.has_value(); }
+
   // The screen contains prompt/message bodies and must never be debug streamed.
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
@@ -391,6 +414,11 @@ class RuntimePresentationState final
   // TUI thread inside a run publication: merge unseen paths into live sidebar history
   // and retain the newest 50 entries. Inputs are borrowed only during the merge.
   void merge_modified_files(std::vector<SidebarModifiedFile> const& files);
+  // TUI thread after a change of the transcript text: merge it into transcript_change_ and notify content_change_wakeup_.
+  //
+  // item_index_shift is how far the items before changed_from_item_index moved, and changed_from_item_index is the first
+  // item (in the new indices) that may differ.
+  void note_transcript_change(std::ptrdiff_t item_index_shift, std::size_t changed_from_item_index);
 
   // Owned TUI-thread render DTO; named feature publications are its only external mutation path and nested
   // borrows expire on those mutations.
@@ -399,6 +427,8 @@ class RuntimePresentationState final
   TuiFrontEnd& frontend_;
   // Notified after every change of the transcript text, the session or the Mermaid configuration (see set_content_change_wakeup).
   TuiWakeup content_change_wakeup_;
+  // The transcript items that changed since the last take_transcript_change; initially the whole transcript.
+  std::optional<TranscriptChange> transcript_change_ = TranscriptChange{};
   // TUI-thread generation last accepted for slash commands; absent generation forces reapplication of
   // unversioned delivery.
   std::optional<std::size_t> applied_slash_catalog_generation_;
