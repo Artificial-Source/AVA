@@ -113,7 +113,7 @@ void RuntimeMermaidPresentationController::register_completion_notifier(TuiWakeu
 MermaidServiceOutcome RuntimeMermaidPresentationController::service_if_changed()
 {
   auto const completion_ready = completion_ready_->exchange(false, std::memory_order_acq_rel);
-  if (shutdown_ || (!completion_ready && observed_snapshot_ && observed_transcript_generation_ == presentation_.screen().transcript_generation &&
+  if (shutdown_ || (!completion_ready && observed_transcript_generation_ == presentation_.screen().transcript_generation &&
                     session_id_ == presentation_.screen().session_id && config_epoch_ == presentation_.screen().mermaid_config_epoch &&
                     enabled_ == presentation_.screen().mermaid_enabled))
     return MermaidServiceOutcome::Unchanged;
@@ -372,13 +372,14 @@ std::optional<std::size_t> RuntimeMermaidPresentationController::service_project
     session_id_ = snapshot.session_id;
     config_epoch_ = snapshot.mermaid_config_epoch;
     enabled_ = snapshot.mermaid_enabled;
-    observed_transcript_generation_ = 0;
+    // Rediscover the fences of the new session or configuration.
+    observed_transcript_generation_.reset();
   }
 
-  // Bring the records in line with the transcript.
+  // Bring the records in line with the transcript. An unchanged transcript has the fences that the records already describe.
   if (!presentation_enabled())
     cancel_all();
-  else if (observed_transcript_generation_ != snapshot.transcript_generation || records_.empty())
+  else if (observed_transcript_generation_ != snapshot.transcript_generation)
     reconcile(snapshot);
 
   // Drain canceled/old-session results before submitting more work, so that they release their bridge slots.
@@ -410,7 +411,6 @@ std::optional<std::size_t> RuntimeMermaidPresentationController::service_project
 
   // Record the generation after publishing, so that this controller's own publication does not trigger another reconcile.
   observed_transcript_generation_ = snapshot.transcript_generation;
-  observed_snapshot_ = true;
 
   return visual_changed ? std::optional{earliest_difference(before, after)} : std::nullopt;
 }

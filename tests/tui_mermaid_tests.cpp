@@ -94,6 +94,40 @@ void test_mermaid_fence_scanner_matrix()
          "scanner rejects retained live stream identities while accepting CR line endings and an exact 64-KiB source");
 }
 
+// Protect the scanner's fence-line pre-check: it must find a fence marker that is split over the runs of a text model,
+// look at the text model instead of the plain text when there is one, and treat CR LF as one line break.
+void test_mermaid_fence_scanner_text_model()
+{
+  // "intro", then a fence whose opening and closing backticks are both split over a plain string and a styled span,
+  // so that no single run starts a line with three backticks.
+  ava::tui::Text fenced;
+  bool built = ava::tui::append_string(fenced, "intro").has_value();
+  ava::tui::append_newline(fenced);
+  built =
+      built && ava::tui::append_string(fenced, "``").has_value() && ava::tui::append_span(fenced, "`mermaid", ava::tui::Rendition{.bold = true}).has_value();
+  ava::tui::append_newline(fenced);
+  built = built && ava::tui::append_string(fenced, "graph TD").has_value();
+  ava::tui::append_newline(fenced);
+  built = built && ava::tui::append_string(fenced, "`").has_value() && ava::tui::append_span(fenced, "``", ava::tui::Rendition{.bold = true}).has_value();
+  if (!ava::tests::require(built, "build a text model with a fence split over runs"))
+    return;
+  auto const split_runs = ava::tui::TranscriptItem{.label = "ava", .text = "no fence here", .text_model = fenced};
+  auto const split_blocks = ava::tui::detail::scan_completed_assistant_mermaid_fences(split_runs);
+  expect(split_blocks.size() == 1 && split_blocks.front().source == "graph TD\n",
+         "scanner finds a fence in the text model whose markers are split over runs, whatever the plain text says");
+
+  ava::tui::Text inline_only;
+  if (!ava::tests::require(ava::tui::append_string(inline_only, "inline ```mermaid graph TD```").has_value(), "build a text model with an inline fence marker"))
+    return;
+  auto const model_without_fence = ava::tui::TranscriptItem{.label = "ava", .text = "```mermaid\ngraph TD\n```", .text_model = inline_only};
+  expect(ava::tui::detail::scan_completed_assistant_mermaid_fences(model_without_fence).empty(),
+         "scanner uses the text model, not the plain text, when the item has one");
+
+  auto const crlf = ava::tui::TranscriptItem{.label = "ava", .text = "intro\r\n```mermaid\r\ngraph LR\r\n```\r\n"};
+  auto const crlf_blocks = ava::tui::detail::scan_completed_assistant_mermaid_fences(crlf);
+  expect(crlf_blocks.size() == 1 && crlf_blocks.front().source == "graph LR\r\n", "scanner finds a fence line that follows a CR LF line break");
+}
+
 void test_projection_rendering_is_nonrecursive_and_shared_by_geometry()
 {
   ava::tui::TranscriptItem item{.label = "ava", .text = "intro\n```mermaid\nSOURCE_ONLY-->B\n```\noutro"};
@@ -489,6 +523,7 @@ void run_tui_mermaid_tests()
   test_attached_mermaid_queue_full_does_not_poll();
   test_attached_mermaid_late_notification_lifetime();
   test_mermaid_fence_scanner_matrix();
+  test_mermaid_fence_scanner_text_model();
   test_projection_rendering_is_nonrecursive_and_shared_by_geometry();
   test_runtime_projection_reconciliation_and_stale_fail_closed();
   test_runtime_projection_bounds_cap_and_detached_anchor_geometry();

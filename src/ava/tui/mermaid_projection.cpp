@@ -6,6 +6,7 @@
 #include <cctype>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 namespace ava::tui::detail {
 namespace {
@@ -60,6 +61,64 @@ std::vector<SourceLine> source_lines(std::string_view text)
   return lines;
 }
 
+// Feed chunk, the next part of a text, to the search for a line that starts with three backticks: the only lines that
+// scan_completed_assistant_mermaid_fences looks at. A line break ('\n' or '\r', as source_lines splits) inside chunk
+// starts a new line.
+//
+// leading carries the state from one chunk to the next: the number of backticks that the current line started with so far,
+// or std::string_view::npos when the current line does not start with three backticks. Start a text with leading = 0.
+// Returns true once such a line was found.
+bool find_fence_line(std::string_view chunk, std::size_t& leading)
+{
+  for (;;)
+  {
+    if (leading != std::string_view::npos)
+    {
+      while (!chunk.empty() && chunk.front() == '`')
+      {
+        chunk.remove_prefix(1);
+        if (++leading == 3)
+          return true;
+      }
+      // The line might continue with more backticks in the next chunk.
+      if (chunk.empty())
+        return false;
+      leading = std::string_view::npos;
+    }
+    auto const line_break = chunk.find_first_of("\n\r");
+    if (line_break == std::string_view::npos)
+      return false;
+    chunk.remove_prefix(line_break + 1);
+    leading = 0;
+  }
+}
+
+// Return true when a line of text starts with three backticks; text is the plain text that the scanner would split into lines.
+bool has_fence_line(std::string_view text)
+{
+  std::size_t leading = 0;
+  return find_fence_line(text, leading);
+}
+
+// Return true when a line of to_plain_text(text) starts with three backticks, without building that plain text.
+bool has_fence_line(Text const& text)
+{
+  std::size_t leading = 0;
+  for (auto const& run : text.runs)
+  {
+    if (std::holds_alternative<NewLine>(run))
+    {
+      // to_plain_text writes a '\n' for this run.
+      leading = 0;
+      continue;
+    }
+    std::string_view const chunk = std::holds_alternative<String>(run) ? std::get<String>(run).text : std::get<TextSpan>(run).text;
+    if (find_fence_line(chunk, leading))
+      return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 std::vector<MermaidFenceBlock> scan_completed_assistant_mermaid_fences(TranscriptItem const& item)
@@ -67,7 +126,13 @@ std::vector<MermaidFenceBlock> scan_completed_assistant_mermaid_fences(Transcrip
   if (item.tool || item.label != "ava" || item.append_only_stream || !item.stream_id.empty())
     return {};
 
-  auto const resolved_text = text_empty(item.text_model) ? item.text : to_plain_text(item.text_model);
+  // Without a line that starts with three backticks there is no fence. Most items have none: check that before allocating
+  // the plain text and its lines, because reconcile scans every transcript item each time the transcript changed.
+  bool const uses_text_model = !text_empty(item.text_model);
+  if (uses_text_model ? !has_fence_line(item.text_model) : !has_fence_line(item.text))
+    return {};
+
+  auto const resolved_text = uses_text_model ? to_plain_text(item.text_model) : item.text;
   auto const text = std::string_view(resolved_text);
   auto const lines = source_lines(text);
   std::vector<MermaidFenceBlock> blocks;

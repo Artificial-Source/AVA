@@ -164,11 +164,11 @@ class RuntimeMermaidPresentationController final
   // TUI-thread last observed session identity; a session change cancels retained records before discovering new
   // ones.
   std::string session_id_;
-  // TUI-thread generation last reconciled; a changed generation triggers fence discovery even without a
-  // completion wake.
-  std::size_t observed_transcript_generation_ = 0;
-  // TUI-thread first-service marker, ensuring an initially empty/equal snapshot still receives reconciliation.
-  bool observed_snapshot_ = false;
+  // TUI-thread transcript generation at the end of the last service; a changed generation triggers fence discovery
+  // even without a completion wake.
+  // Empty before the first service and after a session or configuration change: the next service then reconciles,
+  // whatever the generation is.
+  std::optional<std::size_t> observed_transcript_generation_;
   // TUI-thread allocator cursor retained across sessions; it is monotonic until uint64_t wrap.
   // Wrap skips zero but does not check for collisions with retained/outstanding identities.
   std::uint64_t next_identity_ = 1;
