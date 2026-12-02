@@ -1,0 +1,10 @@
+# Temporary placeholder: makes GitHub drop this deleted manifest from its
+# dependency graph (dependabot-core#16140). Removed in the next commit.
+[package]
+name = "ava-config"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
