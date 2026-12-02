@@ -18,18 +18,12 @@ class TuiEventClient;
 class TuiNotificationHandler
 {
  private:
-  //FIXME: this should not be here.
-  TuiSession* session_; // The object that still does the actual work.
-
   // The clients that notified() passes every notification to.
   // A slot is nullptr when its client was unregistered while notified() was iterating; notified() erases it afterwards.
   std::vector<TuiEventClient*> clients_;
   bool dispatching_ = false;    // True while notified() iterates clients_.
 
  public:
-  //FIXME: setting a TuiSession* is a hack. This function should be removed.
-  void set_tui_session(TuiSession* session) { session_ = session; }
-
   // Register client, so that every notification calls client.process().
   //
   // The client must not be registered already, and must be unregistered before it is destroyed.

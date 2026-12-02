@@ -145,12 +145,6 @@ class TerminalBackgroundDetectionGuard
 
 }  // namespace
 
-void TuiFrontEnd::set_tui_session(TuiSession* session)
-{
-  // For now this handler forwards to the session.
-  notification_handler_.set_tui_session(session);
-}
-
 //static
 std::thread::id TuiFrontEnd::s_tui_thread_;
 
@@ -234,7 +228,6 @@ app::ExitCode TuiFrontEnd::run()
     //FIXME: TuiWakeup and TuiSession is *old* code that needs to be replaced.
     TuiWakeup notify_wakeup(event_loop_, notify_event);
     TuiSession session(*this, terminal_context, initial_status_line, timeout_handler_, std::move(notify_wakeup));
-    set_tui_session(&session);
     session.start();
 
     // The only exit of this loop is a termination requested by the application (see terminate()).

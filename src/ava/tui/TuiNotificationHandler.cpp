@@ -33,7 +33,6 @@ void TuiNotificationHandler::unregister_client(TuiEventClient& client)
 
 void TuiNotificationHandler::notified()
 {
-  session_->notified();
   dispatching_ = true;
   // Iterate by index: process() may register or unregister clients, which can reallocate clients_.
   // A client registered during this loop is processed in the same loop.

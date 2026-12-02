@@ -582,11 +582,6 @@ void TuiSession::terminal_signal_received(int UNUSED_ARG(signum))
   request_stop();
 }
 
-void TuiSession::notified()
-{
-  // Notifications carry no payload: flush() checks every producer mailbox.
-}
-
 // The event loop calls this before flush(), so the changed modal is in place before
 // flush() decodes input and paints.
 void TuiSession::branch_summary_changed()

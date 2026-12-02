@@ -45,7 +45,7 @@ class TuiSessionActions;
 // TuiFrontEnd::run owns the event loop and drives this session through its public members,
 // partly via the handlers TuiTerminalInputHandler and TuiNotificationHandler:
 // it calls start() once, then for every wakeup TuiTerminalInputHandler::input_ready, TuiTerminalInputHandler::input_pending,
-// terminal_resized(), terminal_signal_received(), branch_summary_changed(), subagents_changed() and/or notified(), followed by flush(),
+// terminal_resized(), terminal_signal_received(), branch_summary_changed() and/or subagents_changed(), followed by flush(),
 // until the application terminates the loop; and finally shutdown().
 // Timers do not go through this object: TuiTimeoutHandler owns them and runs them just before flush().
 // The one exception is the frame timer of the renderer, which paints through paint_due_frame() when a frame becomes due.
@@ -87,10 +87,6 @@ class TuiSession final : public TuiSessionStopRequest
   // An active run or branch summary is not waited for: shutdown() and the application's teardown cancel and join them.
   // Does nothing when the session is already stopping.
   void terminal_signal_received(int signum);
-  // TUI thread: a producer notified the wakeup token of this session.
-  //
-  // Does nothing for now: flush() checks every producer mailbox.
-  void notified();
   // TUI thread: the branch-summary worker published a new operation state.
   //
   // Reads that state once and updates the summary modal; the following flush() paints it.

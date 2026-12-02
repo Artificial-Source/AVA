@@ -55,10 +55,6 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // Set once by TuiFrontEnd::run.
   static std::thread::id s_tui_thread_;
 
- private:
-  //FIXME: setting a TuiSession* is a hack. This function should be removed.
-  void set_tui_session(TuiSession* session);
-
  public:
   // The `const` interface of these handlers mean "thread-safe", not necessarily const.
   TuiTerminalInputHandler const& terminal_input_handler() /*threadsafe-*/ const { return terminal_input_handler_; }
