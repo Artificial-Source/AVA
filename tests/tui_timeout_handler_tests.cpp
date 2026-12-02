@@ -102,6 +102,49 @@ void test_spinner_preserves_phase_and_skips_missed_ticks()
   expect(frames.frames() == std::vector<std::size_t>{8, 9}, "stopping the spinner retires future phase publication");
 }
 
+// Protect stopping every timer from within a timer callback (as a session stop after a failed frame paint does).
+// TuiTimeoutHandler::expire holds the lock on that callback, so TuiTimeoutHandler::stop must not take it again;
+// a regression deadlocks this test instead of failing an expectation.
+void test_stop_from_timer_callback()
+{
+  EventLoopPipe pipe;
+  if (!ava::tests::require(pipe.valid(), "create stop-from-callback test input pipe"))
+    return;
+  Fixture event_loop(pipe.input());
+  TuiTimeoutHandler& tui_timeout_handler = event_loop.tui_timeout_handler();
+  std::size_t stopping_calls = 0;
+  std::size_t other_calls = 0;
+  bool stop_inside_callback_returned = true;
+  ava::tui::TuiTimer other([&other_calls] { ++other_calls; });
+  // A periodic timer, so that its callback runs in the callback_running_periodic state, which `stop` must end too.
+  // It also restarts itself after stopping everything: that must leave it stopped.
+  ava::tui::TuiTimer stopping;
+  stopping.start(
+      10ms,
+      [&] {
+        ++stopping_calls;
+        tui_timeout_handler.stop();
+        stop_inside_callback_returned = stopping.stop();
+        stopping.start(10ms, true);
+      },
+      true);
+  // Due at the same expiration point, but called after `stopping` because it was started later.
+  other.start(10ms);
+  auto const started = Clock::now();
+  auto const deadline = tui_timeout_handler.expire(started + 1s);
+  expect(stopping_calls == 1 && other_calls == 0 && !deadline,
+         "stopping every timer from a timer callback returns, and no other expired timer is called anymore");
+  expect(!stop_inside_callback_returned, "the timer whose callback stopped every timer stays inside its callback until that returns");
+  expect(stopping.stop() && other.stop(), "every timer is idle once the stopping callback returned");
+  stopping.start(0ms);
+  other.start(0ms);
+  expect(!tui_timeout_handler.expire(started + 2s) && stopping_calls == 1 && other_calls == 0 && !tui_timeout_handler.next_deadline(),
+         "timers that are started after a stop from a timer callback stay stopped");
+  // Destroying the timers here (and force_idle) waits for their callback locks: those must have been released.
+  stopping.force_idle();
+  other.force_idle();
+}
+
 // Protect publication before waiting and retain both notification and input readiness in one result.
 void test_notification_before_wait_and_simultaneous_input()
 {
@@ -194,6 +237,7 @@ void run_tui_timeout_handler_tests()
 {
   run_tui_runtime_owner_tests();
   test_spinner_preserves_phase_and_skips_missed_ticks();
+  test_stop_from_timer_callback();
   test_notification_before_wait_and_simultaneous_input();
   test_hangup_preserves_final_input();
   test_retired_wakeup();

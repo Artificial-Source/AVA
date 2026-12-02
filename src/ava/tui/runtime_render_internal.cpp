@@ -138,11 +138,11 @@ bool FrameScheduler::failed() const
 }
 
 RuntimeRenderer::RuntimeRenderer(std::function<void()> frame_due, RuntimePresentationState& presentation, Composer& composer,
-                                 terminal::Context* terminal_context, std::function<void()> handoff_paint_failed)
+                                 terminal::Context* terminal_context, std::function<void()> paint_failed)
     : presentation_(presentation),
       draft_state_(composer),
       terminal_context_(terminal_context),
-      handoff_paint_failed_(std::move(handoff_paint_failed)),
+      paint_failed_(std::move(paint_failed)),
       // Only the address of autoscroll_timer_ is stored here; it is constructed before anything can start it.
       transcript_(presentation, composer, autoscroll_timer_),
       frame_scheduler_(std::move(frame_due)),
@@ -179,6 +179,8 @@ void RuntimeRenderer::stop_after_paint_failure()
 {
   // Ending the pointer interaction ends a held edge drag, which stops autoscroll_timer_.
   transcript_.cancel_pointer_interaction();
+  if (paint_failed_)
+    paint_failed_();
 }
 
 TranscriptView const& RuntimeRenderer::transcript() const noexcept
@@ -432,11 +434,7 @@ bool RuntimeRenderer::paint_for_handoff()
   auto const succeeded = render_full(false);
   frame_scheduler_.paint_completed(std::chrono::steady_clock::now(), succeeded);
   if (!succeeded)
-  {
     stop_after_paint_failure();
-    if (handoff_paint_failed_)
-      handoff_paint_failed_();
-  }
   return succeeded;
 }
 

@@ -66,9 +66,13 @@ std::optional<TuiTimeoutHandler::Clock::time_point> TuiTimeoutHandler::expire(Cl
     }
     if (opt_callback_w != std::nullopt)
     {
+      // From here until the callback returned, `stop` must not lock the callback of timer again (see TuiRunningTimers::stop_all).
+      active_timer_ = timer;
       // Leave the callback state after the callback returned, also when it throws: the exception then propagates
       // out of `expire`, with timer in the same state as after a normal return.
       auto&& leave_callback = at_scope_end([this, timer, &opt_callback_w]() {
+        // The callback returned.
+        active_timer_ = nullptr;
         // `not_running` writes the current state, that was used to determine if we're running, into this variable.
         timer::State state;
         bool removed = false;

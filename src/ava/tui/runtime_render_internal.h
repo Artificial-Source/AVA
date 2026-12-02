@@ -198,11 +198,10 @@ class RuntimeRenderer final
   //
   // frame_due is called, on the TUI thread from a timer callback, when a requested frame becomes due;
   // it should call paint_ready_frame.
-  // handoff_paint_failed, when not empty, is called on the TUI thread when a paint_for_handoff fails, never from a timer
-  // callback, so that it may stop the session at once. A failed paint_ready_frame does not call it: that runs inside a
-  // timer callback; the owner must check render_failed after the timers expired instead.
+  // paint_failed, when not empty, is called on the TUI thread when a paint fails, so that the owner can stop the session at once.
+  // It is called from paint_for_handoff, or from paint_ready_frame, inside the frame_due timer callback.
   RuntimeRenderer(std::function<void()> frame_due, RuntimePresentationState& presentation, Composer& draft_state, terminal::Context* terminal_context = nullptr,
-                  std::function<void()> handoff_paint_failed = {});
+                  std::function<void()> paint_failed = {});
   // Not copyable or movable: timer callbacks hold this address, and one owner manages caches and frames.
   RuntimeRenderer(RuntimeRenderer const&) = delete;
   RuntimeRenderer& operator=(RuntimeRenderer const&) = delete;
@@ -220,15 +219,15 @@ class RuntimeRenderer final
   void request_render(FrameRenderKind kind = FrameRenderKind::Full);
   // TUI thread, from the frame_due callback: paint the pending frame if it is due, or urgent (render).
   //
-  // A failed paint is latched (see render_failed); does nothing once that happened.
+  // A failed paint is latched (see render_failed) and calls paint_failed; does nothing once that happened.
   void paint_ready_frame();
   // Paint synchronously when a prompt or terminal handoff needs completed output; never call from a timer.
   //
   // Returns false when painting failed, now or before (see render_failed), so that the caller can refrain
-  // from the handoff that needs the user to have seen this frame. A paint that fails now calls handoff_paint_failed.
+  // from the handoff that needs the user to have seen this frame. A paint that fails now calls paint_failed.
   [[nodiscard]] bool paint_for_handoff();
   // TUI thread: whether a paint failed. This latch is never reset: the session stops when it is set
-  // (through handoff_paint_failed, or TuiSession::flush), and shutdown reports a terminal I/O failure.
+  // (through paint_failed), and shutdown reports a terminal I/O failure.
   [[nodiscard]] bool render_failed() const;
   // TUI thread before navigation: update the output count that reserves rows, rebuild as needed, then restore viewport and
   // selection from the same deferred anchor.
@@ -325,7 +324,8 @@ class RuntimeRenderer final
   // Callback of autoscroll_timer_, hence called by the TUI thread: use validated selection geometry to advance one
   // edge-scroll step and invalidate a frame without painting.
   void autoscroll_due();
-  // TUI thread, right after a paint failed: stop what would otherwise keep a closing session busy (edge autoscroll).
+  // TUI thread, right after a paint failed and was latched: stop what would otherwise keep a closing session busy
+  // (edge autoscroll), then call paint_failed_ so that the owner stops the session.
   void stop_after_paint_failure();
 
   // Borrowed session projection, outliving this renderer; only TUI-thread feature publications alter it.
@@ -335,8 +335,8 @@ class RuntimeRenderer final
   // Optional borrowed terminal context for cursor settings; when supplied it outlives the renderer and is
   // touched only on the TUI thread.
   terminal::Context* terminal_context_ = nullptr;
-  // Called on the TUI thread when a paint_for_handoff failed; may be empty.
-  std::function<void()> const handoff_paint_failed_;
+  // Called on the TUI thread when a paint failed; may be empty.
+  std::function<void()> const paint_failed_;
   // Exclusive TUI-thread viewport/selection owner; timers declared later retire before its destruction.
   TranscriptView transcript_;
   // TUI-thread derived matches reused for completion hit-testing and layout; refresh invalidates exposed

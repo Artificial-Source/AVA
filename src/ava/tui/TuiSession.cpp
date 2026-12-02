@@ -525,7 +525,7 @@ void TuiSession::start()
 {
   // Establish one initial frame before the first wait. Later ordinary changes share
   // the flush paint boundary; terminal handoffs remain synchronous.
-  // A failed paint is latched by the renderer; the first flush then stops the session.
+  // A failed paint stops the session at once: the renderer then calls request_stop.
   static_cast<void>(mermaid_presentation_.service_if_changed());
   static_cast<void>(renderer_.paint_for_handoff());
   // Input that arrived while the terminal was initialized (the startup replay queue, the keyboard negotiation buffer)
@@ -573,7 +573,7 @@ void TuiSession::subagents_changed()
 }
 
 // Runs inside TuiTimeoutHandler::expire, as the callback of the frame timer.
-// A failed paint is latched by the renderer; the flush that follows expire then stops the session.
+// A failed paint is latched by the renderer, which then stops the session from within this callback (see request_stop).
 void TuiSession::paint_due_frame()
 {
   // A stopping session paints nothing anymore.
@@ -587,12 +587,6 @@ void TuiSession::flush()
 {
   if (stopping_)
     return;
-  // A failed paint is latched by the renderer (see RuntimeRenderer::render_failed). Nothing can be shown anymore.
-  if (renderer_.render_failed())
-  {
-    request_stop();
-    return;
-  }
   // Whether the active run still has accepted application events left after the bounded consumption below.
   bool application_pending = false;
   if (active_run_controller_.active())

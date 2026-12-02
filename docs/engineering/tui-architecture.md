@@ -209,21 +209,20 @@ subagent coordinator before `run` starts. Then `run` repeats:
    running anymore. Timer callbacks update their feature or request a frame. The frame timer paints:
    it runs while a frame is pending and expires when that frame is due (16 ms after the previous
    paint, or in the next turn for an urgent `render()`); its callback `TuiSession::paint_due_frame`
-   calls `RuntimeRenderer::paint_ready_frame`. A callback can not stop the session, because that
-   stops every timer, including the one whose callback is running. It does not need to either:
-   the renderer latches a failed paint (`RuntimeRenderer::render_failed`), after which it paints and
-   schedules nothing anymore, and the flush that follows stops the session.
+   calls `RuntimeRenderer::paint_ready_frame`. A callback may stop the session: `TuiTimeoutHandler::stop`
+   stops the timer whose callback is running as that callback could itself, so it becomes idle when the
+   callback returns. The renderer latches a failed paint (`RuntimeRenderer::render_failed`), after which
+   it paints and schedules nothing anymore, and stops the session at once from within the frame timer callback.
    Running this before the wait
    also catches timers that expired while the previous events were handled. When nothing
    expired it only looks at the first running timer.
 2. **Flush.** `TuiSession::flush` does the remaining work, for now still by
    checking every mailbox:
-   1. **Control.** Stop the session when the renderer latched a failed paint.
-   2. **Application updates.** Consume up to 256 active-run events, handle completion,
+   1. **Application updates.** Consume up to 256 active-run events, handle completion,
       and update feature presentation. An open host prompt holds provider events,
       Mermaid completions and display-settings reloads until the prompt retires.
       Their pending work stays queued.
-   3. **Left-over work.** When application work remains (a bounded event backlog),
+   2. **Left-over work.** When application work remains (a bounded event backlog),
       notify the session's own wakeup so that the next wait returns immediately.
 
    Flush reads no terminal input and handles no signals: input is serviced only from the

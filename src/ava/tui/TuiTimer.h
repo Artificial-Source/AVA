@@ -127,7 +127,8 @@ class TuiTimeoutHandler;
 //     - call `stop` (returns false) and `get_expiration_point` of that timer,
 //     - take its own callback away with `release_callback`, after calling `stop` when the timer is running;
 //       see there for what that implies,
-//     - construct, start, stop and destroy other timers.
+//     - construct, start, stop and destroy other timers,
+//     - call TuiTimeoutHandler::stop, which stops this timer as if the callback called `stop`.
 //   It may not, because each of these waits until the callback returned, hence would wait forever:
 //     - destroy that timer,
 //     - call its `force_idle`, `wait_until_idle` or `start(interval, callback)`.
@@ -145,8 +146,9 @@ class TuiTimeoutHandler;
 //
 // * Starting a timer, stopping a running one and `get_expiration_point` use TuiTimeoutHandler::instance(), which must exist.
 //   TuiTimeoutHandler::stop, also called by the destructor of TuiTimeoutHandler, stops every running timer as if
-//   `stop` was called on it and returned true. From then on `start` leaves a timer stopped; its callback is never
-//   called anymore. A timer may outlive the TuiTimeoutHandler, but may not be started after it was destroyed.
+//   `stop` was called on it and returned true; except the timer whose callback called it, which becomes idle when
+//   that callback returns. From then on `start` leaves a timer stopped; its callback is never called anymore.
+//   A timer may outlive the TuiTimeoutHandler, but may not be started after it was destroyed.
 //
 // A timer is neither copyable nor movable: TuiTimeoutHandler points to it while it is running.
 //
@@ -321,7 +323,8 @@ class TuiTimer
 
   // Make the timer stay idle: `stop` returns true and `start` does nothing anymore.
   //
-  // Called by TuiRunningTimers::stop_all for every timer that it removes, and for every timer that is started after that.
+  // Called by TuiRunningTimers::stop_all for every timer that it removes, except the one whose callback is being called,
+  // and for every timer that is started after that.
   void terminating(utils::Badge<TuiRunningTimers>)
   {
     state_ = State::Terminating;

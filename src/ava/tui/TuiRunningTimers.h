@@ -91,10 +91,13 @@ class TuiRunningTimers
   // Unless this is the TUI thread, set wakeup to the wakeup of the TUI thread and forget the deadline that it sleeps until.
   void set_wakeup_if_required(TuiWakeup& wakeup);
 
-  // Remove every timer and mark it as terminating, as if TuiTimer::stop was called on it and returned true, and refuse to add timers from now on.
+  // Remove every timer and refuse to add timers from now on. Every timer except active_timer is marked as terminating,
+  // as if TuiTimer::stop was called on it and returned true.
   //
-  // Called by the TUI thread, outside TuiTimeoutHandler::expire, so no callback is being called.
-  void stop_all();
+  // Called by the TUI thread, possibly from a timer callback. active_timer is the timer whose callback TuiTimeoutHandler::expire
+  // is calling, or nullptr when no callback is being called. That timer is only stopped, as its callback may do:
+  // it becomes idle when the callback returns, and `add` marks it as terminating when it is started again.
+  void stop_all(TuiTimer const* active_timer);
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 };

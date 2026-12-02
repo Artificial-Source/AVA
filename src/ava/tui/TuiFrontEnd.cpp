@@ -235,7 +235,6 @@ app::ExitCode TuiFrontEnd::run()
     {
       // Run the timers that are due. This also catches deadlines that passed while the previous events were being handled,
       // before this thread would otherwise go to sleep.
-      // A paint failure of the frame timer is latched by the renderer; the flush below then stops the session.
       std::optional<TuiTimeoutHandler::Clock::time_point> deadline = timeout_handler_.expire(TuiTimeoutHandler::Clock::now());
 
       // FIXME: This is a hack to keep the testsuite working while functionality of the old TuiSession is still being used.

@@ -140,12 +140,23 @@ void TuiRunningTimers::set_wakeup_if_required(TuiWakeup& wakeup)
   wakeup = wakeup_;
 }
 
-void TuiRunningTimers::stop_all()
+void TuiRunningTimers::stop_all(TuiTimer const* active_timer)
 {
   stopped_ = true;
   while (!timers_.empty())
   {
     TuiTimer* timer = timers_.back().timer;
+    if (timer == active_timer)
+    {
+      // This is the TUI thread and the TUI thread is inside the callback of a timer right now (active_timer);
+      // we are being called from the callback of `timer`. TuiTimeoutHandler::expire holds the lock on that callback,
+      // so faking an expiration would deadlock. Stop it normally as the callback may.
+      // That leaves it in state callback_must_idle, which does not touch the running timers;
+      // when the callback returns, `remove` finds it gone already and `leave` makes it idle.
+      timers_.pop_back();
+      static_cast<void>(timer->stop());
+      continue;
+    }
     // Fake an expiration. Do not move a periodic timer to its next period: the timer is removed below.
     std::optional<TuiTimer::callback_ts::wat> opt_callback_w;
     static_cast<void>(timer->expire({}, opt_callback_w));

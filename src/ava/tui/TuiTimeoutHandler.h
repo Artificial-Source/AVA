@@ -57,6 +57,10 @@ class TuiTimeoutHandler
   //---------------------------------------------------------------------------
   // These members may only be accessed by the TUI thread.
 
+  // The timer whose callback `expire` is calling, or nullptr when no callback is being called.
+  // Passed to TuiRunningTimers::stop_all, so that `stop` can be called from that callback: `expire` holds the lock on its callback.
+  TuiTimer const* active_timer_ = nullptr;
+
 #if CW_DEBUG
   // True while `expire` is running, including the callbacks that it calls; used to reject recursive calls.
   bool inside_expire_ = false;
@@ -107,7 +111,9 @@ class TuiTimeoutHandler
   //
   // From now on `expire` and `next_deadline` return nothing, starting a timer leaves it stopped, and nothing
   // wakes the TUI thread for a timer anymore. This can not be undone. Calling it again has no effect.
-  void stop() { running_timers_ts::wat{running_timers_}->stop_all(); }
+  // May be called from a timer callback. That timer is stopped as if its callback called TuiTimer::stop, which returns false
+  // there: it becomes idle when its callback returns, and `start` leaves it stopped from then on.
+  void stop() { running_timers_ts::wat{running_timers_}->stop_all(active_timer_); }
 
   // Call the callbacks of all timers that expired at now, earliest first, then return until when the caller may
   // sleep: the earliest expiration point of the timers that are still running, or nothing when no timer is running.

@@ -24,9 +24,7 @@ class TuiSessionStopRequest
   // TUI thread: stop all further work of this session and ask the application to shut down.
   //
   // The session then stays inert until TuiFrontEnd::run leaves its loop and calls shutdown().
-  // Never call this from a timer callback: that deadlocks. Stopping the timers (TuiTimeoutHandler::stop) takes the callback
-  // lock of every running timer, including the one whose callback is running, which TuiTimeoutHandler::expire holds
-  // until that callback returns.
+  // May be called from a timer callback: see TuiTimeoutHandler::stop.
   void request_stop();
 
   // Return true if request_stop was called.

@@ -72,7 +72,7 @@ class TuiSession final : public TuiSessionStopRequest
 
   // TUI thread, once before the first wait: paint the initial frame.
   //
-  // A paint failure is latched by the renderer; the first flush() then stops the session.
+  // A paint failure stops the session at once.
   // Requests a first service of the terminal input: input captured while the terminal was initialized
   // waits above the descriptor and would otherwise not be read until the user types again.
   void start();
@@ -99,7 +99,7 @@ class TuiSession final : public TuiSessionStopRequest
   void subagents_changed();
   // TUI thread, once after all events of one wakeup were dispatched: process the pending work.
   //
-  // This handles terminal closure, consumes at most 256 events of the active run and settles that run once it published
+  // This consumes at most 256 events of the active run and settles that run once it published
   // its final result, and services the diagram presentation unless a host prompt holds it. It reads no terminal input
   // and never waits.
   // It does not paint: changes request a frame, which the frame timer paints when it becomes due (paint_due_frame).

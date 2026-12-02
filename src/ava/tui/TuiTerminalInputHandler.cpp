@@ -47,8 +47,8 @@ void TuiTerminalInputHandler::input_pending(TuiSessionStopRequest& session, Acti
 bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session, ActiveRun const& active_run_controller, ActiveRunInput& active_run_input,
                                                   TuiInputDispatcher& input_dispatcher, RuntimePromptCoordinator& prompt_coordinator)
 {
-  // A failed handoff paint stops the session at once (also during this batch), so that no input is dispatched that the
-  // user can no longer see the effect of. A failed frame timer paint stops it in the flush that follows the timers.
+  // A failed paint stops the session at once (a handoff paint also during this batch), so that no input is dispatched that
+  // the user can no longer see the effect of.
   for (std::size_t count = 0; count < kInputBatchLimit && !session.is_stopping(); ++count)
   {
     // Process a published final result before decoding more keys: settling the run in TuiSession::flush
