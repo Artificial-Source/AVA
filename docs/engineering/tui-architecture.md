@@ -487,8 +487,8 @@ plugin dialog does not grant access to mutable session or permission state.
    called again restarts its timer with `start(interval)`.
 3. In the callback, mark work due or request a frame, then return.
    For work that calls the frontend or other features, add a service method and
-   call it from `TuiSession::service_presentations` or the appropriate existing
-   application-update owner. See
+   call it from `TuiSession::flush`, next to the diagram presentation service, or from the
+   appropriate existing application-update owner. See
    [BranchSummaryOperation](../../src/ava/tui/BranchSummaryOperation.cpp).
 4. Call `stop` before what the callback uses is destroyed. It returns true when it prevented
    the callback. When it returns false the callback was called or is being called: call

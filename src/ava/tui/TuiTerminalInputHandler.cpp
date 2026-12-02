@@ -51,7 +51,7 @@ bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session
   // user can no longer see the effect of. A failed frame timer paint stops it in the flush that follows the timers.
   for (std::size_t count = 0; count < kInputBatchLimit && !session.is_stopping(); ++count)
   {
-    // Process a published final result before decoding more keys: settling the run in service_application_updates
+    // Process a published final result before decoding more keys: settling the run in TuiSession::flush
     // requests another input service.
     if (active_run_controller.active() && !active_run_controller.accepts_input())
       return false;

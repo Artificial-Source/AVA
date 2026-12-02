@@ -521,37 +521,6 @@ TuiInputOutcome TuiSession::render_input()
   return TuiInputOutcome::Handled;
 }
 
-// Bounded live consumption preserves input fairness. A published completion
-// freezes its producers and settles the final finite backlog within complete().
-bool TuiSession::service_application_updates()
-{
-  if (!active_run_controller_.active())
-    return false;
-  active_run_controller_.consume(256);
-  if (auto completed = active_run_controller_.complete())
-  {
-    cleanup_failed_ = cleanup_failed_ || completed->cleanup_failed();
-    if (completed->break_loop())
-      request_stop();
-    // service_input_batch stopped reading when this run published its final result; read what was held back.
-    core::Application::tui_frontend().terminal_input_handler().maybe_have_pending_input();
-  }
-  return active_run_controller_.has_pending_updates();
-}
-
-// Apply feature results before input sees the changed modal or display state.
-// Stop immediately on failure so later features cannot hide the exit cause.
-void TuiSession::service_presentations()
-{
-  if (stopping_)
-    return;
-  // A host prompt freezes these display changes until it retires. Skip the
-  // service call itself so the completion flag remains pending.
-  if (prompt_coordinator_.has_active())
-    return;
-  static_cast<void>(mermaid_presentation_.service_if_changed());
-}
-
 void TuiSession::start()
 {
   // Establish one initial frame before the first wait. Later ordinary changes share
@@ -624,10 +593,36 @@ void TuiSession::flush()
     request_stop();
     return;
   }
-  auto const application_pending = service_application_updates();
-  service_presentations();
+  // Whether the active run still has accepted application events left after the bounded consumption below.
+  bool application_pending = false;
+  if (active_run_controller_.active())
+  {
+    // Consume at most 256 events per flush, so that input and other work keep their turn.
+    // A published completion freezes its producers and settles the final finite backlog within complete().
+    active_run_controller_.consume(256);
+    if (std::optional<ActiveRunOutcome> completed = active_run_controller_.complete())
+    {
+      cleanup_failed_ = cleanup_failed_ || completed->cleanup_failed();
+      if (completed->break_loop())
+        request_stop();
+      // The terminal input handler stopped reading when this run published its final result
+      // (TuiTerminalInputHandler::service_input_batch); have it read the input that was held back.
+      core::Application::tui_frontend().terminal_input_handler().maybe_have_pending_input();
+    }
+    application_pending = active_run_controller_.has_pending_updates();
+  }
+  // A settled run may have stopped the session; then no later stage may run.
   if (stopping_)
     return;
+  // Apply diagram results and readiness before input sees the changed display state.
+  // A host prompt freezes this display work until it retires: skip the service call itself,
+  // so that its completion flag remains pending.
+  if (!prompt_coordinator_.has_active())
+  {
+    static_cast<void>(mermaid_presentation_.service_if_changed());
+    if (stopping_)
+      return;
+  }
 
   // Application work that was left behind (a bounded event backlog) gets another flush without sleeping.
   if (application_pending || active_run_controller_.has_pending_updates())

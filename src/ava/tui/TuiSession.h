@@ -99,7 +99,9 @@ class TuiSession final : public TuiSessionStopRequest
   void subagents_changed();
   // TUI thread, once after all events of one wakeup were dispatched: process the pending work.
   //
-  // This handles terminal closure, consumes application updates and services presentations; it reads no terminal input.
+  // This handles terminal closure, consumes at most 256 events of the active run and settles that run once it published
+  // its final result, and services the diagram presentation unless a host prompt holds it. It reads no terminal input
+  // and never waits.
   // It does not paint: changes request a frame, which the frame timer paints when it becomes due (paint_due_frame).
   // Work that is left behind notifies the session's own wakeup, so that the next wait returns immediately.
   void flush();
@@ -138,14 +140,6 @@ class TuiSession final : public TuiSessionStopRequest
   bool synchronize_committed_session();
   // TUI thread: paint the frame that became due; the callback of the frame timer of renderer_.
   void paint_due_frame();
-  // TUI thread after due timers: consume at most 256 events, then attempt final
-  // settlement. Return whether another turn can process accepted application work.
-  // A settled run requests an input service, because its final result held back input.
-  [[nodiscard]] bool service_application_updates();
-  // TUI thread after run updates: consume feature failure/outcome flags and diagram
-  // readiness before decoding input. Never waits.
-  // Host prompts hold diagram work.
-  void service_presentations();
   // TUI thread: whether writing to or reading from the terminal failed.
   //
   // That is the case after a paint failure (latched by the renderer), an error reported on the terminal input fd,

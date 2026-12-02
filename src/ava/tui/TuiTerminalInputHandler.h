@@ -65,7 +65,7 @@ class TuiTerminalInputHandler
   //
   // Returns true when the batch limit was reached, so that input may remain.
   // Returns false when no input was left, when the session is stopping, or when the active run published its final
-  // result: the input then waits until service_application_updates settled that run, which requests another service.
+  // result: the input then waits until TuiSession::flush settled that run, which requests another service.
   bool service_input_batch(TuiSessionStopRequest& session, ActiveRun const& active_run_controller, ActiveRunInput& active_run_input,
                            TuiInputDispatcher& input_dispatcher, RuntimePromptCoordinator& prompt_coordinator);
 
