@@ -219,8 +219,8 @@ subagent coordinator before `run` starts. Then `run` repeats:
 2. **Flush.** `TuiSession::flush` does the remaining work, for now still by
    checking every mailbox:
    1. **Application updates.** Consume up to 256 active-run events, handle completion,
-      and update feature presentation. An open host prompt holds provider events,
-      Mermaid completions and display-settings reloads until the prompt retires.
+      and update feature presentation. An open host prompt holds provider events
+      and display-settings reloads until the prompt retires.
       Their pending work stays queued.
    2. **Left-over work.** When application work remains (a bounded event backlog),
       notify the session's own wakeup so that the next wait returns immediately.
@@ -241,8 +241,14 @@ subagent coordinator before `run` starts. Then `run` repeats:
 4. **Dispatch.** The Events of one wakeup are dispatched in the order in which they were registered, which is also
    their priority (listed at `TuiFrontEnd::event_loop_`). A modal object can hold back the software Events that follow
    a given one with `TuiEventBlockManager::block`, for as long as it keeps the returned token: `run()` asks
-   `TuiEventBlockManager::deliver` before dispatching each software Event, and a blocked Event that arrived is notified
+   `TuiEventBlockManager::queue_blocked` before dispatching each software Event, and a blocked Event that arrived is notified
    again once no token blocks it anymore. The terminal input fd, the signals and the timer-started Event are never held back.
+   An active host prompt (`RuntimePromptCoordinator`) blocks every software Event after the notification Event, from claim
+   until retirement; that holds back the Mermaid Event, so that diagrams do not change the frame the user answers.
+   The Mermaid Event (`TuiFrontEnd::mermaid_wakeup`) calls `TuiSession::mermaid_changed`, which services
+   `RuntimeMermaidPresentationController`. It is notified by the rendering workers when a diagram finished, and by
+   `RuntimePresentationState` when the transcript text, the session or the Mermaid configuration changed;
+   nothing polls the Mermaid presentation.
    Pass input readiness, including hangup and error, to
    `TuiTerminalInputHandler::input_ready`, the terminal-input-pending Event to
    `TuiTerminalInputHandler::input_pending`, and notifications to
@@ -312,7 +318,7 @@ notifies its dedicated event, so the TUI thread never performs that refresh.
 
 A producer publishes its payload **before** calling `TuiWakeup::notify`.
 Notifications carry no payload and may coalesce. For now all producers except the
-branch summary share one notification event, so the TUI re-examines every mailbox after
+branch summary, the subagents and Mermaid share one notification event, so the TUI re-examines every mailbox after
 each wakeup rather than treat a notification count as an event count. The branch summary
 can coalesce safely because it publishes a state, not a sequence of events: the latest
 snapshot replaces the previous ones, and its worker cannot advance past a point that

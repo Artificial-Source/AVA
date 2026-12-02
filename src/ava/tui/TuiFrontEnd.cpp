@@ -205,20 +205,19 @@ app::ExitCode TuiFrontEnd::run()
     TerminalBackgroundDetectionGuard terminal_background_detection;
     maybe_probe_terminal_background_appearance(terminal_context);
 
-    // Register every event before the first wait: the terminal input fd, the arrival of a terminal signal or a terminal resize,
-    // one notification Event that all producers share for now, and one Event with which another thread that starts a timer
-    // makes this thread recalculate until when it may sleep.
-    // The branch-summary Event (branch_summary_event_) and the subagents Event (subagents_event_) were already registered by the constructor.
+    // Register the remaining events before the first wait: the terminal input fd, the arrival of a terminal signal or a terminal
+    // resize, and one Event with which another thread that starts a timer makes this thread recalculate until when it may sleep.
+    // The software Events that must exist before run() (also the shared notification Event) were already registered by the constructor.
     // The order of registration is the priority of the Events (see TuiFrontEnd::event_loop_): keep that list up to date.
     [[maybe_unused]] EventLoop::Event const input_event = event_loop.watch_fd(::fileno(terminal_context.input_stream()), EventLoop::PollEvents::read);
     // SIGINT is missing from the reserved signals when a debugger was attached at startup; it then stays with the debugger.
     EventLoop::Event const signals_event = event_loop.watch_signals(signals_manager.reserved({SIGINT, SIGTERM, SIGWINCH}));
-    EventLoop::Event const notify_event = event_loop.watch_event();
     EventLoop::Event const timer_started_event = event_loop.watch_event();
 
     Dout(dc::tuievents, "Terminal input event has index " << EventLoop::index(input_event));
     Dout(dc::tuievents, "Signals event has index " << EventLoop::index(signals_event));
-    Dout(dc::tuievents, "Notify event has index " << EventLoop::index(notify_event));
+    Dout(dc::tuievents, "Notify event has index " << EventLoop::index(notify_event_));
+    Dout(dc::tuievents, "Mermaid event has index " << EventLoop::index(mermaid_event_));
     Dout(dc::tuievents, "Timer started event has index " << EventLoop::index(timer_started_event));
     Dout(dc::tuievents, "Branch summary event has index " << EventLoop::index(branch_summary_event_));
     Dout(dc::tuievents, "Subagents event has index " << EventLoop::index(subagents_event_));
@@ -227,7 +226,7 @@ app::ExitCode TuiFrontEnd::run()
     timeout_handler_.attach(TuiWakeup(event_loop_, timer_started_event));
 
     //FIXME: TuiWakeup and TuiSession is *old* code that needs to be replaced.
-    TuiWakeup notify_wakeup(event_loop_, notify_event);
+    TuiWakeup notify_wakeup(event_loop_, notify_event_);
     TuiSession session(*this, terminal_context, initial_status_line, timeout_handler_, std::move(notify_wakeup));
     session.start();
 
@@ -296,6 +295,11 @@ app::ExitCode TuiFrontEnd::run()
           {
             // A subagent changed.
             session.subagents_changed();
+          }
+          else if ((event & mermaid_event_).any())
+          {
+            // A diagram finished rendering, or what the Mermaid presentation depends on changed.
+            session.mermaid_changed();
           }
           else if ((event & terminal_input_pending_event_).any())
           {

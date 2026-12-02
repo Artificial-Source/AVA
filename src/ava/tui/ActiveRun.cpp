@@ -14,7 +14,6 @@
 #include "ava/tui/runtime_commands_internal.h"
 #include "ava/tui/runtime_input_internal.h"
 #include "ava/tui/runtime_internal.h"
-#include "ava/tui/runtime_mermaid_internal.h"
 #include "ava/tui/runtime_plugin_ui_internal.h"
 #include "ava/tui/runtime_prompts_internal.h"
 #include "ava/tui/runtime_render_internal.h"
@@ -62,8 +61,8 @@ using runtime_transcript::assistant_meta_for_snapshot;
 
 ActiveRun::ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, RuntimeRenderer& renderer,
                      RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui, TranscriptSearchController& transcript_search,
-                     SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions, RuntimeMermaidPresentationController& mermaid,
-                     PendingAttachments& attachments, terminal::Context& terminal_context)
+                     SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions, PendingAttachments& attachments,
+                     terminal::Context& terminal_context)
     : frontend_(frontend),
       presentation_state_(presentation_state),
       renderer_(renderer),
@@ -72,7 +71,6 @@ ActiveRun::ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePres
       transcript_search_(transcript_search),
       subagents_dialog_(subagents_dialog),
       transitions_(transitions),
-      mermaid_(mermaid),
       attachments_(attachments),
       terminal_context_(terminal_context),
       notify_wakeup_(std::move(notify_wakeup)),
@@ -768,7 +766,6 @@ ActiveRunOutcome ActiveRun::settle_completion(TuiSubmitResult const& result, boo
   }
   presentation_state_.publish_run_frame(false, std::nullopt, std::move(final_status));
   presentation_state_.refresh_prompt_metadata();
-  static_cast<void>(mermaid_.service());
   render();
 
   return operation_->close_after_submit || result.quit ? ActiveRunOutcome::close_session() : ActiveRunOutcome::continue_session();

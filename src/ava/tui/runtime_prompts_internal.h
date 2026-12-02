@@ -2,9 +2,10 @@
 // See docs/engineering/tui-architecture.md for the surrounding session lifetime.
 #pragma once
 
+#include "AutoResolvingQuestion.h"
 #include "PendingPermissionRequest.h"
 #include "PendingQuestionRequest.h"
-#include "AutoResolvingQuestion.h"
+#include "TuiEventBlockManager.h"
 #include "TuiWakeup.h"
 #include "runtime_render_internal.h"
 #include "ava/debug/print_members_on.h"
@@ -271,6 +272,9 @@ class RuntimePromptCoordinator final
   // prompt_request_mutex_; service() checks automatic answers before handling it.
   // Retire every borrowed callback before completing and releasing its worker.
   ClaimedPromptRequest active_request_;
+  // TUI thread: while active_request_ holds a prompt, this blocks the software Events that follow the notification Event
+  // (such as the Mermaid Event), so that nothing but the prompt changes the frame the user answers; empty otherwise.
+  TuiEventBlock active_prompt_block_;
   // TUI thread sets this when claiming a prompt and clears it only after decoding
   // to Empty or retiring the claim. Pre-prompt keys must never become answers.
   bool input_quarantined_ = false;

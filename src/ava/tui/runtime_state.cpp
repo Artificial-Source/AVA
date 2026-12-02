@@ -246,6 +246,7 @@ void RuntimePresentationState::apply_local_display_settings(TuiLocalDisplaySetti
     snapshot_.mermaid_enabled = settings.mermaid_enabled;
     snapshot_.mermaid_projection.reset();
     ++snapshot_.transcript_generation;
+    content_change_wakeup_.notify();
   }
   if (!snapshot_.show_images)
   {
@@ -266,6 +267,7 @@ void RuntimePresentationState::reset_session_projection(bool close_overview)
 {
   snapshot_.transcript.clear();
   ++snapshot_.transcript_generation;
+  content_change_wakeup_.notify();
   snapshot_.command_output.reset();
   snapshot_.tool_index.clear();
   snapshot_.evicted_tool_index_identities.clear();
@@ -305,6 +307,7 @@ void RuntimePresentationState::finish_session_transition(std::string committed_s
 {
   reset_session_sidebar(sidebar_);
   snapshot_.session_id = std::move(committed_session_id);
+  content_change_wakeup_.notify();
 }
 
 // Display updates run synchronously on the TUI thread. Readers never receive a
@@ -510,14 +513,19 @@ void RuntimePresentationState::publish_transcript(std::vector<TranscriptItem> tr
 {
   snapshot_.transcript = std::move(transcript);
   ++snapshot_.transcript_generation;
+  content_change_wakeup_.notify();
 }
 std::ptrdiff_t RuntimePresentationState::append_transcript(TranscriptItem item)
 {
-  return runtime_transcript::push_transcript(snapshot_, std::move(item));
+  auto const item_index_shift = runtime_transcript::push_transcript(snapshot_, std::move(item));
+  content_change_wakeup_.notify();
+  return item_index_shift;
 }
 std::ptrdiff_t RuntimePresentationState::append_fallback_outputs(std::vector<std::string> const& output, std::string const& meta)
 {
-  return runtime_transcript::push_fallback_assistant_outputs(snapshot_, output, meta);
+  auto const item_index_shift = runtime_transcript::push_fallback_assistant_outputs(snapshot_, output, meta);
+  content_change_wakeup_.notify();
+  return item_index_shift;
 }
 CappedTranscriptSnapshotUpdate RuntimePresentationState::publish_run_transcript(ActiveRunEvents& events, std::vector<TranscriptItem> turn)
 {
@@ -529,6 +537,7 @@ CappedTranscriptSnapshotUpdate RuntimePresentationState::publish_run_transcript(
   runtime_transcript::carry_tool_detail_visibility(tools, snapshot_.transcript);
   runtime_transcript::carry_thinking_expansion(thinking, snapshot_.transcript, capped.item_index_shift);
   ++snapshot_.transcript_generation;
+  content_change_wakeup_.notify();
   return capped;
 }
 void RuntimePresentationState::publish_tool(ToolTimelineItem tool, TuiToolIndexOrigin origin)

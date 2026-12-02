@@ -237,8 +237,8 @@ constexpr std::array<std::string_view, 10> kComposerRenderingCases{"search_tail"
                                                                    "paste_security",
                                                                    "prompt_completion_wakeup_permission",
                                                                    "prompt_completion_wakeup_question"};
-constexpr std::array<std::string_view, 4> kPromptCallbackCases{"prompt_audit_replacement", "prompt_audit_copy", "prompt_question_copy",
-                                                               "prompt_question_admission"};
+constexpr std::array<std::string_view, 5> kPromptCallbackCases{"prompt_audit_replacement", "prompt_audit_copy", "prompt_question_copy",
+                                                               "prompt_question_admission", "prompt_event_block"};
 // The deliberate assertion case is accepted only for explicit single-case dispatch.
 // Keeping it out of this list prevents aggregate runs from executing the expected death.
 constexpr std::array<std::string_view, 0> kMermaidContractCases{};

@@ -69,7 +69,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       session_transitions_(presentation_state_, draft_state_, renderer_, transcript_search_, subagents_dialog_, selectors_, attachments_,
                            command_session_grants_),
       active_run_controller_(notify_wakeup_, frontend, presentation_state_, renderer_, prompt_coordinator_, plugin_ui_, transcript_search_, subagents_dialog_,
-                             session_transitions_, mermaid_presentation_, attachments_, terminal_context),
+                             session_transitions_, attachments_, terminal_context),
       active_run_input_(presentation_state_, draft_state_, renderer_, prompt_stash_, navigation_, action_controller_, transcript_search_, subagents_dialog_,
                         active_run_controller_, command_output_, terminal_context),
       submit_controller_(presentation_state_, draft_state_, renderer_, navigation_, action_controller_, active_run_controller_, prompt_stash_,
@@ -89,7 +89,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
            std::bind_front(&TuiSession::handle_transcript_input, this),
            std::bind_front(&TuiSession::handle_composer_input, this, ComposerInputPhase::Navigation), std::bind_front(&TuiSession::handle_tail_input, this)})
 {
-  mermaid_presentation_.register_completion_notifier(notify_wakeup_);
+  mermaid_presentation_.register_wakeup(frontend.mermaid_wakeup());
 }
 
 // TUI thread: keep all members alive during explicit shutdown; reverse member
@@ -572,6 +572,16 @@ void TuiSession::subagents_changed()
     renderer_.request_render();
 }
 
+// The event loop calls this when the Mermaid presentation asked for service (see RuntimeMermaidPresentationController::register_wakeup).
+// While a prompt is active the event is held back (RuntimePromptCoordinator blocks it), so that the prompt's frame stays as the
+// user sees it; it arrives here once the prompt retired.
+void TuiSession::mermaid_changed()
+{
+  if (stopping_)
+    return;
+  static_cast<void>(mermaid_presentation_.service_if_changed());
+}
+
 // Runs inside TuiTimeoutHandler::expire, as the callback of the frame timer.
 // A failed paint is latched by the renderer, which then stops the session from within this callback (see request_stop).
 void TuiSession::paint_due_frame()
@@ -608,15 +618,6 @@ void TuiSession::flush()
   // A settled run may have stopped the session; then no later stage may run.
   if (stopping_)
     return;
-  // Apply diagram results and readiness before input sees the changed display state.
-  // A host prompt freezes this display work until it retires: skip the service call itself,
-  // so that its completion flag remains pending.
-  if (!prompt_coordinator_.has_active())
-  {
-    static_cast<void>(mermaid_presentation_.service_if_changed());
-    if (stopping_)
-      return;
-  }
 
   // Application work that was left behind (a bounded event backlog) gets another flush without sleeping.
   if (application_pending || active_run_controller_.has_pending_updates())

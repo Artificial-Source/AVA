@@ -78,9 +78,10 @@ class TuiFrontEnd : public frontend::FrontEnd,
 
   // The Events of event_loop_, in the order of their registration. That is also their priority: run() dispatches
   // the Events of one wakeup in that order, and TuiEventBlockManager::block blocks the Events that follow a given one.
-  //  1. branch_summary_event_, subagents_event_ and terminal_input_pending_event_: registered by the constructor.
+  //  1. branch_summary_event_, subagents_event_, terminal_input_pending_event_, notify_event_ and mermaid_event_:
+  //     registered by the constructor, so that they exist before run() (and in tests that never call run()).
   //  2. The terminal input fd and the signals (SIGINT, SIGTERM, SIGWINCH): registered by run(); these can not be blocked.
-  //  3. The notification Event shared by the TuiEventClients, then the timer-started Event (never blocked): registered by run().
+  //  3. The timer-started Event: registered by run(); it is never blocked.
 
   // The Event that the branch-summary worker notifies every time it published a new operation state.
   // Registered here, instead of in run() like the other Events, so that the application can give the
@@ -93,6 +94,12 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // input can wait above the descriptor (in ncurses, in the keyboard negotiation buffer or in the startup replay queue).
   // Registered here so that it is valid for every owner that can request it, including those of tests that never call run().
   utils::threading::EventLoop::Event const terminal_input_pending_event_;
+  // The notification Event that the TuiEventClients (and, for now, the TuiSession) share.
+  // An active prompt has this priority: it blocks the Events after it (see RuntimePromptCoordinator).
+  utils::threading::EventLoop::Event const notify_event_;
+  // The Event with which the Mermaid presentation asks for service: a diagram finished rendering, or the transcript,
+  // the session or the Mermaid configuration changed (see RuntimeMermaidPresentationController::register_wakeup).
+  utils::threading::EventLoop::Event const mermaid_event_;
 
  protected:
   // One handler per kind of event that the tui-thread wakes up on.
@@ -126,6 +133,18 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // A redundant notification costs one nonblocking read.
   TuiWakeup terminal_input_wakeup() const { return {event_loop_, terminal_input_pending_event_}; }
 
+  // Return the notification Event, for an object that blocks the Events of a lower priority (TuiEventBlockManager::block).
+  utils::threading::EventLoop::Event notify_event() const { return notify_event_; }
+
+  // Return the Mermaid Event, which an active prompt holds back.
+  utils::threading::EventLoop::Event mermaid_event() const { return mermaid_event_; }
+
+  // Return a wakeup token for mermaid_event_.
+  //
+  // Any thread may call notify() on the returned token; run() then lets the TuiSession service the Mermaid presentation
+  // once. Several notifications may merge into one wakeup. Held back while a prompt is active.
+  TuiWakeup mermaid_wakeup() const { return {event_loop_, mermaid_event_}; }
+
  protected:
   // Construct startup presentation state for one derived application frontend.
   // Construct before a session borrows this owner; terminal initialization
@@ -137,6 +156,8 @@ class TuiFrontEnd : public frontend::FrontEnd,
         branch_summary_event_(event_loop_->watch_event()),
         subagents_event_(event_loop_->watch_event()),
         terminal_input_pending_event_(event_loop_->watch_event()),
+        notify_event_(event_loop_->watch_event()),
+        mermaid_event_(event_loop_->watch_event()),
         terminal_input_handler_(terminal_input_wakeup()),
         event_block_manager_(*event_loop_)
   {

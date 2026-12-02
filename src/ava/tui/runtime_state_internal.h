@@ -4,6 +4,7 @@
 #include "ava/event/EventEnvelope.h"
 #include "ava/event/events.h"
 #include "ava/agent/subagent_launch.h"
+#include "ava/tui/TuiWakeup.h"
 #include "ava/tui/composer.h"
 #include "ava/tui/runtime.h"
 #include "ava/core/NoLogString.h"
@@ -15,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 #include "debug.h"
@@ -375,6 +377,13 @@ class RuntimePresentationState final
   // identity.
   void finish_session_transition(std::string committed_session_id);
 
+  // TUI thread: notify wakeup after every change of the transcript text, the session or the Mermaid configuration;
+  // an empty wakeup stops that.
+  //
+  // Changes that only affect how the transcript is laid out (expanding tool details or thinking, a layout invalidation,
+  // a published Mermaid projection) do not notify it.
+  void set_content_change_wakeup(TuiWakeup wakeup) noexcept { content_change_wakeup_ = std::move(wakeup); }
+
   // The screen contains prompt/message bodies and must never be debug streamed.
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
@@ -388,6 +397,8 @@ class RuntimePresentationState final
   ComposerSnapshot snapshot_;
   // Non-owning application frontend outlives this display storage; only TUI-thread hydration reads it.
   TuiFrontEnd& frontend_;
+  // Notified after every change of the transcript text, the session or the Mermaid configuration (see set_content_change_wakeup).
+  TuiWakeup content_change_wakeup_;
   // TUI-thread generation last accepted for slash commands; absent generation forces reapplication of
   // unversioned delivery.
   std::optional<std::size_t> applied_slash_catalog_generation_;

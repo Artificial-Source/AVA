@@ -19,7 +19,6 @@
 #include "ava/tui/prompt_stash_internal.h"
 #include "ava/tui/runtime_actions_internal.h"
 #include "ava/tui/runtime_input_internal.h"
-#include "ava/tui/runtime_mermaid_internal.h"
 #include "ava/tui/runtime_navigation_internal.h"
 #include "ava/tui/runtime_plugin_ui_internal.h"
 #include "ava/tui/runtime_prompts_internal.h"
@@ -288,9 +287,7 @@ void run_tui_active_input_route_tests()
   ava::tui::RuntimeActionController actions(*frontend.frontend(), presentation, composer, renderer, selectors, sessions, attachments);
   ava::tui::SubagentsDialog workspace(presentation, selectors);
   ava::tui::SessionTransitionCoordinator transitions(presentation, composer, renderer, search, workspace, selectors, attachments, grants);
-  ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, search, {});
-  mermaid.register_completion_notifier(event_loop.wakeup());
-  ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompts, plugin_ui, search, workspace, transitions, mermaid,
+  ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompts, plugin_ui, search, workspace, transitions,
                                  attachments, terminal_context);
   // This guard is destroyed before ActiveRun, including failed setup and assertion unwinding, so joining cannot strand the worker.
   auto release_run = at_scope_end([&finish_run] { finish_run.set_value(); });

@@ -436,7 +436,7 @@ struct B5AttachedMermaidFixture
   // Renderer is already registered; attach Mermaid and install one eligible block.
   B5AttachedMermaidFixture()
   {
-    controller.register_completion_notifier(event_loop.wakeup());
+    controller.register_wakeup(event_loop.wakeup());
     presentation.finish_session_transition("b5-attached");
     auto display = frontend.frontend()->display_settings_snapshot();
     display.mermaid_enabled = true;
@@ -514,6 +514,35 @@ void test_attached_mermaid_late_notification_lifetime()
   expect(true, "retained notification safely retires after the controller and event loop are destroyed");
 }
 
+// Protect the event-driven service: the presentation notifies the Mermaid wakeup when the transcript text, the session or the
+// Mermaid configuration changes, but not for layout-only changes, and no longer once the controller shut down.
+void test_attached_mermaid_content_change_notifies()
+{
+  B5AttachedMermaidFixture fixture;
+  fixture.event_loop.wait(tui_test_support::TuiEventLoopFixture::Wait::ReadyOnly);
+  expect(fixture.event_loop.notified(), "the setup changes of the fixture notified the Mermaid wakeup");
+  auto const notified_by = [&fixture](std::function<void()> const& change) {
+    change();
+    fixture.event_loop.wait(tui_test_support::TuiEventLoopFixture::Wait::ReadyOnly);
+    return fixture.event_loop.notified();
+  };
+  expect(notified_by([&] { static_cast<void>(fixture.presentation.append_transcript({.label = "ava", .text = "more"})); }),
+         "appending transcript text notifies");
+  expect(notified_by([&] { fixture.presentation.publish_transcript({{.label = "ava", .text = "replaced"}}); }), "replacing the transcript notifies");
+  expect(notified_by([&] { fixture.presentation.finish_session_transition("b5-next"); }), "a session transition notifies");
+  expect(notified_by([&] {
+           auto display = fixture.frontend.frontend()->display_settings_snapshot();
+           display.mermaid_enabled = true;
+           display.mermaid_config_epoch = 2;
+           fixture.presentation.apply_local_display_settings(display);
+         }),
+         "a changed Mermaid configuration notifies");
+  expect(!notified_by([&] { fixture.presentation.invalidate_transcript_layout(); }), "a layout-only invalidation does not notify");
+  fixture.controller.shutdown();
+  expect(!notified_by([&] { fixture.presentation.publish_transcript({{.label = "ava", .text = "after shutdown"}}); }),
+         "after shutdown the presentation no longer notifies the Mermaid wakeup");
+}
+
 }  // namespace
 
 // Run diagram projection and notification regressions through the TUI owner.
@@ -522,6 +551,7 @@ void run_tui_mermaid_tests()
   test_attached_mermaid_completion_without_transcript_change();
   test_attached_mermaid_queue_full_does_not_poll();
   test_attached_mermaid_late_notification_lifetime();
+  test_attached_mermaid_content_change_notifies();
   test_mermaid_fence_scanner_matrix();
   test_mermaid_fence_scanner_text_model();
   test_projection_rendering_is_nonrecursive_and_shared_by_geometry();

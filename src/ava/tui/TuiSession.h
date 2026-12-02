@@ -45,7 +45,7 @@ class TuiSessionActions;
 // TuiFrontEnd::run owns the event loop and drives this session through its public members,
 // partly via the handlers TuiTerminalInputHandler and TuiNotificationHandler:
 // it calls start() once, then for every wakeup TuiTerminalInputHandler::input_ready, TuiTerminalInputHandler::input_pending,
-// terminal_resized(), terminal_signal_received(), branch_summary_changed() and/or subagents_changed(), followed by flush(),
+// terminal_resized(), terminal_signal_received(), branch_summary_changed(), subagents_changed() and/or mermaid_changed(), followed by flush(),
 // until the application terminates the loop; and finally shutdown().
 // Timers do not go through this object: TuiTimeoutHandler owns them and runs them just before flush().
 // The one exception is the frame timer of the renderer, which paints through paint_due_frame() when a frame becomes due.
@@ -97,11 +97,15 @@ class TuiSession final : public TuiSessionStopRequest
   // Refreshes the subagents modal dialog if it is open and requests a frame when what it shows changed;
   // the following flush() paints it.
   void subagents_changed();
+  // TUI thread: a diagram finished rendering, or the transcript, the session or the Mermaid configuration changed.
+  //
+  // Services the Mermaid presentation, which requests a frame when what it shows changed.
+  // Not called while a prompt is active: the event is held back until the prompt retired.
+  void mermaid_changed();
   // TUI thread, once after all events of one wakeup were dispatched: process the pending work.
   //
   // This consumes at most 256 events of the active run and settles that run once it published
-  // its final result, and services the diagram presentation unless a host prompt holds it. It reads no terminal input
-  // and never waits.
+  // its final result. It reads no terminal input and never waits.
   // It does not paint: changes request a frame, which the frame timer paints when it becomes due (paint_due_frame).
   // Work that is left behind notifies the session's own wakeup, so that the next wait returns immediately.
   void flush();

@@ -37,6 +37,7 @@ RuntimePromptCoordinator::RuntimePromptCoordinator(RuntimePresentationState& pre
       renderer_(renderer),
       selectors_(selectors),
       session_(session),
+      active_prompt_block_(core::Application::tui_frontend().event_block_manager()),
       notify_wakeup_(std::move(wakeup))
 {
 }
@@ -551,6 +552,8 @@ RuntimePromptCoordinator::ClaimedPromptRequest RuntimePromptCoordinator::retire_
   auto_resolving_question_.stop();
   wheel_governor_.reset();
   stop_requested_ = {};
+  // Events that arrived while the prompt was visible are notified again, and dispatched in the next turn.
+  active_prompt_block_.reset();
   return std::exchange(active_request_, ClaimedPromptRequest{});
 }
 
@@ -607,6 +610,10 @@ PromptServiceOutcome RuntimePromptCoordinator::start_claimed_request(ClaimedProm
   // Store the held request before any UI hook can fail or invoke a borrowed callback.
   // Unwinding below abandons it only after clearing this owner's callbacks and timers.
   active_request_ = std::move(request);
+  // Hold back the Events after the notification Event, but not that Event itself: worker requests, cancellation and the
+  // auto-resolving question reach this prompt through it.
+  TuiFrontEnd& frontend = core::Application::tui_frontend();
+  active_prompt_block_ = frontend.event_block_manager().block(frontend.notify_event(), frontend.notify_event());
   input_quarantined_ = true;
   stop_requested_ = std::move(stop_requested);
   try

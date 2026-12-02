@@ -493,7 +493,7 @@ set(AVA_TUI_COMPOSER_RENDERING_CASES
 # These isolated cases exercise callable copying and final-owner destruction under contention.
 set(AVA_TUI_PROMPT_CALLBACK_CASES
   prompt_audit_replacement prompt_audit_copy prompt_question_copy
-  prompt_question_admission)
+  prompt_question_admission prompt_event_block)
 foreach(AVA_TERMINAL_CASE IN LISTS AVA_TERMINAL_KEYBOARD_CASES)
   add_test(NAME ava_tests.terminal_keyboard_input_mode.${AVA_TERMINAL_CASE}
     COMMAND ava_tests terminal_keyboard_input_mode ${AVA_TERMINAL_CASE})

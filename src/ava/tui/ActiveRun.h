@@ -27,7 +27,6 @@ class PendingAttachments;
 class RuntimePromptCoordinator;
 class RuntimePluginUiCoordinator;
 class RuntimeRenderer;
-class RuntimeMermaidPresentationController;
 class SubagentsDialog;
 class SessionTransitionCoordinator;
 class TranscriptSearchController;
@@ -49,8 +48,7 @@ class ActiveRun final
   // Worker publications wake the TUI thread through copies of wakeup.
   ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, RuntimeRenderer& renderer,
             RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui, TranscriptSearchController& transcript_search,
-            SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions, RuntimeMermaidPresentationController& mermaid,
-            PendingAttachments& attachments, terminal::Context& terminal_context);
+            SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions, PendingAttachments& attachments, terminal::Context& terminal_context);
   // TUI thread: stop and join any submission before releasing owned resources.
   ~ActiveRun();
   // Not copyable or movable: one owner joins the worker, and callbacks retain its address.
@@ -222,8 +220,6 @@ class ActiveRun final
   SubagentsDialog& subagents_dialog_;
   // Session-owned TUI coordinator applies committed session changes before final drain.
   SessionTransitionCoordinator& transitions_;
-  // Session-owned TUI diagram display refreshed before the final frame.
-  RuntimeMermaidPresentationController& mermaid_;
   // Session-owned TUI attachment staging; start transfers ordinary prompt images.
   PendingAttachments& attachments_;
   // Session's terminal context outlives this owner; only the TUI thread uses it.

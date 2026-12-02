@@ -28,7 +28,6 @@
 #include "ava/tui/runtime_actions_internal.h"
 #include "ava/tui/runtime_input_internal.h"
 #include "ava/tui/runtime_internal.h"
-#include "ava/tui/runtime_mermaid_internal.h"
 #include "ava/tui/runtime_navigation_internal.h"
 #include "ava/tui/runtime_plugin_ui_internal.h"
 #include "ava/tui/runtime_prompts_internal.h"
@@ -692,9 +691,8 @@ bool test_active_run_session_transition_discards_prior_session_events()
   ava::tui::SubagentsDialog subagents_dialog(presentation, active_select_list);
   ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                             attachments, grants);
-  ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, transcript_search, {});
   ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
-                                 subagents_dialog, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
+                                 subagents_dialog, session_transition, attachments, ava::core::Application::instance().terminal_context());
 
   ava::tui::CommandOutput command_output(presentation);
   ava::tui::ActiveRunInput active_input(presentation, draft_state, renderer, prompt_stash, navigation, action_controller, transcript_search, subagents_dialog,
@@ -818,9 +816,8 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
       ava::tui::SubagentsDialog subagents_dialog(presentation, active_select_list);
       ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                                 attachments, grants);
-      ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, transcript_search, {});
       ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
-                                     subagents_dialog, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
+                                     subagents_dialog, session_transition, attachments, ava::core::Application::instance().terminal_context());
 
       // Declare after ActiveRun so every return or exception opens the worker's
       // gate before ActiveRun destruction can join it. once() prevents duplicate release.
@@ -951,8 +948,7 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
   ava::tui::SubagentsDialog workspace(presentation, selectors);
   ava::tui::SessionTransitionCoordinator transitions(presentation, composer, renderer, search, workspace, selectors, attachments, grants);
-  ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, search, {});
-  ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompts, plugin_ui, search, workspace, transitions, mermaid,
+  ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompts, plugin_ui, search, workspace, transitions,
                                  attachments, context);
   // Every early return releases the provider before ActiveRun's destructor joins it.
   auto release_run = at_scope_end([finish = &finish_run] { finish->set_value(); });
@@ -1968,9 +1964,8 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
   ava::tui::SubagentsDialog subagents_dialog(presentation, active_select_list);
   ava::tui::SessionTransitionCoordinator session_transition(presentation, draft_state, renderer, transcript_search, subagents_dialog, active_select_list,
                                                             attachments, grants);
-  ava::tui::RuntimeMermaidPresentationController mermaid(presentation, renderer, transcript_search, {});
   ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompt_coordinator, plugin_ui, transcript_search,
-                                 subagents_dialog, session_transition, mermaid, attachments, ava::core::Application::instance().terminal_context());
+                                 subagents_dialog, session_transition, attachments, ava::core::Application::instance().terminal_context());
   ava::tui::SettingsDialog settings_dialog(*frontend.frontend(), presentation, active_select_list, ava::core::Application::instance().terminal_context());
   ava::tui::RuntimeSubmitController submit_controller(presentation, draft_state, renderer, navigation, action_controller, active_run, prompt_stash,
                                                       transcript_search, subagents_dialog, active_select_list, settings_dialog, session_selector);

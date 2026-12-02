@@ -94,8 +94,9 @@ RuntimeMermaidPresentationController::~RuntimeMermaidPresentationController()
   shutdown();
 }
 
-void RuntimeMermaidPresentationController::register_completion_notifier(TuiWakeup wakeup)
+void RuntimeMermaidPresentationController::register_wakeup(TuiWakeup wakeup)
 {
+  presentation_.set_content_change_wakeup(wakeup);
   // Supply set_completion_notifier before attaching any nonempty bridge, even
   // while disabled; otherwise accepted work can finish without waking its owner.
   ASSERT((!bridge_.enqueue && !bridge_.cancel && !bridge_.drain) || bridge_.set_completion_notifier);
@@ -420,6 +421,8 @@ void RuntimeMermaidPresentationController::shutdown() noexcept
   if (shutdown_)
     return;
   shutdown_ = true;
+  // The presentation outlives this controller: stop it from waking the TUI thread for a controller that is gone.
+  presentation_.set_content_change_wakeup({});
   // Unregistration prevents future stored callbacks, but independently copied
   // shared/weak notifications may safely finish later.
   if (bridge_.set_completion_notifier)

@@ -50,19 +50,21 @@ class RuntimeMermaidPresentationController final
   // safely outlive this object.
   ~RuntimeMermaidPresentationController();
 
-  // TUI thread: register the completion notifier with the bridge; render completions wake the TUI thread through a copy of wakeup.
+  // TUI thread: let wakeup ask for service_if_changed whenever this controller may have work.
   //
+  // wakeup is notified by the bridge when a diagram finished rendering (through a copy that may outlive this object),
+  // and by the presentation when the transcript text, the session or the Mermaid configuration changed.
+  // Outstanding requests alone never notify it, so nothing polls.
   // The already-constructed renderer outlives this owner and batches its frame requests.
   // A nonempty bridge must support notifier registration, including while disabled.
-  // The copy of wakeup may outlive this object.
-  void register_completion_notifier(TuiWakeup wakeup);
+  void register_wakeup(TuiWakeup wakeup);
   // TUI application stage: reconcile records, drain results before submitting work, update accepted diagram layout, refresh
   // search, and invalidate a frame.
   [[nodiscard]] MermaidServiceOutcome service();
-  // TUI application stage: respond to completion readiness or changed transcript/configuration; outstanding requests alone never
-  // cause polling.
+  // TUI thread, when the wakeup of register_wakeup was notified (and once at session start): call service() unless
+  // nothing changed since the last service, because notifications coalesce and may follow an earlier service.
   [[nodiscard]] MermaidServiceOutcome service_if_changed();
-  // TUI thread: unregister notification, cancel records, and release bridge
+  // TUI thread: unregister both notifications, cancel records, and release bridge
   // callbacks. Already copied notifications may still run but touch only shared readiness and a weak waiter.
   void shutdown() noexcept;
 

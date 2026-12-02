@@ -333,6 +333,8 @@ class PromptFixture final
   }
   // Tests finish every resolver before destruction; coordinator teardown retires its timers first.
   [[nodiscard]] Coordinator& coordinator() { return coordinator_; }
+  // The frontend whose TuiEventBlockManager the coordinator uses.
+  [[nodiscard]] ava::tui::TuiFrontEnd& frontend() { return *frontend_.frontend(); }
   // Each call follows one fresh worker launch and consumes its enqueue notification.
   // In the two-worker case the first notification is consumed before the second launch;
   // no rendering or other producer exists, so that next wake proves the second enqueue.
@@ -484,6 +486,26 @@ void test_question_construction_closes_admission()
   expect(!fixture.coordinator().has_pending_requests(), "closed admission leaves no question queued");
 }
 
+// Protect the prompt's event block: from claim until retirement an active prompt holds back the Mermaid Event, so that
+// diagrams do not change the frame the user answers, but never the notification Event through which the prompt itself is served.
+void test_active_prompt_blocks_following_events()
+{
+  PromptFixture fixture;
+  ava::tui::TuiFrontEnd& frontend = fixture.frontend();
+  ava::tui::TuiEventBlockManager const& event_block_manager = frontend.event_block_manager();
+  auto worker = start_permission(fixture.coordinator());
+  if (!ava::tests::require(fixture.wait_for_enqueue(), "permission request is enqueued"))
+    return;
+  expect(!event_block_manager.is_blocked(frontend.mermaid_event()), "a queued request that is not shown yet blocks nothing");
+  expect(fixture.coordinator().start_pending() == Outcome::Active, "the permission prompt becomes active");
+  expect(event_block_manager.is_blocked(frontend.mermaid_event()) && !event_block_manager.is_blocked(frontend.notify_event()),
+         "an active prompt blocks the Mermaid Event but not the notification Event");
+  expect(fixture.coordinator().cancel_active(CancelReason::RunStop) == Outcome::Completed, "the permission prompt is canceled");
+  expect(!event_block_manager.is_blocked(frontend.mermaid_event()), "retiring the prompt releases its block");
+  fixture.coordinator().shutdown();
+  expect(worker.result(), "the canceled permission is denied");
+}
+
 } // namespace
 
 void run_tui_prompt_callback_lock_test_case(std::string_view test_case)
@@ -496,6 +518,8 @@ void run_tui_prompt_callback_lock_test_case(std::string_view test_case)
     test_question_copy_reentry();
   else if (test_case == "prompt_question_admission")
     test_question_construction_closes_admission();
+  else if (test_case == "prompt_event_block")
+    test_active_prompt_blocks_following_events();
   else
     expect(false, "unknown prompt callback locking case: " + std::string(test_case));
 }
