@@ -238,7 +238,12 @@ subagent coordinator before `run` starts. Then `run` repeats:
    before it, wakes the TUI thread. A deadline in the past, of a timer that was started during this
    turn, makes the wait a poll.
    The only way out of the loop is the `terminated` status set by `terminate()`.
-4. **Dispatch.** Pass input readiness, including hangup and error, to
+4. **Dispatch.** The Events of one wakeup are dispatched in the order in which they were registered, which is also
+   their priority (listed at `TuiFrontEnd::event_loop_`). A modal object can hold back the software Events that follow
+   a given one with `TuiEventBlockManager::block`, for as long as it keeps the returned token: `run()` asks
+   `TuiEventBlockManager::deliver` before dispatching each software Event, and a blocked Event that arrived is notified
+   again once no token blocks it anymore. The terminal input fd, the signals and the timer-started Event are never held back.
+   Pass input readiness, including hangup and error, to
    `TuiTerminalInputHandler::input_ready`, the terminal-input-pending Event to
    `TuiTerminalInputHandler::input_pending`, and notifications to
    `TuiNotificationHandler::notified`. For now the notification handler only forwards

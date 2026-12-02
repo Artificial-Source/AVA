@@ -209,6 +209,7 @@ app::ExitCode TuiFrontEnd::run()
     // one notification Event that all producers share for now, and one Event with which another thread that starts a timer
     // makes this thread recalculate until when it may sleep.
     // The branch-summary Event (branch_summary_event_) and the subagents Event (subagents_event_) were already registered by the constructor.
+    // The order of registration is the priority of the Events (see TuiFrontEnd::event_loop_): keep that list up to date.
     [[maybe_unused]] EventLoop::Event const input_event = event_loop.watch_fd(::fileno(terminal_context.input_stream()), EventLoop::PollEvents::read);
     // SIGINT is missing from the reserved signals when a debugger was attached at startup; it then stays with the debugger.
     EventLoop::Event const signals_event = event_loop.watch_signals(signals_manager.reserved({SIGINT, SIGTERM, SIGWINCH}));
@@ -279,9 +280,12 @@ app::ExitCode TuiFrontEnd::run()
             else if (wait_result.signal_received(SIGINT))
               session.terminal_signal_received(SIGINT);
           }
-          else if ((event & timer_started_event).any())
+          // The remaining Events are software Events. The timer-started Event is never blocked; a modal object may have
+          // blocked the others. Ask per Event, not once per wakeup: an Event dispatched above may have blocked those that follow it.
+          else if ((event & timer_started_event).any() || event_block_manager_.queue_blocked(event))
           {
-            // Nothing to do: the next call to expire, at the start of the loop, takes the new deadline into account.
+            // Nothing to do. For the timer-started Event: the next call to expire, at the start of the loop, takes the new
+            // deadline into account. For a blocked Event: event_block_manager_ notifies it again once it is unblocked.
           }
           else if ((event & branch_summary_event_).any())
           {

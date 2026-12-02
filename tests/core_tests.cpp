@@ -90,6 +90,7 @@ void run_tui_shutdown_tests();
 void run_permission_rules_tests();
 void run_tui_composer_tests();
 void run_tui_timeout_handler_tests();
+void run_tui_event_block_tests();
 void run_tui_pending_request_tests();
 void run_terminal_horizontal_layout_tests();
 void run_terminal_paragraph_tests();
@@ -189,6 +190,7 @@ constexpr std::array kTestSuites{
     TestSuite{"permission_rules", run_permission_rules_tests},
     TestSuite{"tui_composer", run_tui_composer_tests},
     TestSuite{"tui_timeout_handler", run_tui_timeout_handler_tests},
+    TestSuite{"tui_event_block", run_tui_event_block_tests},
     TestSuite{"tui_pending_requests", run_tui_pending_request_tests},
     TestSuite{"terminal_horizontal_layout", run_terminal_horizontal_layout_tests},
     TestSuite{"terminal_paragraph", run_terminal_paragraph_tests},

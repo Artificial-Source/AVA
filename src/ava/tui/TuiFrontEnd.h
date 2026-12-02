@@ -5,14 +5,15 @@
 #include "SelectorInputActions.h"
 #include "SessionSelectorActions.h"
 #include "SettingsDialogActions.h"
+#include "TuiEventBlockManager.h"
+#include "TuiNotificationHandler.h"
 #include "TuiSessionActions.h"
+#include "TuiTerminalInputHandler.h"
+#include "TuiTimeoutHandler.h"
+#include "TuiWakeup.h"
 #include "composer.h"                   // StartupOverviewSnapshot
 #include "keybindings.h"                // TuiKeyBindings
 #include "runtime.h"                    // TuiRuntimeOptions, TuiCatalogDelivery, TuiLocalDisplaySettingsResult
-#include "TuiTerminalInputHandler.h"
-#include "TuiNotificationHandler.h"
-#include "TuiTimeoutHandler.h"
-#include "TuiWakeup.h"
 #include "ava/frontend/FrontEnd.h"
 #include "ava/app/ExitCode.h"
 #include "utils/Badge.h"
@@ -59,6 +60,8 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // The `const` interface of these handlers mean "thread-safe", not necessarily const.
   TuiTerminalInputHandler const& terminal_input_handler() /*threadsafe-*/ const { return terminal_input_handler_; }
   TuiTerminalInputHandler& terminal_input_handler() { return terminal_input_handler_; }
+  // TUI thread only: block lower priority events while a modal object is active (see TuiEventBlockManager).
+  TuiEventBlockManager& event_block_manager() { return event_block_manager_; }
   TuiNotificationHandler const& notification_handler() /*threadsafe-*/ const { return notification_handler_; }
   // TUI thread only: the handler's non-thread-safe interface, such as registering clients.
   TuiNotificationHandler& notification_handler() { return notification_handler_; }
@@ -72,6 +75,12 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // and after the TUI thread left it, which terminate() relies on. Shared only so that wakeup tokens held by
   // producers can lock it for the duration of one notification; nothing else owns it.
   std::shared_ptr<utils::threading::EventLoop> event_loop_;
+
+  // The Events of event_loop_, in the order of their registration. That is also their priority: run() dispatches
+  // the Events of one wakeup in that order, and TuiEventBlockManager::block blocks the Events that follow a given one.
+  //  1. branch_summary_event_, subagents_event_ and terminal_input_pending_event_: registered by the constructor.
+  //  2. The terminal input fd and the signals (SIGINT, SIGTERM, SIGWINCH): registered by run(); these can not be blocked.
+  //  3. The notification Event shared by the TuiEventClients, then the timer-started Event (never blocked): registered by run().
 
   // The Event that the branch-summary worker notifies every time it published a new operation state.
   // Registered here, instead of in run() like the other Events, so that the application can give the
@@ -90,6 +99,10 @@ class TuiFrontEnd : public frontend::FrontEnd,
   TuiNotificationHandler notification_handler_;
   TuiTimeoutHandler timeout_handler_;
   TuiTerminalInputHandler terminal_input_handler_;
+
+ private:
+  // Blocks software Events of event_loop_ for modal objects; run() asks it before dispatching each of them.
+  TuiEventBlockManager event_block_manager_;
 
  public:
   // Return a wakeup token for branch_summary_event_.
@@ -124,7 +137,8 @@ class TuiFrontEnd : public frontend::FrontEnd,
         branch_summary_event_(event_loop_->watch_event()),
         subagents_event_(event_loop_->watch_event()),
         terminal_input_pending_event_(event_loop_->watch_event()),
-        terminal_input_handler_(terminal_input_wakeup())
+        terminal_input_handler_(terminal_input_wakeup()),
+        event_block_manager_(*event_loop_)
   {
   }
 

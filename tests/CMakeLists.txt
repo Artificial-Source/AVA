@@ -309,6 +309,7 @@ set(AVA_TESTS_SOURCES
   "tui_completion_tests.cpp"
   "tui_composer_rendering_tests.cpp"
   "tui_timeout_handler_tests.cpp"
+  "tui_event_block_tests.cpp"
   "tui_feature_owner_tests.cpp"
   "tui_feature_interface_tests.cpp"
   "tui_runtime_owner_tests.cpp"
@@ -443,6 +444,7 @@ set(AVA_TEST_SUITES
   permission_rules
   tui_composer
   tui_timeout_handler
+  tui_event_block
   tui_pending_requests
   terminal_horizontal_layout
   terminal_paragraph
