@@ -1,6 +1,0 @@
-# Temporary placeholder: makes GitHub drop this deleted manifest from its
-# dependency graph (dependabot-core#16140). Removed in the next commit.
-[workspace]
-members = ["crates/*"]
-exclude = ["src-tauri"]
-resolver = "2"
