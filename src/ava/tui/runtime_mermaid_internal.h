@@ -110,6 +110,8 @@ class RuntimeMermaidPresentationController final
   // TUI thread: reconcile session/configuration and bridge results, then return earliest possibly changed item
   // for incremental search.
   [[nodiscard]] std::optional<std::size_t> service_projection();
+  // TUI thread: whether diagrams are presented: enabled, with a configured (nonzero) epoch.
+  [[nodiscard]] bool presentation_enabled() const noexcept { return enabled_ && config_epoch_ != 0; }
   // TUI thread: allocate a nonzero local identity for new item/block records; callers retain it through
   // reconciliation.
   [[nodiscard]] std::uint64_t next_identity() noexcept;

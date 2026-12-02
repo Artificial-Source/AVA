@@ -352,17 +352,18 @@ MermaidServiceOutcome RuntimeMermaidPresentationController::service()
 
 std::optional<std::size_t> RuntimeMermaidPresentationController::service_projection()
 {
-  auto const& snapshot = presentation_.screen();
   if (shutdown_)
     return std::nullopt;
-  auto const before = accepted_identities(records_);
 
-  // Retire prior session/configuration records before discovering new fences; same-epoch canceled completions
-  // still require draining.
-  auto const session_changed = session_id_ != snapshot.session_id;
-  auto const configuration_changed = config_epoch_ != snapshot.mermaid_config_epoch || enabled_ != snapshot.mermaid_enabled;
+  std::vector<AcceptedIdentity> const before = accepted_identities(records_);
+
+  // A live view: publish_mermaid below changes it (it bumps the transcript generation).
+  ComposerSnapshot const& snapshot = presentation_.screen();
+  bool const session_changed = session_id_ != snapshot.session_id;
+  bool const configuration_changed = config_epoch_ != snapshot.mermaid_config_epoch || enabled_ != snapshot.mermaid_enabled;
   if (session_changed || configuration_changed)
   {
+    // Retire prior session/configuration records before discovering new fences; same-epoch canceled completions still require draining.
     cancel_all();
     // Application reconfiguration drops the backend's prior epoch jobs and
     // results. Same-epoch session changes still need to drain canceled work.
@@ -374,19 +375,17 @@ std::optional<std::size_t> RuntimeMermaidPresentationController::service_project
     observed_transcript_generation_ = 0;
   }
 
-  if (!enabled_ || config_epoch_ == 0)
-  {
+  // Bring the records in line with the transcript.
+  if (!presentation_enabled())
     cancel_all();
-  }
   else if (observed_transcript_generation_ != snapshot.transcript_generation || records_.empty())
-  {
     reconcile(snapshot);
-  }
 
-  // Drain canceled/old-session results before submitting more work.
-  // Disabled presentation must also release those coordinator slots.
+  // Drain canceled/old-session results before submitting more work, so that they release their bridge slots.
+  // Disabled presentation must also release those slots.
+  // This runs on every service: a completion alone also frees queue capacity that waiting records need.
   drain_completions();
-  if (enabled_ && config_epoch_ != 0)
+  if (presentation_enabled())
   {
     enqueue_waiting();
     // Enqueue may publish cache/fallback results synchronously.
@@ -394,20 +393,25 @@ std::optional<std::size_t> RuntimeMermaidPresentationController::service_project
     enforce_result_byte_bound();
   }
 
+  std::vector<AcceptedIdentity> const after = accepted_identities(records_);
+
   // Compare accepted identity sets only after submission/drain and byte-budget enforcement, then publish
   // geometry before notifying search of affected items.
-  auto const after = accepted_identities(records_);
-  auto const visual_changed = !same_accepted(before, after) || (snapshot.mermaid_projection && after.empty());
+  bool const visual_changed = !same_accepted(before, after) || (snapshot.mermaid_projection && after.empty());
   if (visual_changed)
   {
     auto accepted = accepted_presentations();
     // Immutable snapshot copies share these bounded accepted results; helper
     // process ownership remains with the external bridge.
+    // Without accepted diagrams no projection is published, which withdraws a previously published one.
     presentation_.publish_mermaid(accepted.empty() ? std::shared_ptr<detail::MermaidTranscriptProjection const>{}
                                                    : std::make_shared<detail::MermaidTranscriptProjection const>(config_epoch_, std::move(accepted)));
   }
+
+  // Record the generation after publishing, so that this controller's own publication does not trigger another reconcile.
   observed_transcript_generation_ = snapshot.transcript_generation;
   observed_snapshot_ = true;
+
   return visual_changed ? std::optional{earliest_difference(before, after)} : std::nullopt;
 }
 
