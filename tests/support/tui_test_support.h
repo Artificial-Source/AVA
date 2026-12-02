@@ -3,6 +3,7 @@
 #include "tests/support/test_harness.h"
 #include "ava/agent/agent_definition_types.h"
 #include "ava/agent/mode.h"
+#include "ava/tui/TuiSessionStopRequest.h"
 #include "ava/tui/composer.h"
 #include "ava/tui/runtime.h"
 #include "ava/config/model_config.h"
@@ -96,6 +97,17 @@ struct TuiTestModel
   std::optional<bool> supports_reasoning = std::nullopt;
   std::optional<std::vector<std::string>> reasoning_levels = std::nullopt;
   std::optional<std::vector<ava::config::ModelReasoningLevelMapping>> reasoning_level_mappings = std::nullopt;
+};
+
+// Test stand-in for the TuiSession that owns the session collaborators under test, such as a RuntimePromptCoordinator.
+//
+// Construct it with the TuiTimeoutHandler of the test (TuiEventLoopFixture::tui_timeout_handler()), which must outlive it.
+// A collaborator that stops the session makes is_stopping() return true, stops that handler's timers and requests
+// the shutdown of the test application, just like a real session would.
+class SessionStopRequestFixture final : public ava::tui::TuiSessionStopRequest
+{
+ public:
+  explicit SessionStopRequestFixture(ava::tui::TuiTimeoutHandler& timeout_handler) : TuiSessionStopRequest(timeout_handler) { }
 };
 
 // Owns the canonical backend session before registering its stable ModelSelection

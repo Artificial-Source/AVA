@@ -139,7 +139,7 @@ RuntimeInput event_input(InputEvent event)
 }
 
 // TUI decoder: represent a consumed unsupported/protocol event. Legacy read APIs
-// also use this for no input; poll_curses_input preserves native emptiness separately.
+// also use this for no input; read_curses_input preserves native emptiness separately.
 RuntimeInput unknown_input()
 {
   return key_input(Key::Unknown);
@@ -399,7 +399,7 @@ bool empty_curses_input(RuntimeInput const& input)
 // TUI input stage: consume replay or try one initial native read without sleeping.
 // Keep discarded input distinct from ERR, and restore the prior timeout before
 // returning. Callers charge both Input and Discarded against the turn's input budget.
-InputPollResult poll_curses_input()
+InputPollResult read_curses_input()
 {
   if (auto queued = input_replay().take_startup())
     return {.kind = InputPollKind::Input, .input = std::move(*queued)};
@@ -409,7 +409,6 @@ InputPollResult poll_curses_input()
   // its existing escape/paste continuation timeouts once a sequence has started.
   terminal::ScopedTimeout scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(0));
   std::optional<RuntimeInput> input = decode_terminal_input(terminal_context);
-
   if (!input)
     return {.kind = InputPollKind::Empty};
   if (empty_curses_input(*input))

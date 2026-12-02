@@ -52,11 +52,6 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // Startup presentation/capabilities owned by this frontend; session hydration copies needed values.
   TuiRuntimeOptions options_;
 
-  // One handler per kind of event that the tui-thread wakes up on.
-  TuiTerminalInputHandler terminal_input_handler_;
-  TuiNotificationHandler notification_handler_;
-  TuiTimeoutHandler timeout_handler_;
-
   // Set once by TuiFrontEnd::run.
   static std::thread::id s_tui_thread_;
 
@@ -67,6 +62,7 @@ class TuiFrontEnd : public frontend::FrontEnd,
  public:
   // The `const` interface of these handlers mean "thread-safe", not necessarily const.
   TuiTerminalInputHandler const& terminal_input_handler() /*threadsafe-*/ const { return terminal_input_handler_; }
+  TuiTerminalInputHandler& terminal_input_handler() { return terminal_input_handler_; }
   TuiNotificationHandler const& notification_handler() /*threadsafe-*/ const { return notification_handler_; }
   // TUI thread only: the handler's non-thread-safe interface, such as registering clients.
   TuiNotificationHandler& notification_handler() { return notification_handler_; }
@@ -92,6 +88,12 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // input can wait above the descriptor (in ncurses, in the keyboard negotiation buffer or in the startup replay queue).
   // Registered here so that it is valid for every owner that can request it, including those of tests that never call run().
   utils::threading::EventLoop::Event const terminal_input_pending_event_;
+
+ protected:
+  // One handler per kind of event that the tui-thread wakes up on.
+  TuiNotificationHandler notification_handler_;
+  TuiTimeoutHandler timeout_handler_;
+  TuiTerminalInputHandler terminal_input_handler_;
 
  public:
   // Return a wakeup token for branch_summary_event_.
@@ -125,7 +127,8 @@ class TuiFrontEnd : public frontend::FrontEnd,
         event_loop_(std::make_shared<utils::threading::EventLoop>()),
         branch_summary_event_(event_loop_->watch_event()),
         subagents_event_(event_loop_->watch_event()),
-        terminal_input_pending_event_(event_loop_->watch_event())
+        terminal_input_pending_event_(event_loop_->watch_event()),
+        terminal_input_handler_(terminal_input_wakeup())
   {
   }
 

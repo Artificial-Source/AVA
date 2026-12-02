@@ -327,7 +327,7 @@ class PromptFixture final
   PromptFixture()
       : presentation_(*frontend_.frontend(), {}),
         renderer_(tui_test_support::ignore_frame_due, presentation_, composer_),
-        coordinator_(presentation_, grants_, renderer_, event_loop_.wakeup())
+        coordinator_(presentation_, grants_, renderer_, session_, event_loop_.wakeup())
   {
     coordinator_.open_admission();
   }
@@ -363,6 +363,8 @@ class PromptFixture final
   ava::tui::RuntimeRenderer renderer_;
   // TUI-only grant authority remains alive through coordinator teardown.
   ava::tui::TuiSessionGrantRegistry grants_;
+  // Stands in for the session that a coordinator stops when discarding quarantined input fails.
+  tui_test_support::SessionStopRequestFixture session_{event_loop_.tui_timeout_handler()};
   // All resolver callbacks borrow this stable address and finish before destruction.
   Coordinator coordinator_;
 };

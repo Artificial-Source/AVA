@@ -23,7 +23,7 @@ namespace ava::tui::runtime_input {
 // otherwise decode without waiting for an initial key. Restore the previous timeout
 // before returning. Escape/paste assembly may still wait after the first byte; poll
 // again after Discarded and apply the turn budget before deciding to block.
-[[nodiscard]] InputPollResult poll_curses_input();
+[[nodiscard]] InputPollResult read_curses_input();
 
 // TUI thread: discard owned startup replay without changing native input, timeout
 // or incomplete-paste tracking. Prompt input cleanup uses this while preserving

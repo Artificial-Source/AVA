@@ -14,6 +14,7 @@
 #include "SettingsDialog.h"
 #include "SubagentsDialog.h"
 #include "TuiInputDispatcher.h"
+#include "TuiSessionStopRequest.h"
 #include "TuiTimeoutHandler.h"
 #include "TuiWakeup.h"
 #include "prompt_stash_internal.h"
@@ -43,15 +44,15 @@ class TuiSessionActions;
 //
 // TuiFrontEnd::run owns the event loop and drives this session through its public members,
 // partly via the handlers TuiTerminalInputHandler and TuiNotificationHandler:
-// it calls start() once, then for every wakeup terminal_input_ready(), service_terminal_input(), terminal_resized(),
-// terminal_signal_received(), branch_summary_changed(), subagents_changed() and/or notified(), followed by flush(),
+// it calls start() once, then for every wakeup TuiTerminalInputHandler::input_ready, TuiTerminalInputHandler::input_pending,
+// terminal_resized(), terminal_signal_received(), branch_summary_changed(), subagents_changed() and/or notified(), followed by flush(),
 // until the application terminates the loop; and finally shutdown().
 // Timers do not go through this object: TuiTimeoutHandler owns them and runs them just before flush().
 // The one exception is the frame timer of the renderer, which paints through paint_due_frame() when a frame becomes due.
 // For now flush() still services every mailbox itself; that part will move into the handlers.
-// Terminal input is read only by service_terminal_input(), never by flush().
+// Terminal input is read only by TuiTerminalInputHandler::input_pending, never by flush().
 // Read docs/engineering/tui-architecture.md before adding a feature or timer.
-class TuiSession final
+class TuiSession final : public TuiSessionStopRequest
 {
  public:
   // TUI thread: construct once after terminal initialization. Members may register
@@ -75,16 +76,6 @@ class TuiSession final
   // Requests a first service of the terminal input: input captured while the terminal was initialized
   // waits above the descriptor and would otherwise not be read until the user types again.
   void start();
-  // TUI thread: the terminal input fd reported ready, with ready being the reported conditions, which may include a hangup or error.
-  //
-  // A hangup or error stops the session at once (an error is also reported by shutdown()); otherwise services the input.
-  void terminal_input_ready(utils::threading::EventLoop::ReadyEvents ready);
-  // TUI thread: read and dispatch terminal input until none is left.
-  //
-  // This is the only place that reads terminal input. It stops early, after one batch or when an active run published
-  // its final result; when input may remain it requests another service (request_terminal_input_service).
-  // Does nothing when the session is stopping.
-  void service_terminal_input();
   // TUI thread: the terminal was resized (SIGWINCH).
   //
   // Resizes the ncurses screen to the kernel's terminal size, which queues KEY_RESIZE,
@@ -159,31 +150,11 @@ class TuiSession final
   // readiness before decoding input. Never waits.
   // Host prompts hold diagram work.
   void service_presentations();
-  // TUI thread, from service_terminal_input only: poll at most 32 input results, including discarded replies,
-  // and dispatch them.
-  //
-  // Returns true when the batch limit was reached, so that input may remain.
-  // Returns false when no input was left, when the session is stopping, or when the active run published its final
-  // result: the input then waits until service_application_updates settled that run, which requests another service.
-  [[nodiscard]] bool service_input_batch();
-  // TUI thread: stop the session when the input stage result outcome is Exit.
-  // Pass/Handled leave the next input or loop phase available.
-  void apply_input_outcome(TuiInputOutcome outcome);
   // TUI thread: whether writing to or reading from the terminal failed.
   //
   // That is the case after a paint failure (latched by the renderer), an error reported on the terminal input fd,
   // or a failure to discard quarantined input. The cause is never reset.
   [[nodiscard]] bool terminal_io_failed() const;
-  // TUI thread: make TuiFrontEnd::run call service_terminal_input in its next turn, without waiting for the
-  // terminal descriptor to become readable (see TuiFrontEnd::terminal_input_wakeup).
-  void request_terminal_input_service() const { terminal_input_wakeup_.notify(); }
-  // TUI thread: stop all further work of this session and ask the application to shut down.
-  //
-  // The session then stays inert until TuiFrontEnd::run leaves its loop and calls shutdown().
-  // Never call this from a timer callback: that deadlocks. Stopping the timers (TuiTimeoutHandler::stop) takes the callback
-  // lock of every running timer, including the one whose callback is running, which TuiTimeoutHandler::expire holds
-  // until that callback returns.
-  void request_stop();
   // TUI input stage: retire wheel cadence and refresh search geometry before
   // requesting the resize frame. Pass leaves ordinary input to later stages.
   TuiInputOutcome handle_resize_input(runtime_input::RuntimeInput const& input);
@@ -228,12 +199,8 @@ class TuiSession final
   TuiSessionActions& frontend_;
   // External initialized terminal, borrowed for TUI-thread input/output until destruction.
   terminal::Context& terminal_context_;
-  // Owner of the timers, borrowed for its registry and to stop it; it outlives this session and all feature timers.
-  TuiTimeoutHandler& timeout_handler_;
   // Token copied for every producer; created from notify_event in TuiFrontEnd::run.
   TuiWakeup notify_wakeup_;
-  // Token that makes TuiFrontEnd::run service the terminal input (see request_terminal_input_service).
-  TuiWakeup terminal_input_wakeup_;
   // TUI-owned display data; readers borrow const views and features update them through named operations.
   RuntimePresentationState presentation_state_;
   // TUI-thread output-modal policy shared by idle and active dispatch. Its current
@@ -249,12 +216,6 @@ class TuiSession final
   bool terminal_signal_received_ = false;
   // TUI-thread cleanup failure copied from completed or stopped runs; survives their reset.
   bool cleanup_failed_ = false;
-  // TUI-thread latch for an error reported on the terminal input fd; it never resets.
-  bool terminal_error_ = false;
-  // TUI-thread latch set when discarding the input that a new host prompt quarantined failed; it never resets.
-  bool discarding_input_failed_ = false;
-  // TUI-thread latch set by request_stop(); once set the session does no more work until shutdown().
-  bool stopping_ = false;
   // The session's one TUI-thread editor; declared before every owner that borrows draft state.
   Composer draft_state_;
   // TUI-thread caches, viewport and frame scheduler; its timer handles retire before the registry.
@@ -298,6 +259,15 @@ class TuiSession final
   // TUI-thread idle handlers in precedence order. Their targets above outlive this
   // dispatcher and stay at stable addresses for the session.
   TuiInputDispatcher input_dispatcher_;
+
+ public:
+  // Accessors.
+
+  // Temporary access.
+  ActiveRun const& active_run_controller() const { return active_run_controller_; }
+  ActiveRunInput& active_run_input() { return active_run_input_; }
+  TuiInputDispatcher& input_dispatcher() { return input_dispatcher_; }
+  RuntimePromptCoordinator& prompt_coordinator() { return prompt_coordinator_; }
 };
 
 } // namespace ava::tui

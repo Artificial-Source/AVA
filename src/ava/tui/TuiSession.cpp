@@ -38,8 +38,6 @@ bool TuiSession::is_action(TuiAction action, InputEvent const& event) const
 
 namespace {
 constexpr std::size_t kKeyboardScrollRows = 3;
-// Fairness budget includes discarded replies, so buffered keys cannot starve updates.
-constexpr std::size_t kInputBatchLimit = 32;
 } // namespace
 using Key = terminal::Key;
 
@@ -47,11 +45,10 @@ using Key = terminal::Key;
 // timers. No callback may run until every borrowed target exists.
 TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_context, std::string const& initial_status_line, TuiTimeoutHandler& timeout_handler,
                        TuiWakeup&& notify_wakeup)
-    : frontend_(frontend),
+    : TuiSessionStopRequest(timeout_handler),
+      frontend_(frontend),
       terminal_context_(terminal_context),
-      timeout_handler_(timeout_handler),
       notify_wakeup_(std::move(notify_wakeup)),
-      terminal_input_wakeup_(frontend.terminal_input_wakeup()),
       presentation_state_(frontend, initial_status_line),
       command_output_(presentation_state_),
       attachments_(presentation_state_),
@@ -65,7 +62,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       branch_summary_(frontend, presentation_state_, selectors_, renderer_, terminal_context),
       prompt_stash_(presentation_state_, draft_state_, renderer_, selectors_, frontend.key_bindings(), attachments_),
       transcript_search_(presentation_state_, renderer_, navigation_, selectors_),
-      prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, notify_wakeup_, &selectors_),
+      prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, *this, notify_wakeup_, &selectors_),
       mermaid_presentation_(presentation_state_, renderer_, transcript_search_, frontend_.mermaid_bridge()),
       action_controller_(frontend, presentation_state_, draft_state_, renderer_, selectors_, session_selector_, attachments_),
       subagents_dialog_(presentation_state_, selectors_),
@@ -524,24 +521,6 @@ TuiInputOutcome TuiSession::render_input()
   return TuiInputOutcome::Handled;
 }
 
-void TuiSession::apply_input_outcome(TuiInputOutcome outcome)
-{
-  if (outcome == TuiInputOutcome::Exit)
-    request_stop();
-}
-
-void TuiSession::request_stop()
-{
-  if (stopping_)
-    return;
-  stopping_ = true;
-  // A stopping session runs no more timers; they must not keep waking the TUI thread.
-  timeout_handler_.stop();
-  // The TUI does not end its own event loop: the application decides when to shut down.
-  core::Application::instance().request_shutdown();
-}
-
-
 // Bounded live consumption preserves input fairness. A published completion
 // freezes its producers and settles the final finite backlog within complete().
 bool TuiSession::service_application_updates()
@@ -555,7 +534,7 @@ bool TuiSession::service_application_updates()
     if (completed->break_loop())
       request_stop();
     // service_input_batch stopped reading when this run published its final result; read what was held back.
-    request_terminal_input_service();
+    core::Application::tui_frontend().terminal_input_handler().maybe_have_pending_input();
   }
   return active_run_controller_.has_pending_updates();
 }
@@ -573,51 +552,6 @@ void TuiSession::service_presentations()
   static_cast<void>(mermaid_presentation_.service_if_changed());
 }
 
-// Count decoded and discarded results alike. A full batch makes service_terminal_input request another
-// turn, which services providers, signals and timers before polling buffered input again.
-bool TuiSession::service_input_batch()
-{
-  // A failed handoff paint stops the session at once (also during this batch), so that no input is dispatched that the
-  // user can no longer see the effect of. A failed frame timer paint stops it in the flush that follows the timers.
-  for (std::size_t count = 0; count < kInputBatchLimit && !stopping_; ++count)
-  {
-    // Process a published final result before decoding more keys: settling the run in service_application_updates
-    // requests another input service.
-    if (active_run_controller_.active() && !active_run_controller_.accepts_input())
-      return false;
-    auto polled = runtime_input::poll_curses_input();
-    if (polled.kind == runtime_input::InputPollKind::Empty)
-    {
-      // A newly painted host prompt rejects typeahead until this empty boundary
-      // and a final native flush, since a decoding error can also report Empty.
-      if (!prompt_coordinator_.input_drained())
-      {
-        discarding_input_failed_ = true;
-        request_stop();
-      }
-      return false;
-    }
-    // Discarded control replies consumed input too. Count them toward fairness,
-    // but keep draining before an empty fd can hide ncurses-buffered keys.
-    if (polled.kind == runtime_input::InputPollKind::Discarded)
-      continue;
-    auto const& input = polled.input;
-    auto const outcome = active_run_controller_.active() ? active_run_input_.dispatch(input) : input_dispatcher_.dispatch(input);
-    apply_input_outcome(outcome);
-  }
-  // A full batch may leave bytes in ncurses even without fd readiness. Give
-  // application work and due timers another turn, then poll input without sleep.
-  return !stopping_;
-}
-
-void TuiSession::service_terminal_input()
-{
-  if (stopping_)
-    return;
-  if (service_input_batch())
-    request_terminal_input_service();
-}
-
 void TuiSession::start()
 {
   // Establish one initial frame before the first wait. Later ordinary changes share
@@ -627,23 +561,7 @@ void TuiSession::start()
   static_cast<void>(renderer_.paint_for_handoff());
   // Input that arrived while the terminal was initialized (the startup replay queue, the keyboard negotiation buffer)
   // does not make the terminal descriptor readable.
-  request_terminal_input_service();
-}
-
-void TuiSession::terminal_input_ready(utils::threading::EventLoop::ReadyEvents ready)
-{
-  using ReadyEvents = utils::threading::EventLoop::ReadyEvents;
-  // An error is a failure: shutdown() reports it (see terminal_io_failed).
-  terminal_error_ = terminal_error_ || has_event(ready, ReadyEvents::error);
-  // Without a terminal, nothing can be shown anymore. Stop at once; input that is still buffered is not read:
-  // the user could not see what it would act on. shutdown() retires an active run and the application's teardown
-  // a running branch summary.
-  if (terminal_error_ || has_event(ready, ReadyEvents::hangup))
-  {
-    request_stop();
-    return;
-  }
-  service_terminal_input();
+  core::Application::tui_frontend().terminal_input_handler().maybe_have_pending_input();
 }
 
 void TuiSession::terminal_resized()
@@ -652,7 +570,7 @@ void TuiSession::terminal_resized()
     return;
   refresh_geometry_from_kernel();
   // A changed size queued KEY_RESIZE, which does not make the terminal descriptor readable.
-  request_terminal_input_service();
+  core::Application::tui_frontend().terminal_input_handler().maybe_have_pending_input();
 }
 
 // The event loop calls this before flush(), so that flush() already sees the stopped session.
@@ -723,7 +641,7 @@ void TuiSession::flush()
 
 bool TuiSession::terminal_io_failed() const
 {
-  return renderer_.render_failed() || terminal_error_ || discarding_input_failed_;
+  return renderer_.render_failed() || core::Application::tui_frontend().terminal_input_handler().terminal_error();
 }
 
 app::ExitCode TuiSession::shutdown(std::function<bool()> const& before_shutdown)

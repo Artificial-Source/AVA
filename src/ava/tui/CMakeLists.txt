@@ -51,6 +51,7 @@ add_library(ava_tui
   "tool_cards.cpp"
   "TuiFrontEnd.cpp"
   "TuiSession.cpp"
+  "TuiSessionStopRequest.cpp"
   "TuiTerminalInputHandler.cpp"
   "TuiNotificationHandler.cpp"
   "TuiTimeoutHandler.cpp"

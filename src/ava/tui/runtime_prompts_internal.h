@@ -28,6 +28,7 @@ class RuntimePresentationState;
 
 struct ComposerSnapshot;
 class TuiFrontEnd;
+class TuiSessionStopRequest;
 class SelectorHost;
 class RuntimeRenderer;
 class TuiSessionGrantRegistry;
@@ -75,10 +76,11 @@ class RuntimePromptCoordinator final
 {
  public:
   // TUI thread: bind session collaborators before accepting requests.
-  // The optional selector must outlive this stable callback target.
+  // The session and the optional selector must outlive this stable callback target.
+  // The session is stopped when discarding quarantined input fails (see terminal_input_exhausted).
   // Prompt requests from workers wake the TUI thread through copies of wakeup.
   RuntimePromptCoordinator(RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants, RuntimeRenderer& renderer,
-                           TuiWakeup wakeup, SelectorHost* selectors = nullptr);
+                           TuiSessionStopRequest& session, TuiWakeup wakeup, SelectorHost* selectors = nullptr);
   // Not copyable: one owner releases active requests, and resolver callbacks and auto_resolving_question_ retain its address.
   RuntimePromptCoordinator(RuntimePromptCoordinator const&) = delete;
   RuntimePromptCoordinator& operator=(RuntimePromptCoordinator const&) = delete;
@@ -114,12 +116,13 @@ class RuntimePromptCoordinator final
   // TUI thread: check stop/signal cancellation before a retained key, then route only
   // to the current prompt. Permission Escape returns with its claim still held.
   [[nodiscard]] PromptServiceOutcome handle_input(runtime_input::RuntimeInput const& input);
-  // TUI input stage, only after the real decoder reports Empty: flush remaining
+  // TUI input stage, only while input_quarantined() and after the real decoder reports Empty: flush remaining
   // native/replay input before allowing later keys to answer the painted prompt.
-  // Empty also covers decoding errors. False means flushing failed and the claim
-  // completed with Io; the caller must stop the session. Earlier batches discard
-  // typeahead under the usual input budget, without blocking other loop stages.
-  [[nodiscard]] bool input_drained();
+  //
+  // Empty also covers decoding errors. If flushing fails, the claim completes with Io, the input stays quarantined
+  // and the session is stopped (TuiSessionStopRequest::request_stop); otherwise the quarantine is lifted.
+  // Earlier batches discard typeahead under the usual input budget, without blocking other loop stages.
+  void terminal_input_exhausted();
   // TUI thread: normal cancellation checks a ready automatic answer first. Shutdown
   // uses the prepared result and retires callbacks before releasing the worker.
   [[nodiscard]] PromptServiceOutcome cancel_active(PromptCancelReason reason);
@@ -145,6 +148,9 @@ class RuntimePromptCoordinator final
   // and destroy the replaced target unlocked. Empty replacement does not allocate.
   // In-flight copies may still run; captured owners must survive those invocations.
   void set_audit_sink(ava::event::RuntimeEventSink sink);
+
+  // Accessor.
+  bool input_quarantined() const { return input_quarantined_; }
 
   // Queued prompts, decisions and audit callbacks contain arbitrary user text.
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
@@ -237,6 +243,8 @@ class RuntimePromptCoordinator final
   // Optional session borrow used only on the TUI thread. Prompt acquisition closes
   // overview/stash lists that would otherwise hide beneath its new surface.
   SelectorHost* selectors_ = nullptr;
+  // TUI thread: the session that owns this object, stopped when discarding quarantined input fails.
+  TuiSessionStopRequest& session_;
   // Serializes worker enqueueing, queue removal and pending cancellation. All
   // callbacks run after unlock so reentry cannot deadlock this queue.
   mutable std::mutex prompt_request_mutex_;

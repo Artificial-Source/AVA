@@ -147,8 +147,7 @@ class TerminalBackgroundDetectionGuard
 
 void TuiFrontEnd::set_tui_session(TuiSession* session)
 {
-  // For now these handlers forward to the session.
-  terminal_input_handler_.set_tui_session(session);
+  // For now this handler forwards to the session.
   notification_handler_.set_tui_session(session);
 }
 
@@ -253,7 +252,7 @@ app::ExitCode TuiFrontEnd::run()
       deadline = timeout_handler_.next_deadline();
 
       // Wait for the next Event. A deadline in the past, of a timer that was started during this turn, makes this a poll that does not block.
-      // Terminal input is never left behind above the descriptor at this point: TuiSession::service_terminal_input read until
+      // Terminal input is never left behind above the descriptor at this point: TuiTerminalInputHandler::input_pending read until
       // it found no input, or terminal_input_wakeup() was notified, which makes this wait return at once.
       if (deadline)
         event_loop.wait_until(*deadline);
@@ -273,7 +272,8 @@ app::ExitCode TuiFrontEnd::run()
           {
             int const fd = wait_result.fd(index);
             EventLoop::ReadyEvents const ready_events = wait_result.ready_events(index);
-            terminal_input_handler_.input_ready(fd, ready_events);
+            terminal_input_handler_.input_ready(session, fd, ready_events, session.active_run_controller(), session.active_run_input(),
+                                                session.input_dispatcher(), session.prompt_coordinator());
           }
           else if ((event & signals_event).any())
           {
@@ -304,7 +304,8 @@ app::ExitCode TuiFrontEnd::run()
           else if ((event & terminal_input_pending_event_).any())
           {
             // Terminal input may be waiting above the descriptor (see terminal_input_wakeup).
-            terminal_input_handler_.input_pending();
+            terminal_input_handler_.input_pending(session, session.active_run_controller(), session.active_run_input(), session.input_dispatcher(),
+                                                  session.prompt_coordinator());
           }
           else
             notification_handler_.notified();

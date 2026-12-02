@@ -1,20 +1,21 @@
 // Holds prompt requests until TUI callbacks stop borrowing the waiting worker's data.
 #include "sys.h"
+#include "composer.h"
+#include "runtime.h"
+#include "runtime_input_internal.h"
+#include "runtime_prompts_internal.h"
+#include "runtime_render_internal.h"
+#include "runtime_state_internal.h"
+#include "runtime_transcript_internal.h"
+#include "runtime_views_internal.h"
+#include "session_grants.h"
+#include "terminal.h"
 #include "PendingPermissionRequest.h"
 #include "PendingQuestionRequest.h"
 #include "SelectorHost.h"
+#include "TuiFrontEnd.h"
+#include "TuiSessionStopRequest.h"
 #include "ava/event/events.h"
-#include "ava/tui/TuiFrontEnd.h"
-#include "ava/tui/composer.h"
-#include "ava/tui/runtime.h"
-#include "ava/tui/runtime_input_internal.h"
-#include "ava/tui/runtime_prompts_internal.h"
-#include "ava/tui/runtime_render_internal.h"
-#include "ava/tui/runtime_state_internal.h"
-#include "ava/tui/runtime_transcript_internal.h"
-#include "ava/tui/runtime_views_internal.h"
-#include "ava/tui/session_grants.h"
-#include "ava/tui/terminal.h"
 #include "ava/core/Application.h"
 
 #include <utility>
@@ -30,11 +31,12 @@ using runtime_views::question_answer_from_view;
 using runtime_views::question_prompt_view;
 
 RuntimePromptCoordinator::RuntimePromptCoordinator(RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants, RuntimeRenderer& renderer,
-                                                   TuiWakeup wakeup, SelectorHost* selectors)
+                                                   TuiSessionStopRequest& session, TuiWakeup wakeup, SelectorHost* selectors)
     : presentation_(presentation),
       session_grants_(session_grants),
       renderer_(renderer),
       selectors_(selectors),
+      session_(session),
       notify_wakeup_(std::move(wakeup))
 {
 }
@@ -716,30 +718,22 @@ PromptServiceOutcome RuntimePromptCoordinator::handle_input(RuntimeInput const& 
   }
 }
 
-bool RuntimePromptCoordinator::input_drained()
+void RuntimePromptCoordinator::terminal_input_exhausted()
 {
-  if (!input_quarantined_)
-    return true;
-  // ncurses ERR also covers invalid/incomplete UTF-8, not just an empty fd.
-  // Clear every replay source and flush native buffering before accepting keys;
-  // otherwise a stale 'a' after a bad byte could become a permission answer.
-  runtime_input::clear_startup_input_queue();
-  auto& terminal = ava::core::Application::instance().terminal_context();
-  wchar_t discarded = 0;
-  while (terminal.try_get_buffered_keyboard_input(&discarded))
-  {
-  }
-  if (!terminal::Context::flushinp())
+  // Only call this function when input must be quarantined.
+  ASSERT(input_quarantined_);
+  if (!ava::core::Application::tui_frontend().terminal_input_handler().discard_buffered_terminal_input())
   {
     auto error = std::unexpected(ava::core::Error(ava::core::ErrorCategory::Io, "failed to discard buffered prompt input"));
     if (std::holds_alternative<std::shared_ptr<PendingPermissionRequest>>(active_request_))
       static_cast<void>(complete_permission(std::move(error)));
     else
       static_cast<void>(complete_question(std::move(error)));
-    return false;
+    // A terminal error occurred: stop the session, which reads no more input. The input stays quarantined.
+    session_.request_stop();
+    return;
   }
   input_quarantined_ = false;
-  return true;
 }
 
 PromptServiceOutcome RuntimePromptCoordinator::cancel_active_after_auto(PromptCancelReason reason)

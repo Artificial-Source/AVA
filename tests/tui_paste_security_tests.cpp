@@ -22,7 +22,7 @@
 namespace {
 
 using ava::tui::runtime_input::InputPollKind;
-using ava::tui::runtime_input::poll_curses_input;
+using ava::tui::runtime_input::read_curses_input;
 using ava::tui::terminal::Key;
 
 // The public safety boundary is one MiB of retained paste, independent of tail length.
@@ -128,7 +128,7 @@ void expect_discarded_bytes(std::size_t count, std::string_view label)
 {
   std::size_t discarded = 0;
   for (std::size_t index = 0; index < count; ++index)
-    if (poll_curses_input().kind == InputPollKind::Discarded)
+    if (read_curses_input().kind == InputPollKind::Discarded)
       ++discarded;
   ava::tests::expect_eq(discarded, count, std::string(label) + ": each native byte consumes one discarded input-budget item");
 }
@@ -137,7 +137,7 @@ void expect_discarded_bytes(std::size_t count, std::string_view label)
 // after the full closing marker. No reference escapes the polling call or assertion.
 void expect_keyboard_character(char character, std::string_view label)
 {
-  auto const input = poll_curses_input();
+  auto const input = read_curses_input();
   expect(input.kind == InputPollKind::Input && input.input.event.key == Key::Character && !input.input.bracketed_paste &&
              input.input.text == std::string(1, character),
          std::string(label));
@@ -147,7 +147,7 @@ void expect_keyboard_character(char character, std::string_view label)
 // the closing marker released ownership without swallowing subsequent input.
 void expect_keyboard_enter(std::string_view label)
 {
-  auto const input = poll_curses_input();
+  auto const input = read_curses_input();
   expect(input.kind == InputPollKind::Input && input.input.event.key == Key::Enter && !input.input.bracketed_paste, std::string(label));
 }
 
@@ -159,7 +159,7 @@ bool read_capped_prefix(NativePasteInput& input, std::string_view tail)
   bytes.append(kPasteLimit, 'p');
   bytes.append(tail);
   input.use_file(bytes);
-  auto const prefix = poll_curses_input();
+  auto const prefix = read_curses_input();
   return ava::tests::require(prefix.kind == InputPollKind::Input && prefix.input.bracketed_paste && prefix.input.text == std::string(kPasteLimit, 'p'),
                              "one-MiB paste cap returns exactly one owned paste prefix");
 }
@@ -181,7 +181,7 @@ void test_capped_paste_tail_is_discarded()
   expect_discarded_bytes(2 + kPasteEnd.size(), "remaining capped-paste tail and marker");
   expect_keyboard_character('z', "fresh character follows a capped paste's closing marker");
   expect_keyboard_enter("fresh Enter follows a capped paste's closing marker");
-  expect(poll_curses_input().kind == InputPollKind::Empty, "capped-paste source is empty only after its complete tail");
+  expect(read_curses_input().kind == InputPollKind::Empty, "capped-paste source is empty only after its complete tail");
 }
 
 // The open pipe supplies no further bytes until the real one-second paste read
@@ -191,7 +191,7 @@ void test_timed_out_paste_survives_prompt_flush()
 {
   NativePasteInput input;
   input.write_bytes(std::string(kPasteStart) + "retained");
-  auto prefix = poll_curses_input();
+  auto prefix = read_curses_input();
   if (!ava::tests::require(prefix.kind == InputPollKind::Input && prefix.input.bracketed_paste && prefix.input.text == "retained",
                            "paste timeout returns its retained prefix as one paste event"))
     return;
@@ -199,11 +199,11 @@ void test_timed_out_paste_survives_prompt_flush()
   ava::tui::runtime_input::clear_startup_input_queue();
   static_cast<void>(ava::tui::terminal::Context::flushinp());
   expect(ava::tui::runtime_input::startup_input_queue_size() == 0, "prompt flush removes queued paste text");
-  expect(poll_curses_input().kind == InputPollKind::Empty, "temporary native emptiness preserves incomplete-paste ownership");
+  expect(read_curses_input().kind == InputPollKind::Empty, "temporary native emptiness preserves incomplete-paste ownership");
 
   input.write_bytes("a\n");
   expect_discarded_bytes(2, "delayed answer-looking paste bytes after prompt flush");
-  expect(poll_curses_input().kind == InputPollKind::Empty, "drained delayed fragment still awaits the closing marker");
+  expect(read_curses_input().kind == InputPollKind::Empty, "drained delayed fragment still awaits the closing marker");
   input.write_bytes(std::string(kPasteEnd) + "z");
   expect_discarded_bytes(kPasteEnd.size(), "delayed closing marker");
   expect_keyboard_character('z', "keyboard input resumes after the timed-out paste actually ends");
@@ -218,14 +218,14 @@ void test_closing_marker_split_across_timeout()
   {
     NativePasteInput input;
     input.write_bytes(std::string(kPasteStart) + "prefix" + std::string(kPasteEnd.substr(0, split)));
-    auto const prefix = poll_curses_input();
+    auto const prefix = read_curses_input();
     auto const label = "closing marker split at byte " + std::to_string(split);
     if (!ava::tests::require(prefix.kind == InputPollKind::Input && prefix.input.bracketed_paste && prefix.input.text.starts_with("prefix"),
                              label + " returns an owned paste after timeout"))
       continue;
     ava::tui::runtime_input::clear_startup_input_queue();
     static_cast<void>(ava::tui::terminal::Context::flushinp());
-    expect(poll_curses_input().kind == InputPollKind::Empty, label + " has no native continuation yet");
+    expect(read_curses_input().kind == InputPollKind::Empty, label + " has no native continuation yet");
     input.write_bytes(std::string(kPasteEnd.substr(split)) + "z");
     expect_discarded_bytes(kPasteEnd.size() - split, label);
     expect_keyboard_character('z', label + " releases ownership only after the marker suffix");
@@ -244,7 +244,7 @@ void test_closing_marker_split_across_discard_polls()
   {
     input.write_bytes(kPasteEnd.substr(index, 1));
     expect_discarded_bytes(1, "closing marker fragmented across discard polls");
-    expect(poll_curses_input().kind == InputPollKind::Empty, "each marker fragment ends at real native emptiness");
+    expect(read_curses_input().kind == InputPollKind::Empty, "each marker fragment ends at real native emptiness");
     ava::tui::runtime_input::clear_startup_input_queue();
     static_cast<void>(ava::tui::terminal::Context::flushinp());
   }
@@ -265,7 +265,7 @@ void test_malformed_markers_and_repeated_escape()
     return;
   expect_discarded_bytes(discarded_bytes, "malformed markers and repeated Escape in capped paste");
   expect_keyboard_character('z', "final repeated Escape can begin the actual closing marker");
-  expect(poll_curses_input().kind == InputPollKind::Empty, "malformed paste markers leave no answer keys behind");
+  expect(read_curses_input().kind == InputPollKind::Empty, "malformed paste markers leave no answer keys behind");
 }
 
 // An actual native-fixture boundary retires incomplete-paste state. The following
@@ -282,7 +282,7 @@ void test_decoder_reset_at_input_boundary()
     new_input.write_bytes("a\r");
     expect_keyboard_character('a', "new input fixture accepts keyboard text after decoder reset");
     expect_keyboard_enter("new input fixture accepts Enter after decoder reset");
-    expect(poll_curses_input().kind == InputPollKind::Empty, "new fixture contains no retired paste replay");
+    expect(read_curses_input().kind == InputPollKind::Empty, "new fixture contains no retired paste replay");
   }
 }
 

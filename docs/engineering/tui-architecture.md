@@ -16,7 +16,7 @@ These files coordinate work. Keep feature algorithms in the owners listed below.
 
 For a submitted message, follow `RuntimeSubmitController::submit`,
 `ActiveRun::start`, `ActiveRunInbox`, and `ActiveRun::complete`. For a key,
-follow `runtime_input::poll_curses_input`, the dispatch order in the session
+follow `runtime_input::read_curses_input`, the dispatch order in the session
 constructor, and the first handler that consumes the key. Active submissions use
 `ActiveRunInput` for ordinary keys.
 
@@ -242,9 +242,10 @@ subagent coordinator before `run` starts. Then `run` repeats:
 4. **Dispatch.** Pass input readiness, including hangup and error, to
    `TuiTerminalInputHandler::input_ready`, the terminal-input-pending Event to
    `TuiTerminalInputHandler::input_pending`, and notifications to
-   `TuiNotificationHandler::notified`. For now these handlers only forward
-   to `TuiSession`. Both terminal input handlers end in `TuiSession::service_terminal_input`,
-   the only place that reads and dispatches terminal input: it polls up to 32 input results
+   `TuiNotificationHandler::notified`. For now the notification handler only forwards
+   to `TuiSession`. Both terminal input handlers end in `TuiTerminalInputHandler::input_pending`,
+   the only place that reads terminal input; it dispatches that input to the input stages that the
+   session passes in (`ActiveRunInput` during a run, `TuiInputDispatcher` otherwise). It polls up to 32 input results
    (a discarded control reply consumed input and counts toward that budget) until none is left.
    A full batch notifies the terminal-input-pending Event (`TuiFrontEnd::terminal_input_wakeup`),
    so that timers, application updates and signals get a turn before the next batch.

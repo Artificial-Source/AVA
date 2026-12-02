@@ -1840,7 +1840,7 @@ class InputReadDeadline
 ava::tui::runtime_input::InputPollResult wait_for_decoded_input(std::chrono::milliseconds timeout)
 {
   using namespace ava::tui;
-  auto input = runtime_input::poll_curses_input();
+  auto input = runtime_input::read_curses_input();
   if (input.kind == runtime_input::InputPollKind::Input)
     return input;
   auto& terminal_context = ava::core::Application::instance().terminal_context();
@@ -1859,7 +1859,7 @@ ava::tui::runtime_input::InputPollResult wait_for_decoded_input(std::chrono::mil
       event_loop.wait();
     if (event_loop.terminal_hangup() || event_loop.terminal_error())
       break;
-    input = runtime_input::poll_curses_input();
+    input = runtime_input::read_curses_input();
     if (input.kind == runtime_input::InputPollKind::Input)
       return input;
   }
@@ -1902,17 +1902,17 @@ void test_startup_input_fifo_order_and_cap()
              ava::tui::runtime_input::enqueue_startup_input(std::move(paste)) && ava::tui::runtime_input::startup_input_queue_size() == 4,
          "startup input queue preserves insertion order for key, resize, and complete paste events");
 
-  auto const first_result = ava::tui::runtime_input::poll_curses_input();
+  auto const first_result = ava::tui::runtime_input::read_curses_input();
   auto const* first = first_result.kind == ava::tui::runtime_input::InputPollKind::Input ? &first_result.input : nullptr;
-  auto const second_result = ava::tui::runtime_input::poll_curses_input();
+  auto const second_result = ava::tui::runtime_input::read_curses_input();
   auto const* second = second_result.kind == ava::tui::runtime_input::InputPollKind::Input ? &second_result.input : nullptr;
   expect(first && first->event.key == ava::tui::terminal::Key::Character && first->text == "a" && second && second->resize &&
              ava::tui::runtime_input::startup_input_queue_size() == 2,
          "polls drain the startup FIFO before touching ncurses");
 
   // Polling the remaining replay events does not require a live curses screen.
-  auto const third = ava::tui::runtime_input::poll_curses_input();
-  auto const fourth = ava::tui::runtime_input::poll_curses_input();
+  auto const third = ava::tui::runtime_input::read_curses_input();
+  auto const fourth = ava::tui::runtime_input::read_curses_input();
   expect(third.kind == ava::tui::runtime_input::InputPollKind::Input && fourth.kind == ava::tui::runtime_input::InputPollKind::Input &&
              third.input.event.key == ava::tui::terminal::Key::Enter && fourth.input.bracketed_paste && fourth.input.text == "pasted" &&
              ava::tui::runtime_input::startup_input_queue_size() == 0,
@@ -1937,11 +1937,11 @@ void test_poll_distinguishes_discarded_input()
   static_cast<void>(ava::tui::terminal::Context::flushinp());
   push_bytes_to_curses("\x1b]11;rgb:ffff/ffff/ffff\a\x1b[?5uz");
   ava::tui::arm_terminal_background_response_handler();
-  expect(poll_curses_input().kind == InputPollKind::Discarded, "OSC 11 consumes input without ending the batch");
-  expect(poll_curses_input().kind == InputPollKind::Discarded, "Kitty reply consumes input without ending the batch");
-  auto const key = poll_curses_input();
+  expect(read_curses_input().kind == InputPollKind::Discarded, "OSC 11 consumes input without ending the batch");
+  expect(read_curses_input().kind == InputPollKind::Discarded, "Kitty reply consumes input without ending the batch");
+  auto const key = read_curses_input();
   expect(key.kind == InputPollKind::Input && key.input.text == "z", "buffered key survives preceding discarded replies");
-  expect(poll_curses_input().kind == InputPollKind::Empty, "only native exhaustion ends the input batch");
+  expect(read_curses_input().kind == InputPollKind::Empty, "only native exhaustion ends the input batch");
   ava::tui::disarm_terminal_background_response_handler();
   ava::tui::reset_detected_terminal_background_appearance();
 }
@@ -1999,7 +1999,7 @@ void test_osc11_handler_arming_and_virtual_probe()
              active.badge == "OSC 11" && active.detail.find("OSC 11") != std::string::npos && active.detail.find("ffff") == std::string::npos,
          "virtual probe applies OSC 11 light theme without exposing raw reply bytes");
 
-  auto const queued_result = ava::tui::runtime_input::poll_curses_input();
+  auto const queued_result = ava::tui::runtime_input::read_curses_input();
   auto const* queued = queued_result.kind == ava::tui::runtime_input::InputPollKind::Input ? &queued_result.input : nullptr;
   expect(queued && queued->event.key == ava::tui::terminal::Key::Character && queued->text == "z" && ava::tui::runtime_input::startup_input_queue_size() == 0,
          "virtual probe preserves a key typed during OSC 11 drain and discards Kitty protocol replies");
@@ -2137,7 +2137,7 @@ void test_osc11_reply_inside_startup_bracketed_paste(bool use_st)
   expect(ava::tui::detected_terminal_background_appearance() == ava::tui::TerminalBackgroundAppearance::Light,
          use_st ? "ST OSC 11 reply inside startup paste sets light appearance" : "BEL OSC 11 reply inside startup paste sets light appearance");
 
-  auto const queued_result = ava::tui::runtime_input::poll_curses_input();
+  auto const queued_result = ava::tui::runtime_input::read_curses_input();
   auto const* queued = queued_result.kind == ava::tui::runtime_input::InputPollKind::Input ? &queued_result.input : nullptr;
   expect(queued && queued->bracketed_paste && queued->text == "helloworld" && ava::tui::runtime_input::startup_input_queue_size() == 0,
          use_st ? "ST OSC 11 reply is stripped from one complete startup paste with contiguous user text"
@@ -2183,7 +2183,7 @@ void test_non_owned_escape_inside_startup_bracketed_paste_is_preserved()
 
   expect(!ava::tui::detected_terminal_background_appearance(), "non-OSC-11 escape inside startup paste does not mutate appearance");
 
-  auto const queued_result = ava::tui::runtime_input::poll_curses_input();
+  auto const queued_result = ava::tui::runtime_input::read_curses_input();
   auto const* queued = queued_result.kind == ava::tui::runtime_input::InputPollKind::Input ? &queued_result.input : nullptr;
   // ESC/BEL are stripped by paste normalization; printable OSC body remains so the
   // sequence is not silently discarded under protocol ownership.
@@ -2227,7 +2227,7 @@ void test_disarmed_and_malformed_osc11_inside_startup_bracketed_paste_preserve_s
     ava::tui::runtime_input::drain_startup_probe_input(std::chrono::milliseconds(50));
 
     expect(!ava::tui::detected_terminal_background_appearance(), "disarmed OSC 11 reply inside startup paste does not mutate appearance");
-    auto const queued_result = ava::tui::runtime_input::poll_curses_input();
+    auto const queued_result = ava::tui::runtime_input::read_curses_input();
     auto const* queued = queued_result.kind == ava::tui::runtime_input::InputPollKind::Input ? &queued_result.input : nullptr;
     expect(queued && queued->bracketed_paste && queued->text == "pre]11;rgb:ffff/ffff/ffffpost" && ava::tui::runtime_input::startup_input_queue_size() == 0,
            "disarmed valid OSC 11 inside paste is preserved under ordinary normalization");
@@ -2260,7 +2260,7 @@ void test_disarmed_and_malformed_osc11_inside_startup_bracketed_paste_preserve_s
     ava::tui::disarm_terminal_background_response_handler();
 
     expect(!ava::tui::detected_terminal_background_appearance(), "malformed OSC 11 inside startup paste does not mutate appearance");
-    auto const queued_result = ava::tui::runtime_input::poll_curses_input();
+    auto const queued_result = ava::tui::runtime_input::read_curses_input();
     auto const* queued = queued_result.kind == ava::tui::runtime_input::InputPollKind::Input ? &queued_result.input : nullptr;
     expect(queued && queued->bracketed_paste && queued->text == "x]11;rgb:ff/ffy" && ava::tui::runtime_input::startup_input_queue_size() == 0,
            "malformed OSC 11 inside paste is preserved under ordinary normalization");
@@ -2326,7 +2326,7 @@ void expect_no_residual_mouse_payload(std::string_view label)
 {
   for (std::size_t count = 0; count < 64; ++count)
   {
-    auto residual = ava::tui::runtime_input::poll_curses_input();
+    auto residual = ava::tui::runtime_input::read_curses_input();
     if (residual.kind == ava::tui::runtime_input::InputPollKind::Empty)
       return;
     // Consuming an unsupported report does not prove the buffered queue is empty.
@@ -2357,7 +2357,7 @@ void test_same_size_geometry_refresh_does_not_inject_key_resize()
     int resize_count = 0;
     for (int i = 0; i < 64; ++i)
     {
-      auto input_event = ava::tui::runtime_input::poll_curses_input();
+      auto input_event = ava::tui::runtime_input::read_curses_input();
       if (input_event.kind == ava::tui::runtime_input::InputPollKind::Empty)
         break;
       if (input_event.kind == ava::tui::runtime_input::InputPollKind::Input && input_event.input.resize)

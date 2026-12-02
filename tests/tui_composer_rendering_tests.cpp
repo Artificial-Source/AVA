@@ -682,7 +682,8 @@ bool test_active_run_session_transition_discards_prior_session_events()
   ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active_select_list);
   ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
                                              ava::core::Application::instance().terminal_context());
-  ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, event_loop.wakeup());
+  tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
+  ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, session, event_loop.wakeup());
   ava::tui::RuntimePromptStashController prompt_stash(presentation, draft_state, renderer, active_select_list, frontend.frontend()->key_bindings(),
                                                       attachments);
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
@@ -807,7 +808,8 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
       ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active_select_list);
       ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
                                                  ava::core::Application::instance().terminal_context());
-      ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, event_loop.wakeup());
+      tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
+      ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, session, event_loop.wakeup());
       ava::tui::RuntimePromptStashController prompt_stash(presentation, draft_state, renderer, active_select_list, frontend.frontend()->key_bindings(),
                                                           attachments);
       ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
@@ -892,7 +894,9 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
     // Resolve through the coordinator so the run remains alive for the deferred plugin dialog.
       ava::tui::runtime_input::RuntimeInput enter;
       enter.event.key = ava::tui::terminal::Key::Enter;
-      expect(prompt_coordinator.input_drained(), "fixture drains input before intentional host answer");
+      // Stand in for the read loop reaching an empty read, so that the deliberate key below answers the prompt.
+      expect(prompt_coordinator.input_quarantined(), "a newly opened host prompt quarantines typeahead");
+      prompt_coordinator.terminal_input_exhausted();
       static_cast<void>(prompt_coordinator.handle_input(enter));
       bool const host_retired = !prompt_coordinator.has_active();
       static_cast<void>(active_run.consume());
@@ -942,7 +946,8 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
   ava::tui::RuntimeNavigationController navigation(presentation, composer, renderer);
   ava::tui::SelectorHost selectors(presentation);
   ava::tui::TranscriptSearchController search(presentation, renderer, navigation, selectors);
-  ava::tui::RuntimePromptCoordinator prompts(presentation, grants, renderer, event_loop.wakeup());
+  tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
+  ava::tui::RuntimePromptCoordinator prompts(presentation, grants, renderer, session, event_loop.wakeup());
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
   ava::tui::SubagentsDialog workspace(presentation, selectors);
   ava::tui::SessionTransitionCoordinator transitions(presentation, composer, renderer, search, workspace, selectors, attachments, grants);
@@ -1026,8 +1031,10 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
   if (!ava::tests::require(prompts.has_active() && !presentation.screen().plugin_ui_modal && !active_run.has_pending_updates(),
                            "host prompt holds plugin presentation without other runnable work"))
     return false;
-  if (!ava::tests::require(prompts.input_drained(), "discard typeahead before the deliberate host answer"))
+  // Stand in for the read loop reaching an empty read, so that the deliberate key below answers the prompt.
+  if (!ava::tests::require(prompts.input_quarantined(), "a newly opened host prompt quarantines typeahead"))
     return false;
+  prompts.terminal_input_exhausted();
   timeout.start(std::chrono::seconds{2});
   ava::tui::runtime_input::RuntimeInput enter;
   enter.event.key = ava::tui::terminal::Key::Enter;
@@ -1075,7 +1082,8 @@ bool test_attached_prompt_render_failure_returns_io()
   ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer);
 
   ava::tui::TuiSessionGrantRegistry grants;
-  ava::tui::RuntimePromptCoordinator coordinator(presentation, grants, renderer, event_loop.wakeup());
+  tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
+  ava::tui::RuntimePromptCoordinator coordinator(presentation, grants, renderer, session, event_loop.wakeup());
   bool passed = true;
   for (bool permission : {false, true})
   {
@@ -1120,7 +1128,8 @@ bool test_claimed_question_cancellation_keeps_automatic_answer()
   ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer);
 
   ava::tui::TuiSessionGrantRegistry grants;
-  ava::tui::RuntimePromptCoordinator coordinator(presentation, grants, renderer, event_loop.wakeup());
+  tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
+  ava::tui::RuntimePromptCoordinator coordinator(presentation, grants, renderer, session, event_loop.wakeup());
   bool passed = true;
   for (bool throws : {false, true})
   {
@@ -1177,7 +1186,8 @@ bool test_atomic_search_input_prompt_precedence()
   ava::tui::Composer draft_state;
   ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
   ava::tui::TuiSessionGrantRegistry session_grants;
-  ava::tui::RuntimePromptCoordinator coordinator(presentation, session_grants, renderer, event_loop.wakeup());
+  tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
+  ava::tui::RuntimePromptCoordinator coordinator(presentation, session_grants, renderer, session, event_loop.wakeup());
   coordinator.open_admission();
   auto resolver = coordinator.question_resolver();
 
@@ -1323,7 +1333,11 @@ bool test_atomic_search_input_prompt_precedence()
                                             .text = {},
                                             .bracketed_paste = false,
                                             .resize = false};
-  expect(coordinator.input_drained(), "fixture drains input before intentional permission Escape");
+  // Stand in for the read loop reaching an empty read, so that the deliberate Escape below reaches the prompt.
+  // Without a started prompt nothing is quarantined; the checks below then report the failed setup.
+  expect(coordinator.input_quarantined(), "a newly opened permission prompt quarantines typeahead");
+  if (coordinator.input_quarantined())
+    coordinator.terminal_input_exhausted();
   auto const effect = coordinator.handle_input(escape);
   bool const claim_held = coordinator.has_active();
   bool const worker_blocked = permission_worker.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout;
@@ -1944,7 +1958,8 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
   ava::tui::TranscriptSearchController transcript_search(presentation, renderer, navigation, active_select_list);
   ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
                                              ava::core::Application::instance().terminal_context());
-  ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, event_loop.wakeup());
+  tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
+  ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, session, event_loop.wakeup());
   ava::tui::RuntimePromptStashController prompt_stash(presentation, draft_state, renderer, active_select_list, frontend.frontend()->key_bindings(),
                                                       attachments);
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);

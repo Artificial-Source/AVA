@@ -281,7 +281,8 @@ void run_tui_active_input_route_tests()
   ava::tui::SelectorHost selectors(presentation);
   ava::tui::TranscriptSearchController search(presentation, renderer, navigation, selectors);
   ava::tui::SessionSelector sessions(*frontend.frontend(), presentation, selectors, renderer, terminal_context);
-  ava::tui::RuntimePromptCoordinator prompts(presentation, grants, renderer, event_loop.wakeup());
+  tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
+  ava::tui::RuntimePromptCoordinator prompts(presentation, grants, renderer, session, event_loop.wakeup());
   ava::tui::RuntimePromptStashController stash(presentation, composer, renderer, selectors, frontend.frontend()->key_bindings(), attachments);
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
   ava::tui::RuntimeActionController actions(*frontend.frontend(), presentation, composer, renderer, selectors, sessions, attachments);
