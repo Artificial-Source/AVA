@@ -259,6 +259,7 @@ class TuiSession final : public TuiSessionStopRequest
 
   // Temporary access.
   ActiveRun const& active_run_controller() const { return active_run_controller_; }
+  ActiveRun& active_run_controller() { return active_run_controller_; }
   ActiveRunInput& active_run_input() { return active_run_input_; }
   TuiInputDispatcher& input_dispatcher() { return input_dispatcher_; }
   RuntimePromptCoordinator& prompt_coordinator() { return prompt_coordinator_; }

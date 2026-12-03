@@ -453,6 +453,13 @@ bool ActiveRun::accepts_input() const
   return active() && operation_->inbox && !operation_->inbox->result_ready();
 }
 
+// block_fd() increments the fd block count before the move assignment releases a block that is already held,
+// so a repeated call never unblocks the fd in between.
+void ActiveRun::hold_input_until_settled()
+{
+  operation_->input_block = frontend_.event_block_manager().block_fd();
+}
+
 bool ActiveRun::has_pending_updates()
 {
   return active() && !prompt_coordinator_.has_active() && (operation_->inbox->has_pending() || prompt_coordinator_.has_pending_requests());

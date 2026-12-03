@@ -1,6 +1,7 @@
 #include "sys.h"
 #include "ActiveRun.h"
 #include "ActiveRunInput.h"
+#include "TuiFrontEnd.h"
 #include "TuiInputDispatcher.h"
 #include "TuiSessionStopRequest.h"
 #include "TuiTerminalInputHandler.h"
@@ -16,7 +17,7 @@ constexpr std::size_t kInputBatchLimit = 32;
 } // namespace
 
 void TuiTerminalInputHandler::input_ready(TuiSessionStopRequest& session, int UNUSED_ARG(fd), utils::threading::EventLoop::ReadyEvents ready_events,
-                                          ActiveRun const& active_run_controller, ActiveRunInput& active_run_input, TuiInputDispatcher& input_dispatcher,
+                                          ActiveRun& active_run_controller, ActiveRunInput& active_run_input, TuiInputDispatcher& input_dispatcher,
                                           RuntimePromptCoordinator& prompt_coordinator)
 {
   using ReadyEvents = utils::threading::EventLoop::ReadyEvents;
@@ -33,7 +34,7 @@ void TuiTerminalInputHandler::input_ready(TuiSessionStopRequest& session, int UN
   input_pending(session, active_run_controller, active_run_input, input_dispatcher, prompt_coordinator);
 }
 
-void TuiTerminalInputHandler::input_pending(TuiSessionStopRequest& session, ActiveRun const& active_run_controller, ActiveRunInput& active_run_input,
+void TuiTerminalInputHandler::input_pending(TuiSessionStopRequest& session, ActiveRun& active_run_controller, ActiveRunInput& active_run_input,
                                             TuiInputDispatcher& input_dispatcher, RuntimePromptCoordinator& prompt_coordinator)
 {
   if (session.is_stopping())
@@ -42,23 +43,35 @@ void TuiTerminalInputHandler::input_pending(TuiSessionStopRequest& session, Acti
     maybe_have_pending_input();
 }
 
-// Count decoded and discarded results alike. A full batch makes input_pending request another
+// Count dispatched, held back and discarded results alike. A full batch makes input_pending request another
 // turn, which services providers, signals and timers before polling buffered input again.
-bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session, ActiveRun const& active_run_controller, ActiveRunInput& active_run_input,
+bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session, ActiveRun& active_run_controller, ActiveRunInput& active_run_input,
                                                   TuiInputDispatcher& input_dispatcher, RuntimePromptCoordinator& prompt_coordinator)
 {
+  TuiEventBlockManager& event_block_manager = core::Application::tui_frontend().event_block_manager();
   // A failed paint stops the session at once (a handoff paint also during this batch), so that no input is dispatched that
   // the user can no longer see the effect of.
   for (std::size_t count = 0; count < kInputBatchLimit && !session.is_stopping(); ++count)
   {
-    // Process a published final result before decoding more keys: settling the run in TuiSession::flush
-    // requests another input service.
+    // The active run published its final result, but was not settled yet: the input that follows belongs to the
+    // idle input dispatcher. Hold it back until the run is settled.
     if (active_run_controller.active() && !active_run_controller.accepts_input())
-      return false;
+      active_run_controller.hold_input_until_settled();
+    bool const blocked = event_block_manager.queue_fd_blocked();
+    // Input that was held back precedes any input that is still to be read.
+    if (!blocked && !held_input_.empty())
+    {
+      // Only this loop changes held_input_, and dispatching does not reenter it: the reference stays valid.
+      dispatch(session, active_run_controller, active_run_input, input_dispatcher, held_input_.front());
+      held_input_.pop_front();
+      continue;
+    }
     auto polled = runtime_input::read_curses_input();
     if (polled.kind == runtime_input::InputPollKind::Empty)
     {
-      if (prompt_coordinator.input_quarantined())
+      // A quarantine ends only when no input is left at all: not while input is held back, which must still be
+      // swallowed by the quarantine once it is dispatched.
+      if (!blocked && prompt_coordinator.input_quarantined())
         prompt_coordinator.terminal_input_exhausted();
       return false;
     }
@@ -66,14 +79,23 @@ bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session
     // but keep draining before an empty fd can hide ncurses-buffered keys.
     if (polled.kind == runtime_input::InputPollKind::Discarded)
       continue;
-    auto const& input = polled.input;
-    TuiInputOutcome const outcome = active_run_controller.active() ? active_run_input.dispatch(input) : input_dispatcher.dispatch(input);
-    if (outcome == TuiInputOutcome::Exit)
-      session.request_stop();
+    // Read the input anyway while the fd is blocked: that drains the descriptor so that the TUI thread can sleep.
+    if (blocked)
+      held_input_.push_back(std::move(polled.input));
+    else
+      dispatch(session, active_run_controller, active_run_input, input_dispatcher, polled.input);
   }
   // A full batch may leave bytes in ncurses even without fd readiness. Give
   // application work and due timers another turn, then poll input without sleep.
   return !session.is_stopping();
+}
+
+void TuiTerminalInputHandler::dispatch(TuiSessionStopRequest& session, ActiveRun const& active_run_controller, ActiveRunInput& active_run_input,
+                                       TuiInputDispatcher& input_dispatcher, runtime_input::RuntimeInput const& input)
+{
+  TuiInputOutcome const outcome = active_run_controller.active() ? active_run_input.dispatch(input) : input_dispatcher.dispatch(input);
+  if (outcome == TuiInputOutcome::Exit)
+    session.request_stop();
 }
 
 bool TuiTerminalInputHandler::discard_buffered_terminal_input()

@@ -13,19 +13,22 @@ namespace {
 using utils::threading::EventLoop;
 using ava::tui::TuiEventBlock;
 using ava::tui::TuiEventBlockManager;
+using ava::tui::TuiFdBlock;
 using EventMask = EventLoop::EventMask;
 
 constexpr EventMask no_events{EventLoop::no_events};
 
 // Test-thread event loop with four software Events, registered in priority order e0 (highest) to e3 (lowest).
+// Before them, like in TuiFrontEnd, the terminal-input-pending Event, which the manager notifies when the fd is unblocked.
 struct FourEvents
 {
   EventLoop event_loop;
+  EventLoop::Event const input_pending = event_loop.watch_event();
   EventLoop::Event const e0 = event_loop.watch_event();
   EventLoop::Event const e1 = event_loop.watch_event();
   EventLoop::Event const e2 = event_loop.watch_event();
   EventLoop::Event const e3 = event_loop.watch_event();
-  TuiEventBlockManager event_block_manager{event_loop};
+  TuiEventBlockManager event_block_manager{event_loop, input_pending};
 
   // Do one turn of the event loop without sleeping, like TuiFrontEnd::run: ask the manager about every Event, in priority order.
   // on_dispatch, if given, is called for each dispatched Event before the next one is considered.
@@ -137,6 +140,61 @@ void test_token_moves_release_exactly_once()
          "assigning a new block releases the old one");
 }
 
+// Protect against spurious input services: releasing an fd block notifies nothing when no input was read while blocked.
+void test_fd_release_without_queued_input_notifies_nothing()
+{
+  FourEvents events;
+  expect(!events.event_block_manager.queue_fd_blocked(), "the terminal input fd is not blocked without a token");
+  {
+    TuiFdBlock block = events.event_block_manager.block_fd();
+  }
+  expect(!events.event_block_manager.queue_fd_blocked(), "releasing the only token unblocks the terminal input fd");
+  expect(events.turn() == no_events, "an fd block without queued input notifies nothing when it is released");
+}
+
+// Protect overlapping fd blocks: input stays held back until the last token is released, in either order,
+// and then the terminal-input-pending Event is notified exactly once.
+void test_fd_overlapping_blocks_release_in_any_order()
+{
+  for (bool const release_first_token_first : {true, false})
+  {
+    FourEvents events;
+    TuiFdBlock first = events.event_block_manager.block_fd();
+    TuiFdBlock second = events.event_block_manager.block_fd();
+    expect(events.event_block_manager.queue_fd_blocked(), "the terminal input fd is blocked while tokens exist");
+    (release_first_token_first ? first : second).reset();
+    expect(events.turn() == no_events, "releasing a token while another one exists notifies nothing");
+    expect(events.event_block_manager.queue_fd_blocked(), "the terminal input fd stays blocked while another token exists");
+    (release_first_token_first ? second : first).reset();
+    expect(events.turn() == events.input_pending, "releasing the last token notifies the terminal-input-pending Event");
+    expect(events.turn() == no_events, "the terminal-input-pending Event is notified only once");
+    expect(!events.event_block_manager.queue_fd_blocked(), "the terminal input fd is unblocked after the last release");
+  }
+}
+
+// Protect the move-only fd token: an empty token releases nothing; assigning a new block over a held one never
+// unblocks the fd in between, and the final release notifies exactly once.
+void test_fd_token_moves_release_exactly_once()
+{
+  FourEvents events;
+  {
+    TuiFdBlock empty;
+    empty.reset();
+  }
+  TuiFdBlock holder;
+  holder = events.event_block_manager.block_fd();
+  expect(events.event_block_manager.queue_fd_blocked(), "move assignment transfers the block to a default constructed token");
+  holder = events.event_block_manager.block_fd();
+  expect(events.turn() == no_events, "assigning a new block over a held one does not unblock the fd in between");
+  TuiFdBlock moved_constructed{std::move(holder)};
+  holder.reset();
+  expect(events.event_block_manager.queue_fd_blocked(), "resetting a moved-from token releases nothing");
+  moved_constructed.reset();
+  expect(events.turn() == events.input_pending, "releasing the only remaining token notifies the terminal-input-pending Event once");
+  moved_constructed.reset();
+  expect(events.turn() == no_events && !events.event_block_manager.queue_fd_blocked(), "resetting a released token does nothing");
+}
+
 }  // namespace
 
 // Run the TuiEventBlockManager contracts.
@@ -148,4 +206,7 @@ void run_tui_event_block_tests()
   test_allowed_events_are_dispatched();
   test_block_created_during_dispatch_holds_rest_of_turn();
   test_token_moves_release_exactly_once();
+  test_fd_release_without_queued_input_notifies_nothing();
+  test_fd_overlapping_blocks_release_in_any_order();
+  test_fd_token_moves_release_exactly_once();
 }

@@ -31,11 +31,27 @@ void TuiEventBlock::reset() noexcept
   event_block_manager_.unblock(std::exchange(events_, EventMask{utils::threading::EventLoop::no_events}));
 }
 
+TuiFdBlock& TuiFdBlock::operator=(TuiFdBlock&& other) noexcept
+{
+  if (this != &other)
+  {
+    reset();
+    event_block_manager_ = std::exchange(other.event_block_manager_, nullptr);
+  }
+  return *this;
+}
+
+void TuiFdBlock::reset() noexcept
+{
+  if (TuiEventBlockManager* event_block_manager = std::exchange(event_block_manager_, nullptr))
+    event_block_manager->unblock_fd();
+}
+
 TuiEventBlockManager::~TuiEventBlockManager()
 {
   // Paranoia check: every token unblocks what it blocked, and tokens are held by objects that the TuiSession owns,
   // which TuiFrontEnd::run destroys before this manager.
-  ASSERT(blocked_.none());
+  ASSERT(blocked_.none() && fd_block_count_ == 0);
 }
 
 TuiEventBlock TuiEventBlockManager::block(EventLoop::Event event, EventLoop::EventMask allowed_events)
@@ -80,6 +96,33 @@ void TuiEventBlockManager::unblock(EventLoop::EventMask events) noexcept
     return;
   pending_ &= ~renotify;
   event_loop_.notify(renotify);
+}
+
+TuiFdBlock TuiEventBlockManager::block_fd()
+{
+  ++fd_block_count_;
+  return TuiFdBlock{*this};
+}
+
+bool TuiEventBlockManager::queue_fd_blocked()
+{
+  if (fd_block_count_ == 0)
+    return false;
+  fd_pending_ = true;
+  return true;
+}
+
+// A failing notify terminates the program, as in unblock.
+void TuiEventBlockManager::unblock_fd() noexcept
+{
+  // Paranoia check: only a TuiFdBlock that holds a block unblocks (see TuiFdBlock::reset), and each of those
+  // incremented the count in block_fd.
+  ASSERT(fd_block_count_ > 0);
+  if (--fd_block_count_ > 0 || !fd_pending_)
+    return;
+  // Terminal input was read and queued while the fd was blocked: have it dispatched in the next turn.
+  fd_pending_ = false;
+  event_loop_.notify(terminal_input_pending_event_);
 }
 
 } // namespace ava::tui

@@ -3,6 +3,7 @@
 
 #include "ActiveRunOutcome.h"
 #include "Spinner.h"
+#include "TuiEventBlockManager.h"
 #include "TuiWakeup.h"
 #include "ava/debug/print_members_on.h"
 #include "ava/tui/runtime_state_internal.h"
@@ -76,8 +77,14 @@ class ActiveRun final
   [[nodiscard]] bool active() const { return operation_.has_value(); }
   // TUI thread: permit decoding until the worker publishes its final result.
   // Closing keys must still be decoded; handle_modal_input discards them so the
-  // watched fd cannot stay readable. A final result is processed before more input.
+  // watched fd cannot stay readable. A final result is processed before more input:
+  // the input handler then calls hold_input_until_settled.
   [[nodiscard]] bool accepts_input() const;
+  // TUI thread, with an operation whose final result was published (!accepts_input()): block the dispatching of
+  // terminal input until this operation is retired, because that input belongs to the idle input dispatcher.
+  //
+  // May be called repeatedly; the operation keeps holding a single block.
+  void hold_input_until_settled();
   // TUI thread: report inbox or prompt-queue work. An active prompt pauses provider
   // events, so that backlog alone must not keep the loop spinning.
   [[nodiscard]] bool has_pending_updates();
@@ -134,6 +141,10 @@ class ActiveRun final
     bool close_after_submit = false;
     // Set before calling finish so exceptional shutdown never invokes it twice.
     bool queues_finished = false;
+    // TUI thread: holds a block of the terminal input fd from the moment the input handler saw the published final
+    // result (hold_input_until_settled) until this operation is retired. Its release, when the operation is reset by
+    // complete() or shutdown(), lets the input that was held back meanwhile be dispatched in the next turn.
+    TuiFdBlock input_block;
     // TUI-thread queue completion failure; both complete and shutdown return a failure exit.
     bool completion_failed = false;
 #ifdef CWDEBUG

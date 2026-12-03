@@ -6,6 +6,7 @@
 #include "utils/threading/EventLoop.h"
 
 #include <cstdint>
+#include <utility>
 
 namespace ava::tui {
 
@@ -57,6 +58,44 @@ class TuiEventBlock
   AVA_DEBUG_PRINT_MEMBERS_ON
 };
 
+// TuiFdBlock
+//
+// The RAII token of a block of the terminal input fd: while at least one token holds a block, terminal input is still
+// read but not dispatched (see TuiEventBlockManager::block_fd).
+// Created by TuiEventBlockManager::block_fd, or empty by the default constructor (for a member that blocks later).
+//
+// Move-only: a moved-from token is empty, like a default constructed one, so that every block is released exactly once.
+// TUI thread only, like the TuiEventBlockManager that it borrows.
+class TuiFdBlock
+{
+ private:
+  TuiEventBlockManager* event_block_manager_ = nullptr; // Borrow of TuiFrontEnd::event_block_manager_ while this token holds a block; null when empty.
+
+  friend class TuiEventBlockManager;
+  // Called by TuiEventBlockManager::block_fd, after it incremented its fd block count.
+  explicit TuiFdBlock(TuiEventBlockManager& event_block_manager) : event_block_manager_(&event_block_manager) { }
+
+ public:
+  // Construct an empty token that blocks nothing; move-assign the result of `block_fd` to it later.
+  TuiFdBlock() = default;
+
+  // Take over the block of other, which becomes empty.
+  TuiFdBlock(TuiFdBlock&& other) noexcept : event_block_manager_(std::exchange(other.event_block_manager_, nullptr)) { }
+
+  // Release the block of this token, if any, then take over the block of other, which becomes empty.
+  TuiFdBlock& operator=(TuiFdBlock&& other) noexcept;
+
+  // Release the block, if any.
+  ~TuiFdBlock() { reset(); }
+
+  // Release the block now, if any; the token is empty afterwards, as if default constructed.
+  //
+  // When this was the last block, terminal input that was read while blocked gets dispatched in the next turn of the event loop.
+  void reset() noexcept;
+
+  AVA_DEBUG_PRINT_MEMBERS_ON
+};
+
 // TuiEventBlockManager
 //
 // Decides which software Events of the TUI event loop TuiFrontEnd::run dispatches, and holds back the others.
@@ -73,6 +112,11 @@ class TuiEventBlock
 // so that bits of fd and signal Events in a block have no effect. Nor are timers affected: TuiTimeoutHandler::expire
 // runs at the start of every turn and the timer-started Event is never blocked.
 //
+// The terminal input fd is blocked separately, with `block_fd`, and differently: its input is still read, so that the
+// descriptor is drained and the event loop can go to sleep, but TuiTerminalInputHandler queues it instead of dispatching
+// it (it asks `queue_fd_blocked` before each read). Once the last TuiFdBlock is released, the terminal-input-pending Event
+// is notified, so that the queued input is dispatched in the next turn, before any input that is read after it.
+//
 // Every member function is TUI-thread only.
 class TuiEventBlockManager
 {
@@ -87,10 +131,20 @@ class TuiEventBlockManager
   EventLoop::EventMask blocked_{EventLoop::no_events};
   // The blocked events that arrived since they were blocked; each is notified again when it is unblocked.
   EventLoop::EventMask pending_{EventLoop::no_events};
+  // The software Event that makes TuiFrontEnd::run service the terminal input; notified when the fd is unblocked.
+  EventLoop::Event const terminal_input_pending_event_;
+  // The number of TuiFdBlock tokens that hold a block of the terminal input fd.
+  std::uint32_t fd_block_count_{0};
+  // True when terminal input was read while the fd was blocked (see queue_fd_blocked); reset when it is unblocked.
+  bool fd_pending_{false};
 
  public:
   // Construct a manager of event_loop, that blocks nothing; event_loop must outlive it.
-  explicit TuiEventBlockManager(EventLoop& event_loop) : event_loop_(event_loop) { }
+  // Unblocking the terminal input fd notifies terminal_input_pending_event, a software Event of event_loop.
+  TuiEventBlockManager(EventLoop& event_loop, EventLoop::Event terminal_input_pending_event)
+      : event_loop_(event_loop), terminal_input_pending_event_(terminal_input_pending_event)
+  {
+  }
 
   // Every token must have been released.
   ~TuiEventBlockManager();
@@ -114,12 +168,28 @@ class TuiEventBlockManager
   // Return true when event is blocked by at least one token.
   [[nodiscard]] bool is_blocked(EventLoop::Event event) const { return (blocked_ & event).any(); }
 
+  // Block the dispatching of terminal input.
+  //
+  // Returns the token that keeps the terminal input fd blocked; discarding it unblocks it at once (unless other tokens exist).
+  // While blocked, TuiTerminalInputHandler still reads the terminal input, but queues it until the last token is released.
+  [[nodiscard]] TuiFdBlock block_fd();
+
+  // Called by TuiTerminalInputHandler before it reads terminal input.
+  //
+  // Returns true when the terminal input fd is blocked: the input that is read must then be queued, and the
+  // terminal-input-pending Event is notified once the last token is released.
+  // Otherwise returns false meaning that input must be dispatched.
+  [[nodiscard]] bool queue_fd_blocked();
+
   AVA_DEBUG_PRINT_MEMBERS_ON
 
  private:
   friend class TuiEventBlock;
+  friend class TuiFdBlock;
   // Called by a TuiEventBlock that releases its block of events.
   void unblock(EventLoop::EventMask events) noexcept;
+  // Called by a TuiFdBlock that releases its block of the terminal input fd.
+  void unblock_fd() noexcept;
 };
 
 } // namespace ava::tui

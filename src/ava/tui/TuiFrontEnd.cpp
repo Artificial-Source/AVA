@@ -245,7 +245,8 @@ app::ExitCode TuiFrontEnd::run()
 
       // Wait for the next Event. A deadline in the past, of a timer that was started during this turn, makes this a poll that does not block.
       // Terminal input is never left behind above the descriptor at this point: TuiTerminalInputHandler::input_pending read until
-      // it found no input, or terminal_input_wakeup() was notified, which makes this wait return at once.
+      // it found no input, or terminal_input_wakeup() was notified, which makes this wait return at once. Input that was read
+      // while the descriptor was blocked is held back by the handler, until the release of the last block notifies that wakeup.
       if (deadline)
         event_loop.wait_until(*deadline);
       else

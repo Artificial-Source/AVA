@@ -609,9 +609,6 @@ void TuiSession::flush()
       cleanup_failed_ = cleanup_failed_ || completed->cleanup_failed();
       if (completed->break_loop())
         request_stop();
-      // The terminal input handler stopped reading when this run published its final result
-      // (TuiTerminalInputHandler::service_input_batch); have it read the input that was held back.
-      core::Application::tui_frontend().terminal_input_handler().maybe_have_pending_input();
     }
     application_pending = active_run_controller_.has_pending_updates();
   }

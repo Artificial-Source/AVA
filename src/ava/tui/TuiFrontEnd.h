@@ -129,7 +129,7 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // notify() on the returned token makes run() service the terminal input in its next turn, without waiting for the
   // descriptor to become readable. Notify it after anything that may have left terminal input that does not make the
   // descriptor readable: a geometry refresh that queued KEY_RESIZE, a prompt that must reach an empty-input boundary,
-  // a completed run whose final result held back input, or an input batch that stopped at its limit.
+  // the release of the last terminal input fd block (TuiEventBlockManager::block_fd), or an input batch that stopped at its limit.
   // A redundant notification costs one nonblocking read.
   TuiWakeup terminal_input_wakeup() const { return {event_loop_, terminal_input_pending_event_}; }
 
@@ -159,7 +159,7 @@ class TuiFrontEnd : public frontend::FrontEnd,
         notify_event_(event_loop_->watch_event()),
         mermaid_event_(event_loop_->watch_event()),
         terminal_input_handler_(terminal_input_wakeup()),
-        event_block_manager_(*event_loop_)
+        event_block_manager_(*event_loop_, terminal_input_pending_event_)
   {
   }
 
