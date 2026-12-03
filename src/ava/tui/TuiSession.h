@@ -43,7 +43,7 @@ class TuiSessionActions;
 // borrows through shutdown and reverse destruction.
 //
 // TuiFrontEnd::run owns the event loop and drives this session through its public members,
-// partly via the handlers TuiTerminalInputHandler and TuiNotificationHandler:
+// partly via TuiTerminalInputHandler:
 // it calls start() once, then for every wakeup the handlers of the Events that it received: TuiTerminalInputHandler::input_ready,
 // TuiTerminalInputHandler::input_pending, terminal_resized(), terminal_signal_received(), branch_summary_changed(), subagents_changed(),
 // service_run_prompt(), poll_run_plugin_ui(), consume_run_events(), complete_run() and/or mermaid_changed(),
@@ -59,10 +59,8 @@ class TuiSession final : public TuiSessionStopRequest
   // TUI thread: construct once after terminal initialization. Members may register
   // timers on timeout_handler while being built, but only timeout_handler dispatches them.
   // Frontend, Context and timeout_handler outlive the session; status text is copied during initialization.
-  // The TuiEventClients of the session (the auto-resolving question) wake the TUI thread through copies of notify_wakeup;
-  // the other producers through the wakeups of frontend.
-  TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_context, std::string const& initial_status_line, TuiTimeoutHandler& timeout_handler,
-             TuiWakeup&& notify_wakeup);
+  // Producers wake the TUI thread through the wakeups of frontend.
+  TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_context, std::string const& initial_status_line, TuiTimeoutHandler& timeout_handler);
   // TUI thread: stop new worker requests and join active work while all feature
   // owners are still alive. This also covers exceptions.
   ~TuiSession();
@@ -207,8 +205,6 @@ class TuiSession final : public TuiSessionStopRequest
   TuiSessionActions& frontend_;
   // External initialized terminal, borrowed for TUI-thread input/output until destruction.
   terminal::Context& terminal_context_;
-  // Token of the notification Event for the TuiEventClients of this session; created from notify_event in TuiFrontEnd::run.
-  TuiWakeup notify_wakeup_;
   // TUI-owned display data; readers borrow const views and features update them through named operations.
   RuntimePresentationState presentation_state_;
   // TUI-thread output-modal policy shared by idle and active dispatch. Its current

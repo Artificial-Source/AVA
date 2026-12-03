@@ -11,7 +11,7 @@ void AutoResolvingQuestion::start()
 {
   // start() was called twice; the coordinator must call stop() when it retires a question, before it shows the next one.
   ASSERT(!registered_);
-  core::Application::tui_frontend().notification_handler().register_client(*this);
+  core::Application::tui_frontend().event_clients_registry().register_client(*this);
   registered_ = true;
 }
 
@@ -19,11 +19,11 @@ void AutoResolvingQuestion::stop()
 {
   if (!registered_)
     return;
-  core::Application::tui_frontend().notification_handler().unregister_client(*this);
+  core::Application::tui_frontend().event_clients_registry().unregister_client(*this);
   registered_ = false;
 }
 
-// Called from TuiNotificationHandler::notified() after trigger().
+// Called from TuiEventClientsRegistry::process_event_clients() after trigger().
 // auto_resolve_question() returns nothing when no question is open, or when its check is still false.
 // Completing the question calls stop() (through retire_active_callbacks), which unregisters this client.
 void AutoResolvingQuestion::handle()

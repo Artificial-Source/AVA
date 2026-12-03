@@ -31,16 +31,14 @@ using runtime_views::question_answer_from_view;
 using runtime_views::question_prompt_view;
 
 RuntimePromptCoordinator::RuntimePromptCoordinator(RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants, RuntimeRenderer& renderer,
-                                                   TuiSessionStopRequest& session, TuiWakeup run_prompt_wakeup, TuiWakeup notify_wakeup,
-                                                   SelectorHost* selectors)
+                                                   TuiSessionStopRequest& session, TuiWakeup run_prompt_wakeup, SelectorHost* selectors)
     : presentation_(presentation),
       session_grants_(session_grants),
       renderer_(renderer),
       selectors_(selectors),
       session_(session),
       active_prompt_block_(core::Application::tui_frontend().event_block_manager()),
-      run_prompt_wakeup_(std::move(run_prompt_wakeup)),
-      notify_wakeup_(std::move(notify_wakeup))
+      run_prompt_wakeup_(std::move(run_prompt_wakeup))
 {
 }
 

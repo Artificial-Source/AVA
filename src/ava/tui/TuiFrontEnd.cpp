@@ -207,7 +207,7 @@ app::ExitCode TuiFrontEnd::run()
 
     // Register the remaining events before the first wait: the terminal input fd, the arrival of a terminal signal or a terminal
     // resize, and one Event with which another thread that starts a timer makes this thread recalculate until when it may sleep.
-    // The software Events that must exist before run() (also the shared notification Event) were already registered by the constructor.
+    // The software Events that must exist before run() (such as the event-clients Event) were already registered by the constructor.
     // The order of registration is the priority of the Events (see TuiFrontEnd::event_loop_): keep that list up to date.
     [[maybe_unused]] EventLoop::Event const input_event = event_loop.watch_fd(::fileno(terminal_context.input_stream()), EventLoop::PollEvents::read);
     // SIGINT is missing from the reserved signals when a debugger was attached at startup; it then stays with the debugger.
@@ -216,7 +216,7 @@ app::ExitCode TuiFrontEnd::run()
 
     Dout(dc::tuievents, "Terminal input event has index " << EventLoop::index(input_event));
     Dout(dc::tuievents, "Signals event has index " << EventLoop::index(signals_event));
-    Dout(dc::tuievents, "Notify event has index " << EventLoop::index(notify_event_));
+    Dout(dc::tuievents, "Event clients event has index " << EventLoop::index(event_clients_event_));
     Dout(dc::tuievents, "Run prompt event has index " << EventLoop::index(run_prompt_event_));
     Dout(dc::tuievents, "Run plugin UI event has index " << EventLoop::index(run_plugin_ui_event_));
     Dout(dc::tuievents, "Run events event has index " << EventLoop::index(run_events_event_));
@@ -229,9 +229,8 @@ app::ExitCode TuiFrontEnd::run()
 
     timeout_handler_.attach(TuiWakeup(event_loop_, timer_started_event));
 
-    //FIXME: TuiWakeup and TuiSession is *old* code that needs to be replaced.
-    TuiWakeup notify_wakeup(event_loop_, notify_event_);
-    TuiSession session(*this, terminal_context, initial_status_line, timeout_handler_, std::move(notify_wakeup));
+    //FIXME: TuiSession is *old* code that needs to be replaced.
+    TuiSession session(*this, terminal_context, initial_status_line, timeout_handler_);
     session.start();
 
     // The only exit of this loop is a termination requested by the application (see terminate()).
@@ -326,8 +325,11 @@ app::ExitCode TuiFrontEnd::run()
             terminal_input_handler_.input_pending(session, session.active_run_controller(), session.active_run_input(), session.input_dispatcher(),
                                                   session.prompt_coordinator());
           }
-          else
-            notification_handler_.notified();
+          else if ((event & event_clients_event_).any())
+          {
+            // A registered TuiEventClient was triggered.
+            event_clients_registry_.process_event_clients();
+          }
         }
       }
       else if (wait_result.status() == EventLoop::WaitStatus::terminated)

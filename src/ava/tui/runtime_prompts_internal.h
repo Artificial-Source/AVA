@@ -79,10 +79,9 @@ class RuntimePromptCoordinator final
   // TUI thread: bind session collaborators before accepting requests.
   // The session and the optional selector must outlive this stable callback target.
   // The session is stopped when discarding quarantined input fails (see terminal_input_exhausted).
-  // Prompt requests from workers, cancellation and completion wake the TUI thread through copies of run_prompt_wakeup;
-  // an auto-resolving question through notify_wakeup (the notification Event of its TuiEventClient).
+  // Prompt requests from workers, cancellation and completion wake the TUI thread through copies of run_prompt_wakeup.
   RuntimePromptCoordinator(RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants, RuntimeRenderer& renderer,
-                           TuiSessionStopRequest& session, TuiWakeup run_prompt_wakeup, TuiWakeup notify_wakeup, SelectorHost* selectors = nullptr);
+                           TuiSessionStopRequest& session, TuiWakeup run_prompt_wakeup, SelectorHost* selectors = nullptr);
   // Not copyable: one owner releases active requests, and resolver callbacks and auto_resolving_question_ retain its address.
   RuntimePromptCoordinator(RuntimePromptCoordinator const&) = delete;
   RuntimePromptCoordinator& operator=(RuntimePromptCoordinator const&) = delete;
@@ -273,8 +272,9 @@ class RuntimePromptCoordinator final
   // prompt_request_mutex_; service() checks automatic answers before handling it.
   // Retire every borrowed callback before completing and releasing its worker.
   ClaimedPromptRequest active_request_;
-  // TUI thread: while active_request_ holds a prompt, this blocks the software Events that follow the notification Event
-  // (such as the Mermaid Event), so that nothing but the prompt changes the frame the user answers; empty otherwise.
+  // TUI thread: while active_request_ holds a prompt, this blocks the software Events after the run-prompt Event except
+  // the run-result Event (the run's plugin UI and events, and Mermaid), so that nothing but the prompt changes the frame
+  // the user answers; empty otherwise.
   TuiEventBlock active_prompt_block_;
   // TUI thread sets this when claiming a prompt and clears it only after decoding
   // to Empty or retiring the claim. Pre-prompt keys must never become answers.
@@ -293,11 +293,9 @@ class RuntimePromptCoordinator final
   // Weak wake handle; notify after enqueueing, cancellation, or completion so the
   // next application turn services the prompts (ActiveRun::service_prompt).
   TuiWakeup run_prompt_wakeup_; // A copy of TuiFrontEnd::run_prompt_wakeup().
-  // Weak wake handle of the notification Event, through which auto_resolving_question_ is handled.
-  TuiWakeup notify_wakeup_;     // A copy of TuiSession::notify_wakeup_.
-  // Registered with the TuiNotificationHandler while the active question has an auto_resolve check.
+  // Registered with the TuiEventClientsRegistry while the active question has an auto_resolve check.
   // Workers trigger it through TuiSubmitContext::wake_frontend once that check is true.
-  AutoResolvingQuestion auto_resolving_question_{notify_wakeup_, *this};
+  AutoResolvingQuestion auto_resolving_question_{*this};
 };
 
 }  // namespace ava::tui

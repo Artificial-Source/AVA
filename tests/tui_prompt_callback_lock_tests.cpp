@@ -327,7 +327,7 @@ class PromptFixture final
   PromptFixture()
       : presentation_(*frontend_.frontend(), {}),
         renderer_(tui_test_support::ignore_frame_due, presentation_, composer_),
-        coordinator_(presentation_, grants_, renderer_, session_, event_loop_.wakeup(), event_loop_.wakeup())
+        coordinator_(presentation_, grants_, renderer_, session_, event_loop_.wakeup())
   {
     coordinator_.open_admission();
   }
@@ -488,7 +488,7 @@ void test_question_construction_closes_admission()
 
 // Protect the prompt's event block: from claim until retirement an active prompt holds back the run's plugin UI and events
 // and the Mermaid Event, so that they do not change the frame the user answers, but never the run-prompt Event through which
-// the prompt itself is served, nor the run-result Event or the notification Event.
+// the prompt itself is served, nor the run-result Event or the event-clients Event.
 void test_active_prompt_blocks_following_events()
 {
   PromptFixture fixture;
@@ -499,9 +499,9 @@ void test_active_prompt_blocks_following_events()
     return;
   expect(!event_block_manager.is_blocked(frontend.mermaid_event()), "a queued request that is not shown yet blocks nothing");
   expect(fixture.coordinator().start_pending() == Outcome::Active, "the permission prompt becomes active");
-  expect(event_block_manager.is_blocked(frontend.mermaid_event()) && !event_block_manager.is_blocked(frontend.notify_event()) &&
+  expect(event_block_manager.is_blocked(frontend.mermaid_event()) && !event_block_manager.is_blocked(frontend.event_clients_event()) &&
              !event_block_manager.is_blocked(frontend.run_prompt_event()) && !event_block_manager.is_blocked(frontend.run_result_event()),
-         "an active prompt blocks the Mermaid Event but not the notification, run-prompt or run-result Event");
+         "an active prompt blocks the Mermaid Event but not the event-clients, run-prompt or run-result Event");
   expect(fixture.coordinator().cancel_active(CancelReason::RunStop) == Outcome::Completed, "the permission prompt is canceled");
   expect(!event_block_manager.is_blocked(frontend.mermaid_event()), "retiring the prompt releases its block");
   fixture.coordinator().shutdown();

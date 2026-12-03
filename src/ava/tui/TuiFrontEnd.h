@@ -6,7 +6,7 @@
 #include "SessionSelectorActions.h"
 #include "SettingsDialogActions.h"
 #include "TuiEventBlockManager.h"
-#include "TuiNotificationHandler.h"
+#include "TuiEventClientsRegistry.h"
 #include "TuiSessionActions.h"
 #include "TuiTerminalInputHandler.h"
 #include "TuiTimeoutHandler.h"
@@ -62,9 +62,9 @@ class TuiFrontEnd : public frontend::FrontEnd,
   TuiTerminalInputHandler& terminal_input_handler() { return terminal_input_handler_; }
   // TUI thread only: block lower priority events while a modal object is active (see TuiEventBlockManager).
   TuiEventBlockManager& event_block_manager() { return event_block_manager_; }
-  TuiNotificationHandler const& notification_handler() /*threadsafe-*/ const { return notification_handler_; }
-  // TUI thread only: the handler's non-thread-safe interface, such as registering clients.
-  TuiNotificationHandler& notification_handler() { return notification_handler_; }
+  TuiEventClientsRegistry const& event_clients_registry() /*threadsafe-*/ const { return event_clients_registry_; }
+  // TUI thread only: the registry's non-thread-safe interface, such as registering clients.
+  TuiEventClientsRegistry& event_clients_registry() { return event_clients_registry_; }
   TuiTimeoutHandler const& timeout_handler() const { return timeout_handler_; }
 
   // Return true when called by the TUI thread: the thread that called `run`.
@@ -78,7 +78,7 @@ class TuiFrontEnd : public frontend::FrontEnd,
 
   // The Events of event_loop_, in the order of their registration. That is also their priority: run() dispatches
   // the Events of one wakeup in that order, and TuiEventBlockManager::block blocks the Events that follow a given one.
-  //  1. branch_summary_event_, subagents_event_, terminal_input_pending_event_, notify_event_, run_prompt_event_,
+  //  1. branch_summary_event_, subagents_event_, terminal_input_pending_event_, event_clients_event_, run_prompt_event_,
   //     run_plugin_ui_event_, run_events_event_, run_result_event_ and mermaid_event_: registered by the constructor,
   //     so that they exist before run() (and in tests that never call run()).
   //  2. The terminal input fd and the signals (SIGINT, SIGTERM, SIGWINCH): registered by run(); these can not be blocked.
@@ -95,8 +95,9 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // input can wait above the descriptor (in ncurses, in the keyboard negotiation buffer or in the startup replay queue).
   // Registered here so that it is valid for every owner that can request it, including those of tests that never call run().
   utils::threading::EventLoop::Event const terminal_input_pending_event_;
-  // The notification Event that the TuiEventClients share.
-  utils::threading::EventLoop::Event const notify_event_;
+  // The Event that makes run() process the TuiEventClients registered with event_clients_registry_;
+  // TuiEventClient::trigger notifies it.
+  utils::threading::EventLoop::Event const event_clients_event_;
   // The Event that makes the active run service its prompts (ActiveRun::service_prompt): a worker queued a prompt
   // request, a stop was requested, or a prompt completed.
   // An active prompt has this priority: it blocks the Events after it, except run_result_event_ (see RuntimePromptCoordinator).
@@ -114,7 +115,7 @@ class TuiFrontEnd : public frontend::FrontEnd,
 
  protected:
   // One handler per kind of event that the tui-thread wakes up on.
-  TuiNotificationHandler notification_handler_;
+  TuiEventClientsRegistry event_clients_registry_;
   TuiTimeoutHandler timeout_handler_;
   TuiTerminalInputHandler terminal_input_handler_;
 
@@ -144,8 +145,14 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // A redundant notification costs one nonblocking read.
   TuiWakeup terminal_input_wakeup() const { return {event_loop_, terminal_input_pending_event_}; }
 
-  // Return the notification Event.
-  utils::threading::EventLoop::Event notify_event() const { return notify_event_; }
+  // Return the event-clients Event.
+  utils::threading::EventLoop::Event event_clients_event() const { return event_clients_event_; }
+
+  // Return a wakeup token for event_clients_event_.
+  //
+  // Any thread may call notify() on the returned token; run() then processes every registered TuiEventClient once.
+  // Every TuiEventClient takes a copy when it is constructed (see TuiEventClient::trigger).
+  TuiWakeup event_clients_wakeup() const { return {event_loop_, event_clients_event_}; }
 
   // Return the run-prompt Event, for an active prompt that blocks the Events of a lower priority (TuiEventBlockManager::block).
   utils::threading::EventLoop::Event run_prompt_event() const { return run_prompt_event_; }
@@ -195,7 +202,7 @@ class TuiFrontEnd : public frontend::FrontEnd,
         branch_summary_event_(event_loop_->watch_event()),
         subagents_event_(event_loop_->watch_event()),
         terminal_input_pending_event_(event_loop_->watch_event()),
-        notify_event_(event_loop_->watch_event()),
+        event_clients_event_(event_loop_->watch_event()),
         run_prompt_event_(event_loop_->watch_event()),
         run_plugin_ui_event_(event_loop_->watch_event()),
         run_events_event_(event_loop_->watch_event()),

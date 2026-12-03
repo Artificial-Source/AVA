@@ -105,7 +105,7 @@ void run_tui_mermaid_missing_notifier_test()
   frontend.hooks().mermaid_bridge = [] { return ava::tui::TuiMermaidRenderBridge{}; };
   ava::tui::TuiTimeoutHandler& timeout_handler = frontend.tui_timeout_handler();
   {
-    ava::tui::TuiSession session(*frontend.frontend(), ava::core::Application::instance().terminal_context(), "", timeout_handler, ava::tui::TuiWakeup{});
+    ava::tui::TuiSession session(*frontend.frontend(), ava::core::Application::instance().terminal_context(), "", timeout_handler);
   }
   marker("R11_EMPTY_BRIDGE_OK\n");
 
@@ -116,7 +116,7 @@ void run_tui_mermaid_missing_notifier_test()
     return bridge;
   };
   marker("R11_MISSING_NOTIFIER_ATTACH\n");
-  ava::tui::TuiSession session(*frontend.frontend(), ava::core::Application::instance().terminal_context(), "", timeout_handler, ava::tui::TuiWakeup{});
+  ava::tui::TuiSession session(*frontend.frontend(), ava::core::Application::instance().terminal_context(), "", timeout_handler);
   marker("R11_MISSING_NOTIFIER_RETURNED\n");
   expect(false, "attaching a nonempty Mermaid bridge without a completion notifier must assert");
 }

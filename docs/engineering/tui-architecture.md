@@ -255,9 +255,9 @@ subagent coordinator before `run` starts. Then `run` repeats:
    the previous one (`RuntimePresentationState::take_transcript_change`), and keeps the records of the other items.
    Pass input readiness, including hangup and error, to
    `TuiTerminalInputHandler::input_ready`, the terminal-input-pending Event to
-   `TuiTerminalInputHandler::input_pending`, and notifications to
-   `TuiNotificationHandler::notified`, which processes the registered `TuiEventClient`s
-   (such as the auto-resolving question). Both terminal input handlers end in `TuiTerminalInputHandler::input_pending`,
+   `TuiTerminalInputHandler::input_pending`, and the event-clients Event (`TuiFrontEnd::event_clients_wakeup`) to
+   `TuiEventClientsRegistry::process_event_clients`, which processes the registered `TuiEventClient`s
+   (such as the auto-resolving question); a client notifies it with `TuiEventClient::trigger`. Both terminal input handlers end in `TuiTerminalInputHandler::input_pending`,
    the only place that reads terminal input; it dispatches that input to the input stages that the
    session passes in (`ActiveRunInput` during a run, `TuiInputDispatcher` otherwise). It polls up to 32 input results
    (a discarded control reply consumed input and counts toward that budget) until none is left.

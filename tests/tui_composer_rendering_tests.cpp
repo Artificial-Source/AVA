@@ -685,7 +685,7 @@ bool test_active_run_session_transition_discards_prior_session_events()
   ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
                                              ava::core::Application::instance().terminal_context());
   tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
-  ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, session, event_loop.wakeup(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, session, event_loop.wakeup());
   ava::tui::RuntimePromptStashController prompt_stash(presentation, draft_state, renderer, active_select_list, frontend.frontend()->key_bindings(),
                                                       attachments);
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
@@ -811,7 +811,7 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
       ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
                                                  ava::core::Application::instance().terminal_context());
       tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
-      ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, session, event_loop.wakeup(), event_loop.wakeup());
+      ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, session, event_loop.wakeup());
       ava::tui::RuntimePromptStashController prompt_stash(presentation, draft_state, renderer, active_select_list, frontend.frontend()->key_bindings(),
                                                           attachments);
       ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
@@ -952,7 +952,7 @@ bool test_prompt_completion_wakes_deferred_plugin(bool permission)
   ava::tui::SelectorHost selectors(presentation);
   ava::tui::TranscriptSearchController search(presentation, renderer, navigation, selectors);
   tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
-  ava::tui::RuntimePromptCoordinator prompts(presentation, grants, renderer, session, event_loop.wakeup(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator prompts(presentation, grants, renderer, session, event_loop.wakeup());
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
   ava::tui::SubagentsDialog workspace(presentation, selectors);
   ava::tui::SessionTransitionCoordinator transitions(presentation, composer, renderer, search, workspace, selectors, attachments, grants);
@@ -1090,7 +1090,7 @@ bool test_attached_prompt_render_failure_returns_io()
 
   ava::tui::TuiSessionGrantRegistry grants;
   tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
-  ava::tui::RuntimePromptCoordinator coordinator(presentation, grants, renderer, session, event_loop.wakeup(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator coordinator(presentation, grants, renderer, session, event_loop.wakeup());
   bool passed = true;
   for (bool permission : {false, true})
   {
@@ -1136,7 +1136,7 @@ bool test_claimed_question_cancellation_keeps_automatic_answer()
 
   ava::tui::TuiSessionGrantRegistry grants;
   tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
-  ava::tui::RuntimePromptCoordinator coordinator(presentation, grants, renderer, session, event_loop.wakeup(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator coordinator(presentation, grants, renderer, session, event_loop.wakeup());
   bool passed = true;
   for (bool throws : {false, true})
   {
@@ -1194,7 +1194,7 @@ bool test_atomic_search_input_prompt_precedence()
   ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft_state);
   ava::tui::TuiSessionGrantRegistry session_grants;
   tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
-  ava::tui::RuntimePromptCoordinator coordinator(presentation, session_grants, renderer, session, event_loop.wakeup(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator coordinator(presentation, session_grants, renderer, session, event_loop.wakeup());
   coordinator.open_admission();
   auto resolver = coordinator.question_resolver();
 
@@ -1966,7 +1966,7 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
   ava::tui::SessionSelector session_selector(*frontend.frontend(), presentation, active_select_list, renderer,
                                              ava::core::Application::instance().terminal_context());
   tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
-  ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, session, event_loop.wakeup(), event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator prompt_coordinator(presentation, grants, renderer, session, event_loop.wakeup());
   ava::tui::RuntimePromptStashController prompt_stash(presentation, draft_state, renderer, active_select_list, frontend.frontend()->key_bindings(),
                                                       attachments);
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);

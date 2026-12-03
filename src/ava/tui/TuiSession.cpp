@@ -43,12 +43,10 @@ using Key = terminal::Key;
 
 // TUI thread: construct owners in header declaration order, then create their
 // timers. No callback may run until every borrowed target exists.
-TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_context, std::string const& initial_status_line, TuiTimeoutHandler& timeout_handler,
-                       TuiWakeup&& notify_wakeup)
+TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_context, std::string const& initial_status_line, TuiTimeoutHandler& timeout_handler)
     : TuiSessionStopRequest(timeout_handler),
       frontend_(frontend),
       terminal_context_(terminal_context),
-      notify_wakeup_(std::move(notify_wakeup)),
       presentation_state_(frontend, initial_status_line),
       command_output_(presentation_state_),
       attachments_(presentation_state_),
@@ -62,7 +60,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       branch_summary_(frontend, presentation_state_, selectors_, renderer_, terminal_context),
       prompt_stash_(presentation_state_, draft_state_, renderer_, selectors_, frontend.key_bindings(), attachments_),
       transcript_search_(presentation_state_, renderer_, navigation_, selectors_),
-      prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, *this, frontend.run_prompt_wakeup(), notify_wakeup_, &selectors_),
+      prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, *this, frontend.run_prompt_wakeup(), &selectors_),
       mermaid_presentation_(presentation_state_, renderer_, transcript_search_, frontend_.mermaid_bridge()),
       action_controller_(frontend, presentation_state_, draft_state_, renderer_, selectors_, session_selector_, attachments_),
       subagents_dialog_(presentation_state_, selectors_),
