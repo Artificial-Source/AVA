@@ -60,7 +60,10 @@ void terminal_reset_mouse_tracking() noexcept;
 // Synchronize the active ncurses screen's dimensions with the kernel without queuing redundant resize events.
 //
 // Call after terminal initialization. Missing terminal geometry is ignored; ncurses resize failures are best-effort.
-void refresh_geometry_from_kernel() noexcept;
+// Returns true when the size changed: ncurses then queued KEY_RESIZE in its own input FIFO, which does not make the
+// terminal descriptor readable. A caller outside terminal input dispatch must then request an input service
+// (TuiTerminalInputHandler::maybe_have_pending_input); inside it, the input batch reads it anyway.
+bool refresh_geometry_from_kernel() noexcept;
 [[nodiscard]] terminal::Key terminal_escape_sequence_key(std::string_view sequence);
 [[nodiscard]] bool terminal_escape_sequence_complete(std::string_view sequence);
 [[nodiscard]] bool terminal_escape_sequence_should_discard(std::string_view sequence);

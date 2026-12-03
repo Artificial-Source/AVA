@@ -117,9 +117,10 @@ ActiveRun::~ActiveRun()
 
 bool ActiveRun::refresh_plugin_surface_fit()
 {
-  refresh_geometry_from_kernel();
   // A changed size queued KEY_RESIZE, which does not make the terminal descriptor readable.
-  frontend_.terminal_input_handler().maybe_have_pending_input();
+  // Called every flush during a run (poll_plugin_ui): request an input service only when that happened.
+  if (refresh_geometry_from_kernel())
+    frontend_.terminal_input_handler().maybe_have_pending_input();
   auto const [width, height] = terminal_size();
   presentation_state_.publish_dimensions(width, height);
   return plugin_ui_.cancel_unfittable_surfaces();

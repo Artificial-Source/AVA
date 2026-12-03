@@ -1402,15 +1402,18 @@ InputEvent terminal_ncurses_mouse_event(terminal::MouseEvent const& mouse_event)
 }
 
 // Leave native resize calls inside Context while frontend glue owns querying the invoking terminal's kernel geometry.
-void refresh_geometry_from_kernel() noexcept
+bool refresh_geometry_from_kernel() noexcept
 {
   winsize size{};
   if (::ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) != 0 || size.ws_row == 0 || size.ws_col == 0)
-    return;
+    return false;
   int const rows = static_cast<int>(size.ws_row);
   int const cols = static_cast<int>(size.ws_col);
-  if (terminal::Context::is_term_resized(rows, cols))
-    static_cast<void>(terminal::Context::resizeterm(rows, cols));
+  if (!terminal::Context::is_term_resized(rows, cols))
+    return false;
+  // Report a resize even if resizeterm failed: a redundant input service only costs one nonblocking read.
+  static_cast<void>(terminal::Context::resizeterm(rows, cols));
+  return true;
 }
 
 void terminal_reset_mouse_tracking() noexcept

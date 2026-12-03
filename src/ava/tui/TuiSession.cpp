@@ -537,9 +537,9 @@ void TuiSession::terminal_resized()
 {
   if (stopping_)
     return;
-  refresh_geometry_from_kernel();
   // A changed size queued KEY_RESIZE, which does not make the terminal descriptor readable.
-  core::Application::tui_frontend().terminal_input_handler().maybe_have_pending_input();
+  if (refresh_geometry_from_kernel())
+    core::Application::tui_frontend().terminal_input_handler().maybe_have_pending_input();
 }
 
 // The event loop calls this before flush(), so that flush() already sees the stopped session.

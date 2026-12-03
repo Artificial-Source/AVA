@@ -178,7 +178,7 @@ class ActiveRun final
   void apply_prompt_outcome(PromptServiceOutcome outcome);
   // TUI thread: refresh kernel geometry before allowing any plugin surface input.
   // Returns whether an unfittable surface was removed and needs repaint.
-  // Requests an input service, because a changed size queues KEY_RESIZE.
+  // Requests an input service when the size changed, because that queued KEY_RESIZE.
   [[nodiscard]] bool refresh_plugin_surface_fit();
   // TUI thread: validate plugin fit before asking the renderer for a frame.
   void render();

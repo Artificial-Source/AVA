@@ -78,8 +78,8 @@ class TuiSession final : public TuiSessionStopRequest
   void start();
   // TUI thread: the terminal was resized (SIGWINCH).
   //
-  // Resizes the ncurses screen to the kernel's terminal size, which queues KEY_RESIZE,
-  // and requests an input service, which decodes that and requests the resized frame.
+  // Resizes the ncurses screen to the kernel's terminal size; when that changed it, which queues KEY_RESIZE,
+  // requests an input service, which decodes that and requests the resized frame.
   void terminal_resized();
   // TUI thread: SIGINT or SIGTERM arrived.
   //
