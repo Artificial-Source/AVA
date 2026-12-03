@@ -597,8 +597,6 @@ void TuiSession::flush()
 {
   if (stopping_)
     return;
-  // Whether the active run still has accepted application events left after the bounded consumption below.
-  bool application_pending = false;
   if (active_run_controller_.active())
   {
     // Consume at most 256 events per flush, so that input and other work keep their turn.
@@ -610,15 +608,10 @@ void TuiSession::flush()
       if (completed->break_loop())
         request_stop();
     }
-    application_pending = active_run_controller_.has_pending_updates();
+    // Application work that was left behind (a bounded event backlog) gets another flush without sleeping.
+    if (!stopping_ && active_run_controller_.has_pending_updates())
+      notify_wakeup_.notify();
   }
-  // A settled run may have stopped the session; then no later stage may run.
-  if (stopping_)
-    return;
-
-  // Application work that was left behind (a bounded event backlog) gets another flush without sleeping.
-  if (application_pending || active_run_controller_.has_pending_updates())
-    notify_wakeup_.notify();
 }
 
 bool TuiSession::terminal_io_failed() const
