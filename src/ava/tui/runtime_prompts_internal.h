@@ -79,9 +79,10 @@ class RuntimePromptCoordinator final
   // TUI thread: bind session collaborators before accepting requests.
   // The session and the optional selector must outlive this stable callback target.
   // The session is stopped when discarding quarantined input fails (see terminal_input_exhausted).
-  // Prompt requests from workers wake the TUI thread through copies of wakeup.
+  // Prompt requests from workers, cancellation and completion wake the TUI thread through copies of run_prompt_wakeup;
+  // an auto-resolving question through notify_wakeup (the notification Event of its TuiEventClient).
   RuntimePromptCoordinator(RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants, RuntimeRenderer& renderer,
-                           TuiSessionStopRequest& session, TuiWakeup wakeup, SelectorHost* selectors = nullptr);
+                           TuiSessionStopRequest& session, TuiWakeup run_prompt_wakeup, TuiWakeup notify_wakeup, SelectorHost* selectors = nullptr);
   // Not copyable: one owner releases active requests, and resolver callbacks and auto_resolving_question_ retain its address.
   RuntimePromptCoordinator(RuntimePromptCoordinator const&) = delete;
   RuntimePromptCoordinator& operator=(RuntimePromptCoordinator const&) = delete;
@@ -290,7 +291,9 @@ class RuntimePromptCoordinator final
   // resets it.
   WheelBurstGovernor wheel_governor_;
   // Weak wake handle; notify after enqueueing, cancellation, or completion so the
-  // next application turn can acquire prompts or resume features they had held.
+  // next application turn services the prompts (ActiveRun::service_prompt).
+  TuiWakeup run_prompt_wakeup_; // A copy of TuiFrontEnd::run_prompt_wakeup().
+  // Weak wake handle of the notification Event, through which auto_resolving_question_ is handled.
   TuiWakeup notify_wakeup_;     // A copy of TuiSession::notify_wakeup_.
   // Registered with the TuiNotificationHandler while the active question has an auto_resolve check.
   // Workers trigger it through TuiSubmitContext::wake_frontend once that check is true.

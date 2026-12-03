@@ -78,8 +78,9 @@ class TuiFrontEnd : public frontend::FrontEnd,
 
   // The Events of event_loop_, in the order of their registration. That is also their priority: run() dispatches
   // the Events of one wakeup in that order, and TuiEventBlockManager::block blocks the Events that follow a given one.
-  //  1. branch_summary_event_, subagents_event_, terminal_input_pending_event_, notify_event_ and mermaid_event_:
-  //     registered by the constructor, so that they exist before run() (and in tests that never call run()).
+  //  1. branch_summary_event_, subagents_event_, terminal_input_pending_event_, notify_event_, run_prompt_event_,
+  //     run_plugin_ui_event_, run_events_event_, run_result_event_ and mermaid_event_: registered by the constructor,
+  //     so that they exist before run() (and in tests that never call run()).
   //  2. The terminal input fd and the signals (SIGINT, SIGTERM, SIGWINCH): registered by run(); these can not be blocked.
   //  3. The timer-started Event: registered by run(); it is never blocked.
 
@@ -94,9 +95,19 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // input can wait above the descriptor (in ncurses, in the keyboard negotiation buffer or in the startup replay queue).
   // Registered here so that it is valid for every owner that can request it, including those of tests that never call run().
   utils::threading::EventLoop::Event const terminal_input_pending_event_;
-  // The notification Event that the TuiEventClients (and, for now, the TuiSession) share.
-  // An active prompt has this priority: it blocks the Events after it (see RuntimePromptCoordinator).
+  // The notification Event that the TuiEventClients share.
   utils::threading::EventLoop::Event const notify_event_;
+  // The Event that makes the active run service its prompts (ActiveRun::service_prompt): a worker queued a prompt
+  // request, a stop was requested, or a prompt completed.
+  // An active prompt has this priority: it blocks the Events after it, except run_result_event_ (see RuntimePromptCoordinator).
+  utils::threading::EventLoop::Event const run_prompt_event_;
+  // The Event that makes the active run poll its plugin UI (ActiveRun::poll_plugin_ui): the plugin transport changed,
+  // or the terminal was resized.
+  utils::threading::EventLoop::Event const run_plugin_ui_event_;
+  // The Event that makes the active run consume its queued events (ActiveRun::consume_events).
+  utils::threading::EventLoop::Event const run_events_event_;
+  // The Event that makes the active run settle once its worker published the final result (ActiveRun::complete).
+  utils::threading::EventLoop::Event const run_result_event_;
   // The Event with which the Mermaid presentation asks for service: a diagram finished rendering, or the transcript,
   // the session or the Mermaid configuration changed (see RuntimeMermaidPresentationController::register_wakeup).
   utils::threading::EventLoop::Event const mermaid_event_;
@@ -133,8 +144,36 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // A redundant notification costs one nonblocking read.
   TuiWakeup terminal_input_wakeup() const { return {event_loop_, terminal_input_pending_event_}; }
 
-  // Return the notification Event, for an object that blocks the Events of a lower priority (TuiEventBlockManager::block).
+  // Return the notification Event.
   utils::threading::EventLoop::Event notify_event() const { return notify_event_; }
+
+  // Return the run-prompt Event, for an active prompt that blocks the Events of a lower priority (TuiEventBlockManager::block).
+  utils::threading::EventLoop::Event run_prompt_event() const { return run_prompt_event_; }
+
+  // Return the run-result Event, which an active prompt does not block.
+  utils::threading::EventLoop::Event run_result_event() const { return run_result_event_; }
+
+  // Return a wakeup token for run_prompt_event_.
+  //
+  // Any thread may call notify() on the returned token; run() then lets the active run service its prompts once.
+  TuiWakeup run_prompt_wakeup() const { return {event_loop_, run_prompt_event_}; }
+
+  // Return a wakeup token for run_plugin_ui_event_.
+  //
+  // Any thread may call notify() on the returned token; run() then lets the active run poll its plugin UI once.
+  // Held back while a prompt is active.
+  TuiWakeup run_plugin_ui_wakeup() const { return {event_loop_, run_plugin_ui_event_}; }
+
+  // Return a wakeup token for run_events_event_.
+  //
+  // Any thread may call notify() on the returned token; run() then lets the active run consume a bounded batch of its
+  // queued events. Held back while a prompt is active.
+  TuiWakeup run_events_wakeup() const { return {event_loop_, run_events_event_}; }
+
+  // Return a wakeup token for run_result_event_.
+  //
+  // Any thread may call notify() on the returned token; run() then lets the active run settle if its final result was published.
+  TuiWakeup run_result_wakeup() const { return {event_loop_, run_result_event_}; }
 
   // Return the Mermaid Event, which an active prompt holds back.
   utils::threading::EventLoop::Event mermaid_event() const { return mermaid_event_; }
@@ -157,6 +196,10 @@ class TuiFrontEnd : public frontend::FrontEnd,
         subagents_event_(event_loop_->watch_event()),
         terminal_input_pending_event_(event_loop_->watch_event()),
         notify_event_(event_loop_->watch_event()),
+        run_prompt_event_(event_loop_->watch_event()),
+        run_plugin_ui_event_(event_loop_->watch_event()),
+        run_events_event_(event_loop_->watch_event()),
+        run_result_event_(event_loop_->watch_event()),
         mermaid_event_(event_loop_->watch_event()),
         terminal_input_handler_(terminal_input_wakeup()),
         event_block_manager_(*event_loop_, terminal_input_pending_event_)

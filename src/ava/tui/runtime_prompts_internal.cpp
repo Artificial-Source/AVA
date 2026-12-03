@@ -31,14 +31,16 @@ using runtime_views::question_answer_from_view;
 using runtime_views::question_prompt_view;
 
 RuntimePromptCoordinator::RuntimePromptCoordinator(RuntimePresentationState& presentation, TuiSessionGrantRegistry& session_grants, RuntimeRenderer& renderer,
-                                                   TuiSessionStopRequest& session, TuiWakeup wakeup, SelectorHost* selectors)
+                                                   TuiSessionStopRequest& session, TuiWakeup run_prompt_wakeup, TuiWakeup notify_wakeup,
+                                                   SelectorHost* selectors)
     : presentation_(presentation),
       session_grants_(session_grants),
       renderer_(renderer),
       selectors_(selectors),
       session_(session),
       active_prompt_block_(core::Application::tui_frontend().event_block_manager()),
-      notify_wakeup_(std::move(wakeup))
+      run_prompt_wakeup_(std::move(run_prompt_wakeup)),
+      notify_wakeup_(std::move(notify_wakeup))
 {
 }
 
@@ -578,7 +580,7 @@ PromptServiceOutcome RuntimePromptCoordinator::complete_permission(PermissionRes
   std::get<std::shared_ptr<PendingPermissionRequest>>(request)->complete(std::move(result));
   // Deferred plugin dialogs and spinner restart need an application turn even
   // when the released worker produces no event. Wake only after retiring the prompt.
-  notify_wakeup_.notify();
+  run_prompt_wakeup_.notify();
   return PromptServiceOutcome::Completed;
 }
 
@@ -589,7 +591,7 @@ PromptServiceOutcome RuntimePromptCoordinator::complete_question(QuestionResult 
   std::get<std::shared_ptr<PendingQuestionRequest>>(request)->complete(std::move(result));
   // A question can hold the same deferred work as a permission prompt. Do not
   // rely on the worker or the control timer to schedule its next application turn.
-  notify_wakeup_.notify();
+  run_prompt_wakeup_.notify();
   return PromptServiceOutcome::Completed;
 }
 
@@ -610,10 +612,12 @@ PromptServiceOutcome RuntimePromptCoordinator::start_claimed_request(ClaimedProm
   // Store the held request before any UI hook can fail or invoke a borrowed callback.
   // Unwinding below abandons it only after clearing this owner's callbacks and timers.
   active_request_ = std::move(request);
-  // Hold back the Events after the notification Event, but not that Event itself: worker requests, cancellation and the
-  // auto-resolving question reach this prompt through it.
+  // Hold back the Events after the run-prompt Event (the plugin UI, the run's events and Mermaid), but not that Event
+  // itself: worker requests, cancellation and completion reach this prompt through it. Nor the run-result Event: a final
+  // result settles the run, which cancels this prompt. The auto-resolving question reaches it through the notification
+  // Event, which precedes the run-prompt Event.
   TuiFrontEnd& frontend = core::Application::tui_frontend();
-  active_prompt_block_ = frontend.event_block_manager().block(frontend.notify_event(), frontend.notify_event());
+  active_prompt_block_ = frontend.event_block_manager().block(frontend.run_prompt_event(), frontend.run_prompt_event() | frontend.run_result_event());
   input_quarantined_ = true;
   stop_requested_ = std::move(stop_requested);
   try
@@ -829,7 +833,7 @@ void RuntimePromptCoordinator::fail_pending_requests()
         break;
     }
   }
-  notify_wakeup_.notify();
+  run_prompt_wakeup_.notify();
 }
 
 RuntimePromptCoordinator::ClaimedPromptRequest RuntimePromptCoordinator::claim_pending_request_locked()
@@ -892,7 +896,7 @@ ava::core::Result<ava::permissions::PermissionResolutionDecision> RuntimePromptC
     request = std::make_shared<PendingPermissionRequest>(prompt);
     pending_permission_requests_.push_back(request);
   }
-  notify_wakeup_.notify();
+  run_prompt_wakeup_.notify();
   return request->await();
 }
 
@@ -914,7 +918,7 @@ ava::core::Result<ava::agent::QuestionAnswer> RuntimePromptCoordinator::request_
       return interrupted_question_result();
     pending_question_requests_.push_back(request);
   }
-  notify_wakeup_.notify();
+  run_prompt_wakeup_.notify();
   return request->await();
 }
 

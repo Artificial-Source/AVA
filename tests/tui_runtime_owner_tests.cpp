@@ -35,7 +35,7 @@ using ava::tui::runtime_input::RuntimeInput;
 // Shared ownership is required because producer endpoints retain the inbox after its UI owner leaves.
 std::shared_ptr<ActiveRunInbox> make_inbox(ava::tui::TuiWakeup wakeup = {})
 {
-  return std::make_shared<ActiveRunInbox>(std::move(wakeup));
+  return std::make_shared<ActiveRunInbox>(ActiveRunInbox::Wakeups{.events = wakeup, .result = wakeup, .stop = wakeup});
 }
 
 // Give each runtime publication an identifiable payload and metadata without a backend.

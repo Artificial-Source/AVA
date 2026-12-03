@@ -281,14 +281,14 @@ void run_tui_active_input_route_tests()
   ava::tui::TranscriptSearchController search(presentation, renderer, navigation, selectors);
   ava::tui::SessionSelector sessions(*frontend.frontend(), presentation, selectors, renderer, terminal_context);
   tui_test_support::SessionStopRequestFixture session(event_loop.tui_timeout_handler());
-  ava::tui::RuntimePromptCoordinator prompts(presentation, grants, renderer, session, event_loop.wakeup());
+  ava::tui::RuntimePromptCoordinator prompts(presentation, grants, renderer, session, event_loop.wakeup(), event_loop.wakeup());
   ava::tui::RuntimePromptStashController stash(presentation, composer, renderer, selectors, frontend.frontend()->key_bindings(), attachments);
   ava::tui::RuntimePluginUiCoordinator plugin_ui(event_loop.wakeup(), presentation);
   ava::tui::RuntimeActionController actions(*frontend.frontend(), presentation, composer, renderer, selectors, sessions, attachments);
   ava::tui::SubagentsDialog workspace(presentation, selectors);
   ava::tui::SessionTransitionCoordinator transitions(presentation, composer, renderer, search, workspace, selectors, attachments, grants);
-  ava::tui::ActiveRun active_run(event_loop.wakeup(), *frontend.frontend(), presentation, renderer, prompts, plugin_ui, search, workspace, transitions,
-                                 attachments, terminal_context);
+  ava::tui::ActiveRun active_run({.events = event_loop.wakeup(), .result = event_loop.wakeup(), .stop = event_loop.wakeup()}, *frontend.frontend(),
+                                 presentation, renderer, prompts, plugin_ui, search, workspace, transitions, attachments, terminal_context);
   // This guard is destroyed before ActiveRun, including failed setup and assertion unwinding, so joining cannot strand the worker.
   auto release_run = at_scope_end([&finish_run] { finish_run.set_value(); });
   ava::tui::CommandOutput command_output(presentation);

@@ -10,7 +10,7 @@ still apply to every change.
 
 Read `TuiFrontEnd::run` in [TuiFrontEnd.cpp](../../src/ava/tui/TuiFrontEnd.cpp) for the
 event loop, then [TuiSession.h](../../src/ava/tui/TuiSession.h) for ownership and
-`TuiSession::flush` in [TuiSession.cpp](../../src/ava/tui/TuiSession.cpp) for the work done per wakeup.
+the Event handlers in [TuiSession.cpp](../../src/ava/tui/TuiSession.cpp) for the work done per wakeup.
 Read [TuiTimer.h](../../src/ava/tui/TuiTimer.h) next for how to use a timer and for timer lifetimes.
 These files coordinate work. Keep feature algorithms in the owners listed below.
 
@@ -216,35 +216,38 @@ subagent coordinator before `run` starts. Then `run` repeats:
    Running this before the wait
    also catches timers that expired while the previous events were handled. When nothing
    expired it only looks at the first running timer.
-2. **Flush.** `TuiSession::flush` does the remaining work, for now still by
-   checking every mailbox:
-   1. **Application updates.** Consume up to 256 active-run events, handle completion,
-      and update feature presentation. An open host prompt holds provider events
-      and display-settings reloads until the prompt retires.
-      Their pending work stays queued.
-   2. **Left-over work.** When application work remains (a bounded event backlog),
-      notify the session's own wakeup so that the next wait returns immediately.
-
-   Flush reads no terminal input and handles no signals: input is serviced only from the
-   terminal input events, and signals only by the signals event (step 4).
-3. **Wait.** Sleep until terminal input is ready, a signal arrives, a producer notifies, or the
+2. **Wait.** Sleep until terminal input is ready, a signal arrives, a producer notifies, or the
    first running timer expires.
    Terminal input is never left behind above the descriptor (in ncurses' own queue, in the
    keyboard negotiation buffer or in the startup replay queue) when the loop gets here:
    the last input service read until it found no input, or the terminal-input-pending Event was
-   notified, which makes this wait return at once. `expire` returns that deadline; for as long as
-   the flush above exists, which may start timers, `run` asks `TuiTimeoutHandler::next_deadline`
-   again instead. Both record the deadline, so that a timer that another thread starts, to expire
-   before it, wakes the TUI thread. A deadline in the past, of a timer that was started during this
+   notified, which makes this wait return at once. `expire` returns that deadline and records it,
+   so that a timer that another thread starts, to expire before it, wakes the TUI thread. A deadline in the past, of a timer that was started during this
    turn, makes the wait a poll.
    The only way out of the loop is the `terminated` status set by `terminate()`.
-4. **Dispatch.** The Events of one wakeup are dispatched in the order in which they were registered, which is also
+3. **Dispatch.** The Events of one wakeup are dispatched in the order in which they were registered, which is also
    their priority (listed at `TuiFrontEnd::event_loop_`). A modal object can hold back the software Events that follow
    a given one with `TuiEventBlockManager::block`, for as long as it keeps the returned token: `run()` asks
    `TuiEventBlockManager::queue_blocked` before dispatching each software Event, and a blocked Event that arrived is notified
    again once no token blocks it anymore. The terminal input fd, the signals and the timer-started Event are never held back.
-   An active host prompt (`RuntimePromptCoordinator`) blocks every software Event after the notification Event, from claim
-   until retirement; that holds back the Mermaid Event, so that diagrams do not change the frame the user answers.
+   An active host prompt (`RuntimePromptCoordinator`) blocks every software Event after the run-prompt Event, except the
+   run-result Event, from claim until retirement; that holds back the run's plugin UI and events and the Mermaid Event,
+   so that they do not change the frame the user answers. A final result is still settled: that cancels the prompt.
+   An active run is driven by four Events, in this priority order, each notified by the producer of its work
+   (no handler polls):
+   1. The run-prompt Event (`TuiFrontEnd::run_prompt_wakeup`) calls `TuiSession::service_run_prompt`, which services
+      the active prompt and claims the next queued prompt request (`ActiveRun::service_prompt`). It is notified by
+      `RuntimePromptCoordinator` when a worker queued a request, a request was cancelled or a prompt completed, and by
+      the run's inbox on the first stop request. Once no prompt is active anymore it resumes the spinner.
+   2. The run-plugin-UI Event (`TuiFrontEnd::run_plugin_ui_wakeup`) calls `TuiSession::poll_run_plugin_ui`
+      (`ActiveRun::poll_plugin_ui`). It is notified by the plugin UI transport and by a resize that changed the size.
+   3. The run-events Event (`TuiFrontEnd::run_events_wakeup`) calls `TuiSession::consume_run_events`, which reduces
+      at most `ActiveRun::kMaxEvents` (256) queued run events. It is notified by the run's inbox for each queued event;
+      a batch that leaves events behind notifies it again, so that input and other work get a turn in between.
+   4. The run-result Event (`TuiFrontEnd::run_result_wakeup`) calls `TuiSession::complete_run`, which settles the run
+      once its worker published the final result (`ActiveRun::complete`).
+
+   Each of them does nothing without an active run, so a notification that outlived its run is harmless.
    The Mermaid Event (`TuiFrontEnd::mermaid_wakeup`) calls `TuiSession::mermaid_changed`, which services
    `RuntimeMermaidPresentationController`. It is notified by the rendering workers when a diagram finished, and by
    `RuntimePresentationState` when the transcript text, the session or the Mermaid configuration changed;
@@ -253,13 +256,13 @@ subagent coordinator before `run` starts. Then `run` repeats:
    Pass input readiness, including hangup and error, to
    `TuiTerminalInputHandler::input_ready`, the terminal-input-pending Event to
    `TuiTerminalInputHandler::input_pending`, and notifications to
-   `TuiNotificationHandler::notified`. For now the notification handler only forwards
-   to `TuiSession`. Both terminal input handlers end in `TuiTerminalInputHandler::input_pending`,
+   `TuiNotificationHandler::notified`, which processes the registered `TuiEventClient`s
+   (such as the auto-resolving question). Both terminal input handlers end in `TuiTerminalInputHandler::input_pending`,
    the only place that reads terminal input; it dispatches that input to the input stages that the
    session passes in (`ActiveRunInput` during a run, `TuiInputDispatcher` otherwise). It polls up to 32 input results
    (a discarded control reply consumed input and counts toward that budget) until none is left.
    A full batch notifies the terminal-input-pending Event (`TuiFrontEnd::terminal_input_wakeup`),
-   so that timers, application updates and signals get a turn before the next batch.
+   so that timers, run work and signals get a turn before the next batch.
    That Event is also notified by everything that can leave input which does not make the
    descriptor readable: session start (input captured during terminal initialization),
    every geometry refresh that may queue `KEY_RESIZE`, a new host prompt (which quarantines
@@ -273,14 +276,14 @@ subagent coordinator before `run` starts. Then `run` repeats:
    session at once without waiting for an active run or branch summary: `TuiSession::shutdown` and the
    application's teardown cancel and join those, and the exit status becomes `ExitCode::interrupted`.
    No pending-signal bits (`core::Signals`) are involved. The branch-summary event calls `TuiSession::branch_summary_changed`,
-   which reads the latest summary state once and updates its modal before the next flush.
+   which reads the latest summary state once and updates its modal.
    The subagents event calls `TuiSession::subagents_changed`, which refreshes the subagents
    modal dialog if it is open and requests a frame when what it shows changed.
    The event of a timer started on another thread needs no handling:
    step 1 of the next turn takes the new deadline into account.
 
-Flush does not paint. A timer that expires during flush, the frame timer included, is called at
-the start of the next turn, after a wait that does not sleep.
+No Event handler paints. A timer that expires while the Events are handled, the frame timer included,
+is called at the start of the next turn, after a wait that does not sleep.
 Scheduled frames normally use a 16 ms interval from the previous completed paint;
 urgent redraws are painted in the next turn and terminal handoffs paint synchronously.
 Once the session stopped it does no more work; it waits for the termination.
@@ -291,7 +294,7 @@ then drains the finite final backlog in chunks of at most 256 events and settles
 in that same call. A large final backlog can therefore lengthen that turn.
 
 A signal that arrives while the TUI thread is busy waits in its signalfd until the next wait,
-which then returns at once; a long flush delays it, but it is never lost. Signals do not
+which then returns at once; a long turn delays it, but it is never lost. Signals do not
 interrupt the TUI thread, so the waiter never sees `EINTR` for them.
 Escape decoding has a separate default of 100 ms in `config.h`; ncurses uses
 `ESCDELAY` when configured. Neither mechanism promises a 50 ms Escape response.
@@ -497,9 +500,10 @@ plugin dialog does not grant access to mutable session or permission state.
    deadline that it sleeps until. There is no repeating timer: a callback that wants to be
    called again restarts its timer with `start(interval)`.
 3. In the callback, mark work due or request a frame, then return.
-   For work that calls the frontend or other features, add a service method and
-   call it from `TuiSession::flush`, next to the diagram presentation service, or from the
-   appropriate existing application-update owner. See
+   For work that calls the frontend or other features, give it its own software Event
+   (registered in `TuiFrontEnd` at the priority that it needs) with a `TuiSession` handler,
+   like `TuiSession::mermaid_changed`, and notify that from the callback; or hand it to the
+   appropriate existing owner. See
    [BranchSummaryOperation](../../src/ava/tui/BranchSummaryOperation.cpp).
 4. Call `stop` before what the callback uses is destroyed. It returns true when it prevented
    the callback. When it returns false the callback was called or is being called: call
@@ -527,7 +531,7 @@ The isolated `ava_tests.tui_session.*` cases drive the real session with native
 buffered input, worker queues and test-only call-through linker wrappers. They
 check turn order, budgets, closure, signals and scoped I/O failures. The tmux
 scenarios check whole terminal interactions. A scheduler unit test alone
-does not prove the ordering in `TuiSession::flush`, and compiling does not prove
+does not prove the ordering of the Event handlers, and compiling does not prove
 cancellation or lifetime behavior.
 
 Record the build and behavioral checks run for each change. When changing an

@@ -1,6 +1,7 @@
 // Owns a submission worker and routes its prompt/plugin input on the TUI thread.
 #pragma once
 
+#include "ActiveRunInbox.h"
 #include "ActiveRunOutcome.h"
 #include "Spinner.h"
 #include "TuiEventBlockManager.h"
@@ -44,10 +45,14 @@ struct TuiActiveNonblockingCommandDispatchResult;
 class ActiveRun final
 {
  public:
+  // The maximum number of run events that one consume_events call reduces, so that input and other work keep their turn.
+  static constexpr std::size_t kMaxEvents = 256;
+
+ public:
   // TUI thread: bind session owners and a spinner callback to this stable address.
   // All collaborators and the timer registry must survive shutdown and destruction.
-  // Worker publications wake the TUI thread through copies of wakeup.
-  ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, RuntimeRenderer& renderer,
+  // Worker publications wake the TUI thread through copies of inbox_wakeups.
+  ActiveRun(ActiveRunInbox::Wakeups inbox_wakeups, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, RuntimeRenderer& renderer,
             RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui, TranscriptSearchController& transcript_search,
             SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions, PendingAttachments& attachments, terminal::Context& terminal_context);
   // TUI thread: stop and join any submission before releasing owned resources.
@@ -60,9 +65,22 @@ class ActiveRun final
 
   // TUI thread: start only while inactive. Submission history is recorded by the caller.
   void start(std::string submitted);
-  // TUI thread: service prompts/plugins before a bounded event batch. Host prompts
-  // keep provider events queued until TUI callbacks borrowing worker data are removed.
-  void consume(std::size_t max_events = 256);
+  // TUI thread: service the active prompt (cancellation, automatic resolution), then claim the next queued prompt
+  // request if no prompt is active. While no prompt is active afterwards, resume the spinner that a prompt stopped.
+  //
+  // This path does not decode input or produce permission Escape stop requests.
+  void service_prompt();
+  // TUI thread: apply plugin UI transport updates and recheck whether plugin surfaces still fit the terminal.
+  //
+  // Does nothing while a host prompt is active: plugin requests stay queued, and a visible plugin modal stays intact,
+  // until the prompt retired.
+  void poll_plugin_ui();
+  // TUI thread with an active run: reduce at most max_events queued run events.
+  //
+  // Does nothing while a host prompt is active: TUI callbacks of the prompt may borrow worker data, so provider events
+  // stay queued until they are removed. Events that are left behind after max_events notify the inbox's events
+  // wakeup, so that this is called again in the next turn.
+  void consume_events(std::size_t max_events = kMaxEvents);
   // TUI thread: route worker prompts and plugin dialogs, checking queued prompts
   // before search or ordinary input.
   //
@@ -170,9 +188,6 @@ class ActiveRun final
   // TUI thread before showing a prompt: stop the spinner and close search so the
   // permission/question prompt receives keys, and request an input service so its input quarantine ends.
   void before_prompt();
-  // TUI thread: service the active prompt, then try queued requests if it completed.
-  // This path does not decode input or produce permission Escape stop requests.
-  void service_prompt();
   // TUI thread after the prompt handler returns: publish permission Escape stop
   // before releasing its waiting worker, avoiding reentry into the active input handler.
   void apply_prompt_outcome(PromptServiceOutcome outcome);
@@ -182,8 +197,6 @@ class ActiveRun final
   [[nodiscard]] bool refresh_plugin_surface_fit();
   // TUI thread: validate plugin fit before asking the renderer for a frame.
   void render();
-  // TUI thread: defer plugin updates under a host prompt; otherwise apply transport updates.
-  void poll_plugin_ui();
   // TUI thread: treat existing host surfaces and completion palettes as input
   // owners so opening a plugin modal cannot steal their keys.
   [[nodiscard]] bool plugin_host_modal_conflict() const;
@@ -235,8 +248,8 @@ class ActiveRun final
   PendingAttachments& attachments_;
   // Session's terminal context outlives this owner; only the TUI thread uses it.
   terminal::Context& terminal_context_;
-  // Weak wake handle copied into inboxes; producers store data before notifying the loop.
-  TuiWakeup notify_wakeup_;     // A copy of TuiSession::notify_wakeup_, created from notify_event in TuiFrontEnd::run.
+  // Weak wake handles copied into inboxes; producers store data before notifying the loop.
+  ActiveRunInbox::Wakeups inbox_wakeups_;
   // Absent while idle. Reset only after callback retirement and worker join.
   std::optional<Operation> operation_;
   // TUI timer binds this owner; stop it before operation reset or destruction.

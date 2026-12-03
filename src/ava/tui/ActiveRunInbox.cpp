@@ -6,7 +6,7 @@
 
 namespace ava::tui {
 
-ActiveRunInbox::ActiveRunInbox(TuiWakeup notify_wakeup) : notify_wakeup_(std::move(notify_wakeup))
+ActiveRunInbox::ActiveRunInbox(Wakeups wakeups) : wakeups_(std::move(wakeups))
 {
 }
 
@@ -65,7 +65,7 @@ ava::core::VoidResult ActiveRunInbox::enqueue_event(ava::event::RuntimeEvent con
   }
   // The event is visible before the wake; waking while still constructing it could
   // let the TUI find no work and return to sleep.
-  notify_wakeup_.notify();
+  wakeups_.events.notify();
   return {};
 }
 
@@ -78,7 +78,7 @@ ava::core::VoidResult ActiveRunInbox::enqueue_envelope(ava::event::EventEnvelope
     if (auto queued = events_.enqueue_envelope(envelope); !queued)
       return queued;
   }
-  notify_wakeup_.notify();
+  wakeups_.events.notify();
   return {};
 }
 
@@ -90,14 +90,14 @@ void ActiveRunInbox::enqueue_subagent_launch(ava::agent::SubagentLaunchNotificat
       return;
     events_.enqueue_subagent_launch(notification);
   }
-  notify_wakeup_.notify();
+  wakeups_.events.notify();
 }
 
 bool ActiveRunInbox::request_stop()
 {
   auto const already_requested = stop_requested_.exchange(true, std::memory_order_acq_rel);
   if (!already_requested)
-    notify_wakeup_.notify();
+    wakeups_.stop.notify();
   return !already_requested;
 }
 
@@ -116,6 +116,12 @@ bool ActiveRunInbox::has_pending() const
 {
   std::lock_guard lock(mutex_);
   return std::holds_alternative<ActiveRunResult>(result_) || events_.has_pending();
+}
+
+bool ActiveRunInbox::has_pending_events() const
+{
+  std::lock_guard lock(mutex_);
+  return events_.has_pending();
 }
 
 bool ActiveRunInbox::result_ready() const
@@ -146,7 +152,7 @@ void ActiveRunInbox::publish_result(ActiveRunResult result)
   }
   // Store the final result under lock before notifying. No remaining backend
   // callback may need the TUI, which can take this result and immediately join.
-  notify_wakeup_.notify();
+  wakeups_.result.notify();
 }
 
 std::optional<ActiveRunResult> ActiveRunInbox::take_result()

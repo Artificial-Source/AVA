@@ -52,7 +52,7 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       presentation_state_(frontend, initial_status_line),
       command_output_(presentation_state_),
       attachments_(presentation_state_),
-      plugin_ui_(notify_wakeup_, presentation_state_),
+      plugin_ui_(frontend.run_plugin_ui_wakeup(), presentation_state_),
       renderer_([this]() { paint_due_frame(); }, presentation_state_, draft_state_, &terminal_context, [this]() { request_stop(); }),
       navigation_(presentation_state_, draft_state_, renderer_),
       selectors_(presentation_state_),
@@ -62,14 +62,15 @@ TuiSession::TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_contex
       branch_summary_(frontend, presentation_state_, selectors_, renderer_, terminal_context),
       prompt_stash_(presentation_state_, draft_state_, renderer_, selectors_, frontend.key_bindings(), attachments_),
       transcript_search_(presentation_state_, renderer_, navigation_, selectors_),
-      prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, *this, notify_wakeup_, &selectors_),
+      prompt_coordinator_(presentation_state_, command_session_grants_, renderer_, *this, frontend.run_prompt_wakeup(), notify_wakeup_, &selectors_),
       mermaid_presentation_(presentation_state_, renderer_, transcript_search_, frontend_.mermaid_bridge()),
       action_controller_(frontend, presentation_state_, draft_state_, renderer_, selectors_, session_selector_, attachments_),
       subagents_dialog_(presentation_state_, selectors_),
       session_transitions_(presentation_state_, draft_state_, renderer_, transcript_search_, subagents_dialog_, selectors_, attachments_,
                            command_session_grants_),
-      active_run_controller_(notify_wakeup_, frontend, presentation_state_, renderer_, prompt_coordinator_, plugin_ui_, transcript_search_, subagents_dialog_,
-                             session_transitions_, attachments_, terminal_context),
+      active_run_controller_({.events = frontend.run_events_wakeup(), .result = frontend.run_result_wakeup(), .stop = frontend.run_prompt_wakeup()}, frontend,
+                             presentation_state_, renderer_, prompt_coordinator_, plugin_ui_, transcript_search_, subagents_dialog_, session_transitions_,
+                             attachments_, terminal_context),
       active_run_input_(presentation_state_, draft_state_, renderer_, prompt_stash_, navigation_, action_controller_, transcript_search_, subagents_dialog_,
                         active_run_controller_, command_output_, terminal_context),
       submit_controller_(presentation_state_, draft_state_, renderer_, navigation_, action_controller_, active_run_controller_, prompt_stash_,
@@ -523,8 +524,8 @@ TuiInputOutcome TuiSession::render_input()
 
 void TuiSession::start()
 {
-  // Establish one initial frame before the first wait. Later ordinary changes share
-  // the flush paint boundary; terminal handoffs remain synchronous.
+  // Establish one initial frame before the first wait. Later ordinary changes request a frame,
+  // which the frame timer paints; terminal handoffs remain synchronous.
   // A failed paint stops the session at once: the renderer then calls request_stop.
   static_cast<void>(mermaid_presentation_.service_if_changed());
   static_cast<void>(renderer_.paint_for_handoff());
@@ -539,10 +540,15 @@ void TuiSession::terminal_resized()
     return;
   // A changed size queued KEY_RESIZE, which does not make the terminal descriptor readable.
   if (refresh_geometry_from_kernel())
-    core::Application::tui_frontend().terminal_input_handler().maybe_have_pending_input();
+  {
+    TuiFrontEnd& frontend = core::Application::tui_frontend();
+    frontend.terminal_input_handler().maybe_have_pending_input();
+    // Plugin surfaces that no longer fit must be removed.
+    frontend.run_plugin_ui_wakeup().notify();
+  }
 }
 
-// The event loop calls this before flush(), so that flush() already sees the stopped session.
+// The event loop dispatches the signals before the software Events, so that their handlers already see the stopped session.
 void TuiSession::terminal_signal_received(int UNUSED_ARG(signum))
 {
   if (stopping_)
@@ -551,8 +557,6 @@ void TuiSession::terminal_signal_received(int UNUSED_ARG(signum))
   request_stop();
 }
 
-// The event loop calls this before flush(), so the changed modal is in place before
-// flush() decodes input and paints.
 void TuiSession::branch_summary_changed()
 {
   // A stopping session no longer changes its modals.
@@ -563,7 +567,6 @@ void TuiSession::branch_summary_changed()
     request_stop();
 }
 
-// The event loop calls this before flush(), so the refreshed dialog is in place before flush() paints.
 void TuiSession::subagents_changed()
 {
   if (stopping_)
@@ -592,25 +595,41 @@ void TuiSession::paint_due_frame()
   renderer_.paint_ready_frame();
 }
 
-// Keep the phases together: feature helpers must not secretly perform a second turn.
-void TuiSession::flush()
+// Each of the four handlers below can be called for a run that was settled meanwhile. Then there is either no active
+// run and nothing to do, or a new run already started, for which the call is merely redundant.
+
+void TuiSession::service_run_prompt()
 {
-  if (stopping_)
+  if (stopping_ || !active_run_controller_.active())
     return;
-  if (active_run_controller_.active())
+  active_run_controller_.service_prompt();
+}
+
+void TuiSession::poll_run_plugin_ui()
+{
+  if (stopping_ || !active_run_controller_.active())
+    return;
+  active_run_controller_.poll_plugin_ui();
+}
+
+// The bounded batch lets input and other work keep their turn.
+void TuiSession::consume_run_events()
+{
+  if (stopping_ || !active_run_controller_.active())
+    return;
+  active_run_controller_.consume_events();
+}
+
+// A published completion freezes its producers and settles the final finite backlog within complete().
+void TuiSession::complete_run()
+{
+  if (stopping_ || !active_run_controller_.active())
+    return;
+  if (std::optional<ActiveRunOutcome> completed = active_run_controller_.complete())
   {
-    // Consume at most 256 events per flush, so that input and other work keep their turn.
-    // A published completion freezes its producers and settles the final finite backlog within complete().
-    active_run_controller_.consume(256);
-    if (std::optional<ActiveRunOutcome> completed = active_run_controller_.complete())
-    {
-      cleanup_failed_ = cleanup_failed_ || completed->cleanup_failed();
-      if (completed->break_loop())
-        request_stop();
-    }
-    // Application work that was left behind (a bounded event backlog) gets another flush without sleeping.
-    if (!stopping_ && active_run_controller_.has_pending_updates())
-      notify_wakeup_.notify();
+    cleanup_failed_ = cleanup_failed_ || completed->cleanup_failed();
+    if (completed->break_loop())
+      request_stop();
   }
 }
 

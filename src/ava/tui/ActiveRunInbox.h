@@ -34,8 +34,18 @@ class ActiveRunInbox final : public std::enable_shared_from_this<ActiveRunInbox>
   // and must own, or otherwise safely retain, every object it captures.
   using FollowUpStarted = std::function<ava::core::VoidResult(TuiQueuedFollowUp const&)>;
 
-  // TUI thread before endpoint creation: install a weak loop wake capability.
-  explicit ActiveRunInbox(TuiWakeup notify_wakeup);
+  // The weak wake handles with which an inbox wakes the TUI thread, one per kind of work that it publishes.
+  struct Wakeups
+  {
+    TuiWakeup events;   // Notified after an event was queued (TuiFrontEnd::run_events_wakeup).
+    TuiWakeup result;   // Notified after the final result was published (TuiFrontEnd::run_result_wakeup).
+    TuiWakeup stop;     // Notified on the first stop request, which an active prompt must react to (TuiFrontEnd::run_prompt_wakeup).
+
+    AVA_DEBUG_PRINT_MEMBERS_ON
+  };
+
+  // TUI thread before endpoint creation: install the weak loop wake capabilities.
+  explicit ActiveRunInbox(Wakeups wakeups);
   // Not copyable: retained producer callbacks share one mutex, event queue and final result.
   ActiveRunInbox(ActiveRunInbox const&) = delete;
   ActiveRunInbox& operator=(ActiveRunInbox const&) = delete;
@@ -64,6 +74,8 @@ class ActiveRunInbox final : public std::enable_shared_from_this<ActiveRunInbox>
   // TUI thread: true for queued events or an unconsumed final result. received_any()
   // only records past event arrivals and must never decide whether the loop sleeps.
   [[nodiscard]] bool has_pending() const;
+  // TUI thread: true when events are queued; an unconsumed final result does not count.
+  [[nodiscard]] bool has_pending_events() const;
   // TUI thread: detect a stored final result before decoding more input;
   // the caller must consume completion before another key can act on this run.
   [[nodiscard]] bool result_ready() const;
@@ -99,8 +111,8 @@ class ActiveRunInbox final : public std::enable_shared_from_this<ActiveRunInbox>
   // callback, which may enqueue events through this same inbox.
   [[nodiscard]] ava::core::VoidResult follow_up_started(FollowUpStarted const& original, TuiQueuedFollowUp const& follow_up);
 
-  // Immutable weak wake handle; retained producers store data before notifying the loop.
-  TuiWakeup notify_wakeup_;     // A copy of ActiveRun::wakeup_, created from notify_event in TuiFrontEnd::run.
+  // Immutable weak wake handles; retained producers store data before notifying the loop.
+  Wakeups wakeups_;             // A copy of ActiveRun::inbox_wakeups_.
   // Sole lock for event queue, context, accepting flag and final result across both threads.
   mutable std::mutex mutex_;
   // Event queue and received_any history; every access takes mutex_, with no internal lock.

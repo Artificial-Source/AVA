@@ -217,6 +217,10 @@ app::ExitCode TuiFrontEnd::run()
     Dout(dc::tuievents, "Terminal input event has index " << EventLoop::index(input_event));
     Dout(dc::tuievents, "Signals event has index " << EventLoop::index(signals_event));
     Dout(dc::tuievents, "Notify event has index " << EventLoop::index(notify_event_));
+    Dout(dc::tuievents, "Run prompt event has index " << EventLoop::index(run_prompt_event_));
+    Dout(dc::tuievents, "Run plugin UI event has index " << EventLoop::index(run_plugin_ui_event_));
+    Dout(dc::tuievents, "Run events event has index " << EventLoop::index(run_events_event_));
+    Dout(dc::tuievents, "Run result event has index " << EventLoop::index(run_result_event_));
     Dout(dc::tuievents, "Mermaid event has index " << EventLoop::index(mermaid_event_));
     Dout(dc::tuievents, "Timer started event has index " << EventLoop::index(timer_started_event));
     Dout(dc::tuievents, "Branch summary event has index " << EventLoop::index(branch_summary_event_));
@@ -235,13 +239,7 @@ app::ExitCode TuiFrontEnd::run()
     {
       // Run the timers that are due. This also catches deadlines that passed while the previous events were being handled,
       // before this thread would otherwise go to sleep.
-      std::optional<TuiTimeoutHandler::Clock::time_point> deadline = timeout_handler_.expire(TuiTimeoutHandler::Clock::now());
-
-      // FIXME: This is a hack to keep the testsuite working while functionality of the old TuiSession is still being used.
-      // Paint what the events of the previous turn and the timers above changed, before going to sleep.
-      session.flush();
-      // Remove this together with the flush above: flush may start timers, which expire could not take into account.
-      deadline = timeout_handler_.next_deadline();
+      std::optional<TuiTimeoutHandler::Clock::time_point> const deadline = timeout_handler_.expire(TuiTimeoutHandler::Clock::now());
 
       // Wait for the next Event. A deadline in the past, of a timer that was started during this turn, makes this a poll that does not block.
       // Terminal input is never left behind above the descriptor at this point: TuiTerminalInputHandler::input_pending read until
@@ -296,6 +294,26 @@ app::ExitCode TuiFrontEnd::run()
           {
             // A subagent changed.
             session.subagents_changed();
+          }
+          else if ((event & run_prompt_event_).any())
+          {
+            // A prompt request was queued, a stop was requested or a prompt completed.
+            session.service_run_prompt();
+          }
+          else if ((event & run_plugin_ui_event_).any())
+          {
+            // The plugin transport changed, or the terminal was resized.
+            session.poll_run_plugin_ui();
+          }
+          else if ((event & run_events_event_).any())
+          {
+            // The worker queued events (or a previous batch left some behind).
+            session.consume_run_events();
+          }
+          else if ((event & run_result_event_).any())
+          {
+            // The worker published its final result.
+            session.complete_run();
           }
           else if ((event & mermaid_event_).any())
           {

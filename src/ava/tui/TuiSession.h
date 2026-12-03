@@ -44,13 +44,14 @@ class TuiSessionActions;
 //
 // TuiFrontEnd::run owns the event loop and drives this session through its public members,
 // partly via the handlers TuiTerminalInputHandler and TuiNotificationHandler:
-// it calls start() once, then for every wakeup TuiTerminalInputHandler::input_ready, TuiTerminalInputHandler::input_pending,
-// terminal_resized(), terminal_signal_received(), branch_summary_changed(), subagents_changed() and/or mermaid_changed(), followed by flush(),
+// it calls start() once, then for every wakeup the handlers of the Events that it received: TuiTerminalInputHandler::input_ready,
+// TuiTerminalInputHandler::input_pending, terminal_resized(), terminal_signal_received(), branch_summary_changed(), subagents_changed(),
+// service_run_prompt(), poll_run_plugin_ui(), consume_run_events(), complete_run() and/or mermaid_changed(),
 // until the application terminates the loop; and finally shutdown().
-// Timers do not go through this object: TuiTimeoutHandler owns them and runs them just before flush().
+// Timers do not go through this object: TuiTimeoutHandler owns them and runs them at the start of every turn.
 // The one exception is the frame timer of the renderer, which paints through paint_due_frame() when a frame becomes due.
-// For now flush() still services every mailbox itself; that part will move into the handlers.
-// Terminal input is read only by TuiTerminalInputHandler::input_pending, never by flush().
+// No handler paints: changes request a frame, which the frame timer paints when it becomes due.
+// Terminal input is read only by TuiTerminalInputHandler::input_pending.
 // Read docs/engineering/tui-architecture.md before adding a feature or timer.
 class TuiSession final : public TuiSessionStopRequest
 {
@@ -58,7 +59,8 @@ class TuiSession final : public TuiSessionStopRequest
   // TUI thread: construct once after terminal initialization. Members may register
   // timers on timeout_handler while being built, but only timeout_handler dispatches them.
   // Frontend, Context and timeout_handler outlive the session; status text is copied during initialization.
-  // Producers wake the TUI thread through copies of notify_wakeup.
+  // The TuiEventClients of the session (the auto-resolving question) wake the TUI thread through copies of notify_wakeup;
+  // the other producers through the wakeups of frontend.
   TuiSession(TuiFrontEnd& frontend, terminal::Context& terminal_context, std::string const& initial_status_line, TuiTimeoutHandler& timeout_handler,
              TuiWakeup&& notify_wakeup);
   // TUI thread: stop new worker requests and join active work while all feature
@@ -79,7 +81,8 @@ class TuiSession final : public TuiSessionStopRequest
   // TUI thread: the terminal was resized (SIGWINCH).
   //
   // Resizes the ncurses screen to the kernel's terminal size; when that changed it, which queues KEY_RESIZE,
-  // requests an input service, which decodes that and requests the resized frame.
+  // requests an input service, which decodes that and requests the resized frame, and a poll of the active run's
+  // plugin UI, which rechecks whether its surfaces still fit.
   void terminal_resized();
   // TUI thread: SIGINT or SIGTERM arrived.
   //
@@ -89,26 +92,37 @@ class TuiSession final : public TuiSessionStopRequest
   void terminal_signal_received(int signum);
   // TUI thread: the branch-summary worker published a new operation state.
   //
-  // Reads that state once and updates the summary modal; the following flush() paints it.
+  // Reads that state once and updates the summary modal.
   // Stops the session when the summary permits a requested exit.
   void branch_summary_changed();
   // TUI thread: a subagent changed.
   //
-  // Refreshes the subagents modal dialog if it is open and requests a frame when what it shows changed;
-  // the following flush() paints it.
+  // Refreshes the subagents modal dialog if it is open and requests a frame when what it shows changed.
   void subagents_changed();
   // TUI thread: a diagram finished rendering, or the transcript, the session or the Mermaid configuration changed.
   //
   // Services the Mermaid presentation, which requests a frame when what it shows changed.
   // Not called while a prompt is active: the event is held back until the prompt retired.
   void mermaid_changed();
-  // TUI thread, once after all events of one wakeup were dispatched: process the pending work.
+  // TUI thread: a prompt request was queued, a stop was requested or a prompt completed (TuiFrontEnd::run_prompt_wakeup).
   //
-  // This consumes at most 256 events of the active run and settles that run once it published
-  // its final result. It reads no terminal input and never waits.
-  // It does not paint: changes request a frame, which the frame timer paints when it becomes due (paint_due_frame).
-  // Work that is left behind notifies the session's own wakeup, so that the next wait returns immediately.
-  void flush();
+  // Services the prompts of the active run (ActiveRun::service_prompt). Does nothing without an active run.
+  void service_run_prompt();
+  // TUI thread: the plugin transport changed, or the terminal was resized (TuiFrontEnd::run_plugin_ui_wakeup).
+  //
+  // Polls the plugin UI of the active run (ActiveRun::poll_plugin_ui). Does nothing without an active run.
+  // Not called while a prompt is active: the event is held back until the prompt retired.
+  void poll_run_plugin_ui();
+  // TUI thread: the worker queued events (TuiFrontEnd::run_events_wakeup).
+  //
+  // Consumes at most ActiveRun::kMaxEvents of them; a batch that leaves events behind notifies the event again.
+  // Does nothing without an active run. Not called while a prompt is active: the event is held back until the prompt retired.
+  void consume_run_events();
+  // TUI thread: the worker published its final result (TuiFrontEnd::run_result_wakeup).
+  //
+  // Settles the active run (ActiveRun::complete); stops the session when the run asked for that.
+  // Does nothing without an active run.
+  void complete_run();
   // TUI thread, once after the event loop terminated: retire work before invoking before_shutdown.
   //
   // The callback is borrowed only for this call. Returns ExitCode::interrupted after a signal,
@@ -193,7 +207,7 @@ class TuiSession final : public TuiSessionStopRequest
   TuiSessionActions& frontend_;
   // External initialized terminal, borrowed for TUI-thread input/output until destruction.
   terminal::Context& terminal_context_;
-  // Token copied for every producer; created from notify_event in TuiFrontEnd::run.
+  // Token of the notification Event for the TuiEventClients of this session; created from notify_event in TuiFrontEnd::run.
   TuiWakeup notify_wakeup_;
   // TUI-owned display data; readers borrow const views and features update them through named operations.
   RuntimePresentationState presentation_state_;

@@ -59,7 +59,7 @@ using runtime_commands::shell_helper_submission;
 using runtime_transcript::apply_assistant_turn_meta;
 using runtime_transcript::assistant_meta_for_snapshot;
 
-ActiveRun::ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, RuntimeRenderer& renderer,
+ActiveRun::ActiveRun(ActiveRunInbox::Wakeups inbox_wakeups, TuiFrontEnd& frontend, RuntimePresentationState& presentation_state, RuntimeRenderer& renderer,
                      RuntimePromptCoordinator& prompt_coordinator, RuntimePluginUiCoordinator& plugin_ui, TranscriptSearchController& transcript_search,
                      SubagentsDialog& subagents_dialog, SessionTransitionCoordinator& transitions, PendingAttachments& attachments,
                      terminal::Context& terminal_context)
@@ -73,7 +73,7 @@ ActiveRun::ActiveRun(TuiWakeup notify_wakeup, TuiFrontEnd& frontend, RuntimePres
       transitions_(transitions),
       attachments_(attachments),
       terminal_context_(terminal_context),
-      notify_wakeup_(std::move(notify_wakeup)),
+      inbox_wakeups_(std::move(inbox_wakeups)),
       spinner_(std::bind_front(&ActiveRun::publish_spinner_frame, this))
 {
 }
@@ -118,7 +118,7 @@ ActiveRun::~ActiveRun()
 bool ActiveRun::refresh_plugin_surface_fit()
 {
   // A changed size queued KEY_RESIZE, which does not make the terminal descriptor readable.
-  // Called every flush during a run (poll_plugin_ui): request an input service only when that happened.
+  // Called by every poll_plugin_ui: request an input service only when that happened.
   if (refresh_geometry_from_kernel())
     frontend_.terminal_input_handler().maybe_have_pending_input();
   auto const [width, height] = terminal_size();
@@ -171,7 +171,7 @@ void ActiveRun::start(std::string submitted)
     std::vector<ava::session::ImageAttachmentRef> attachments;
     if (!operation_->is_command_submission)
       attachments = attachments_.take();
-    operation_->inbox = std::make_shared<ActiveRunInbox>(notify_wakeup_);
+    operation_->inbox = std::make_shared<ActiveRunInbox>(inbox_wakeups_);
     auto const supports_queue = !operation_->is_command_submission || is_compact_command(operation_->submitted);
     if (supports_queue)
       operation_->active_queues = frontend_.create_active_run_queues(operation_->inbox->envelope_sink());
@@ -316,6 +316,13 @@ void ActiveRun::service_prompt()
   static_cast<void>(prompt_coordinator_.service());
   if (!prompt_coordinator_.has_active())
     static_cast<void>(prompt_coordinator_.start_pending(std::bind_front(&ActiveRun::stop_requested, this), std::bind_front(&ActiveRun::before_prompt, this)));
+  // A prompt stopped the spinner (before_prompt). Its completion wakes this function, which resumes the spinner
+  // from its displayed frame once no prompt is active anymore.
+  if (active() && !prompt_coordinator_.has_active() && !spinner_active_)
+  {
+    spinner_.start(presentation_state_.screen().spinner_frame);
+    spinner_active_ = true;
+  }
 }
 
 void ActiveRun::apply_prompt_outcome(PromptServiceOutcome outcome)
@@ -361,23 +368,20 @@ void ActiveRun::publish_spinner_frame(std::size_t frame)
     renderer_.request_render(FrameRenderKind::Footer);
 }
 
-void ActiveRun::consume(std::size_t max_events)
+void ActiveRun::consume_events(std::size_t max_events)
 {
-  if (!active())
-    return;
-  service_prompt();
-  poll_plugin_ui();
+  // Only call consume_events while a run is active: check active() first. An operation exists from start()
+  // until complete() or shutdown() retired it, and the events are read from its inbox.
+  ASSERT(active());
   // Keep provider events queued while a host prompt is visible. TUI callbacks may
   // borrow worker-stack data (for example, QuestionPrompt::auto_resolve); retire
   // them before releasing that worker. Workers never read the prompt view.
   if (prompt_coordinator_.has_active())
     return;
-  if (!spinner_active_)
-  {
-    spinner_.start(presentation_state_.screen().spinner_frame);
-    spinner_active_ = true;
-  }
   drain_events(max_events);
+  // A bounded batch may leave events behind; nothing else notifies for them anymore.
+  if (operation_->inbox->has_pending_events())
+    inbox_wakeups_.events.notify();
 }
 
 void ActiveRun::handle_search_input_event(runtime_input::RuntimeInput const& active_input)
