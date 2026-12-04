@@ -1,5 +1,6 @@
 #include "sys.h"
 #include "BasicWindow.h"
+#include "TTRACE.h"
 #include "utils/macros.h"
 
 #include <array>
@@ -10,6 +11,9 @@
 #include "debug.h"
 #ifdef CWDEBUG
 #include "utils/print_pointer.h"
+#if DEBUG_TERMINAL_TRACE
+#include <libcwd/buf2str.h>
+#endif
 #endif
 
 // This header must be included last.
@@ -1478,41 +1482,49 @@ void BasicWindow::vline_set(Position pos, ComplexChar const& complex_char, int n
 
 void BasicWindow::addstr(char const* str)
 {
+  TTRACE("BasicWindow::addstr", str);
   impl_->addstr(str);
 }
 
 void BasicWindow::addstr(char8_t const* wstr)
 {
+  TTRACE("BasicWindow::addstr", std::u8string{wstr});
   impl_->addstr(wstr);
 }
 
 void BasicWindow::addstr(Position pos, char const* str)
 {
+  TTRACE("BasicWindow::addstr", pos, str);
   impl_->addstr(pos, str);
 }
 
 void BasicWindow::addstr(Position pos, char8_t const* wstr)
 {
+  TTRACE("BasicWindow::addstr", pos, std::u8string{wstr});
   impl_->addstr(pos, wstr);
 }
 
 void BasicWindow::addstr(char const* str, int n)
 {
+  TTRACE("BasicWindow::addstr", libcwd::buf2str(str, n), n);
   impl_->addstr(str, n);
 }
 
 void BasicWindow::addstr(char8_t const* wstr, int n)
 {
+  TTRACE("BasicWindow::addstr", std::u8string{wstr}, n);
   impl_->addstr(wstr, n);
 }
 
 void BasicWindow::addstr(Position pos, char const* str, int n)
 {
+  TTRACE("BasicWindow::addstr", pos, str, n);
   impl_->addstr(pos, str, n);
 }
 
 void BasicWindow::addstr(Position pos, char8_t const* wstr, int n)
 {
+  TTRACE("BasicWindow::addstr", pos, std::u8string{wstr}, n);
   impl_->addstr(pos, wstr, n);
 }
 
@@ -1548,6 +1560,7 @@ void BasicWindow::addstr(Position pos, ComplexChar const* str, int n)
 
 void BasicWindow::addstr(wchar_t const* str)
 {
+  TTRACE("BasicWindow::addstr", std::wstring{str});
   [[maybe_unused]] int res = impl_->addstr(str);
   // waddwstr returns ERR when the string does not fit in the window; keep the text within the window bounds or scroll first.
   ASSERT(res != ERR);
@@ -1555,6 +1568,7 @@ void BasicWindow::addstr(wchar_t const* str)
 
 void BasicWindow::addstr(wchar_t const* str, int n)
 {
+  TTRACE("BasicWindow::addstr", std::wstring{str}, n);
   [[maybe_unused]] int res = impl_->addstr(str, n);
 #if CW_DEBUG
   if (AI_UNLIKELY(res == ERR))
@@ -1572,6 +1586,7 @@ void BasicWindow::addstr(wchar_t const* str, int n)
 
 void BasicWindow::addstr(Position pos, wchar_t const* str)
 {
+  TTRACE("BasicWindow::addstr", pos, std::wstring{str});
   [[maybe_unused]] int res = impl_->addstr(pos, str);
   // mvwaddwstr returns ERR when pos is outside the window or the string does not fit; pass a Position inside the window and fitting text.
   ASSERT(res != ERR);
@@ -1579,6 +1594,7 @@ void BasicWindow::addstr(Position pos, wchar_t const* str)
 
 void BasicWindow::addstr(Position pos, wchar_t const* str, int n)
 {
+  TTRACE("BasicWindow::addstr", pos, std::wstring{str}, n);
   [[maybe_unused]] int res = impl_->addstr(pos, str, n);
   // mvwaddnwstr returns ERR when pos is outside the window or n characters do not fit; pass a Position inside the window and clamp n.
   ASSERT(res != ERR);
@@ -1586,21 +1602,25 @@ void BasicWindow::addstr(Position pos, wchar_t const* str, int n)
 
 void BasicWindow::addch(ComplexChar const& complex_char)
 {
+  TTRACE("BasicWindow::addch", complex_char);
   impl_->addch(complex_char);
 }
 
 void BasicWindow::addch(Position pos, ComplexChar const& complex_char)
 {
+  TTRACE("BasicWindow::addch", pos, complex_char);
   impl_->addch(pos, complex_char);
 }
 
 void BasicWindow::echochar(ComplexChar const& complex_char)
 {
+  TTRACE("BasicWindow::echochar", complex_char);
   impl_->echochar(complex_char);
 }
 
 void BasicWindow::delch()
 {
+  TTRACE("BasicWindow::delch");
   [[maybe_unused]] int res = impl_->delch();
   // wdelch returns ERR when the cursor is at the lower-right corner of the window; avoid deleting at the last cell.
   ASSERT(res != ERR);
@@ -1608,6 +1628,7 @@ void BasicWindow::delch()
 
 void BasicWindow::delch(Position pos)
 {
+  TTRACE("BasicWindow::delch", pos);
   [[maybe_unused]] int res = impl_->delch(pos);
   // mvwdelch returns ERR when pos is outside the window or at its lower-right corner; pass a deletable Position inside the window.
   ASSERT(res != ERR);
@@ -1615,6 +1636,7 @@ void BasicWindow::delch(Position pos)
 
 void BasicWindow::insdelln(int n)
 {
+  TTRACE("BasicWindow::insdelln", n);
   [[maybe_unused]] int res = impl_->insdelln(n);
   // winsdelln returns ERR only when the window handle is invalid; call insdelln on a live Window.
   ASSERT(res != ERR);
@@ -1676,6 +1698,7 @@ void BasicWindow::instr(Position pos, ComplexChar* str, int n) const
 
 void BasicWindow::ins_wch(ComplexChar const& complex_char)
 {
+  TTRACE("BasicWindow::ins_wch", complex_char);
   [[maybe_unused]] int res = impl_->ins_wch(complex_char);
   // wins_wch returns ERR when a character cannot be inserted at the cursor; position the cursor where an insert is possible before calling.
   ASSERT(res != ERR);
@@ -1683,6 +1706,7 @@ void BasicWindow::ins_wch(ComplexChar const& complex_char)
 
 void BasicWindow::ins_wch(Position pos, ComplexChar const& complex_char)
 {
+  TTRACE("BasicWindow::ins_wch", pos, complex_char);
   [[maybe_unused]] int res = impl_->ins_wch(pos, complex_char);
   // mvwins_wch returns ERR when pos is outside the window; pass a Position inside the window.
   ASSERT(res != ERR);
@@ -1690,6 +1714,7 @@ void BasicWindow::ins_wch(Position pos, ComplexChar const& complex_char)
 
 void BasicWindow::insstr(wchar_t const* str)
 {
+  TTRACE("BasicWindow::insstr", std::wstring{str});
   [[maybe_unused]] int res = impl_->insstr(str);
   // wins_wstr returns ERR when the string cannot be inserted before the cursor; keep the inserted text within the window.
   ASSERT(res != ERR);
@@ -1697,6 +1722,7 @@ void BasicWindow::insstr(wchar_t const* str)
 
 void BasicWindow::insstr(wchar_t const* str, int n)
 {
+  TTRACE("BasicWindow::insstr", std::wstring{str}, n);
   [[maybe_unused]] int res = impl_->insstr(str, n);
   // wins_nwstr returns ERR when n characters cannot be inserted; clamp n to what fits in the window.
   ASSERT(res != ERR);
@@ -1704,6 +1730,7 @@ void BasicWindow::insstr(wchar_t const* str, int n)
 
 void BasicWindow::insstr(Position pos, wchar_t const* str)
 {
+  TTRACE("BasicWindow::insstr", pos, std::wstring{str});
   [[maybe_unused]] int res = impl_->insstr(pos, str);
   // mvwins_wstr returns ERR when pos is outside the window; pass a Position inside the window.
   ASSERT(res != ERR);
@@ -1711,6 +1738,7 @@ void BasicWindow::insstr(Position pos, wchar_t const* str)
 
 void BasicWindow::insstr(Position pos, wchar_t const* str, int n)
 {
+  TTRACE("BasicWindow::insstr", pos, std::wstring{str}, n);
   [[maybe_unused]] int res = impl_->insstr(pos, str, n);
   // mvwins_nwstr returns ERR when pos is outside the window; pass a Position inside the window.
   ASSERT(res != ERR);
@@ -1718,6 +1746,7 @@ void BasicWindow::insstr(Position pos, wchar_t const* str, int n)
 
 void BasicWindow::insstr(char const* str)
 {
+  TTRACE("BasicWindow::insstr", str);
   [[maybe_unused]] int res = impl_->insstr(str);
   // winsstr returns ERR when the string cannot be inserted before the cursor; keep the inserted text within the window.
   ASSERT(res != ERR);
@@ -1725,6 +1754,7 @@ void BasicWindow::insstr(char const* str)
 
 void BasicWindow::insstr(char const* str, int n)
 {
+  TTRACE("BasicWindow::insstr", str, n);
   [[maybe_unused]] int res = impl_->insstr(str, n);
   // winsnstr returns ERR when n bytes cannot be inserted; clamp n to what fits in the window.
   ASSERT(res != ERR);
@@ -1732,6 +1762,7 @@ void BasicWindow::insstr(char const* str, int n)
 
 void BasicWindow::insstr(Position pos, char const* str)
 {
+  TTRACE("BasicWindow::insstr", pos, str);
   [[maybe_unused]] int res = impl_->insstr(pos, str);
   // mvwinsstr returns ERR when pos is outside the window; pass a Position inside the window.
   ASSERT(res != ERR);
@@ -1739,6 +1770,7 @@ void BasicWindow::insstr(Position pos, char const* str)
 
 void BasicWindow::insstr(Position pos, char const* str, int n)
 {
+  TTRACE("BasicWindow::insstr", pos, str, n);
   [[maybe_unused]] int res = impl_->insstr(pos, str, n);
   // mvwinsnstr returns ERR when pos is outside the window; pass a Position inside the window.
   ASSERT(res != ERR);
@@ -1786,6 +1818,7 @@ void BasicWindow::curs_set(int visibility)
 
 void BasicWindow::printw(char const* fmt, ...)
 {
+  TTRACE("BasicWindow::printw", fmt);
   va_list args;
   va_start(args, fmt);
   [[maybe_unused]] int res = impl_->printw(fmt, args);
@@ -1796,6 +1829,7 @@ void BasicWindow::printw(char const* fmt, ...)
 
 void BasicWindow::vprintw(char const* fmt, va_list varglist)
 {
+  TTRACE("BasicWindow::vprintw", fmt);
   [[maybe_unused]] int res = impl_->printw(fmt, varglist);
   // vw_printw returns ERR when the formatted output does not fit in the window; keep printed text within the window bounds.
   ASSERT(res != ERR);
@@ -1803,6 +1837,7 @@ void BasicWindow::vprintw(char const* fmt, va_list varglist)
 
 void BasicWindow::printw(Position pos, char const* fmt, ...)
 {
+  TTRACE("BasicWindow::printw", pos, fmt);
   va_list args;
   va_start(args, fmt);
   [[maybe_unused]] int res = impl_->printw(pos, fmt, args);

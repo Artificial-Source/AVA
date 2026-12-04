@@ -16,10 +16,6 @@
 #include <string_view>
 #include "debug.h"
 
-#ifdef CWDEBUG
-#include <libcwd/buf2str.h>
-#endif
-
 namespace ava::tui::terminal {
 namespace {
 
