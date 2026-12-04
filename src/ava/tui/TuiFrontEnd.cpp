@@ -229,7 +229,10 @@ app::ExitCode TuiFrontEnd::run()
 
     timeout_handler_.attach(TuiWakeup(event_loop_, timer_started_event));
 
-    //FIXME: TuiSession is *old* code that needs to be replaced.
+    //FIXME: TuiSession is a monolith that must be dissolved: it owns every UI object, routes all terminal input through
+    // one fixed-priority chain of its own handlers, forwards the software Events to its members, and everything paints
+    // through the one shared RuntimePresentationState and RuntimeRenderer. The goal is independent objects that render
+    // themselves and handle terminal input when they have focus, with this loop doing the dispatching.
     TuiSession session(*this, terminal_context, initial_status_line, timeout_handler_);
     session.start();
 
