@@ -2436,7 +2436,7 @@ bool detail::draw_screen_cached(ComposerSnapshot const& snapshot, CompletionMatc
     screen_cache.valid = false;
     return false;
   };
-  window.wnoutrefresh();
+  window.stage();
   terminal_context.doupdate();
   bool wrote_direct_sequences = false;
   for (auto const& [row, line] : osc_overlay_lines)
@@ -2533,7 +2533,7 @@ bool detail::draw_processing_footer_cached(ComposerSnapshot const& snapshot, Com
   window.move({static_cast<uint32_t>(std::min<std::size_t>(cursor.row, terminal_rows > 0 ? terminal_rows - 1 : 0)),
                static_cast<uint32_t>(std::min<std::size_t>(cursor.column, terminal_cols > 0 ? terminal_cols - 1 : 0))});
   window.leaveok(false);
-  window.wnoutrefresh();
+  window.stage();
   terminal_context.doupdate();
   mark_screen_row_dirty(screen_cache, row);
   return true;

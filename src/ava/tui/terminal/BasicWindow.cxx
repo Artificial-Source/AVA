@@ -286,7 +286,7 @@ struct BasicWindow::Handle
     // https://invisible-island.net/ncurses/man/curs_touch.3x.html
     //
     // touchwin throws away all optimization information about which parts of the window have been touched, by pretending
-    // that the entire window has been drawn on. The next wnoutrefresh therefore copies the whole window.
+    // that the entire window has been drawn on. The next stage (wnoutrefresh) therefore copies the whole window.
     return ::touchwin(handle_);
   }
 
@@ -1456,10 +1456,10 @@ void BasicWindow::refresh()
   impl_->refresh();
 }
 
-void BasicWindow::wnoutrefresh()
+void BasicWindow::stage()
 {
   [[maybe_unused]] int res = impl_->wnoutrefresh();
-  // wnoutrefresh returns ERR when the window is a pad or the handle is invalid; call wnoutrefresh on a live non-pad Window.
+  // wnoutrefresh returns ERR when the window is a pad or the handle is invalid; call stage on a live non-pad Window (use WindowPad::stage for pads).
   ASSERT(res != ERR);
 }
 
@@ -1986,7 +1986,7 @@ void BasicWindow::prefresh(Position pad_pos, Position viewport_pos, Dimension vi
   ASSERT(res != ERR);
 }
 
-void BasicWindow::pnoutrefresh(Position pad_pos, Position viewport_pos, Dimension viewport_size)
+void BasicWindow::pnoutrefresh(utils::Badge<WindowPad>, Position pad_pos, Position viewport_pos, Dimension viewport_size)
 {
   [[maybe_unused]] int res = impl_->pnoutrefresh(pad_pos, viewport_pos, viewport_size);
   // pnoutrefresh returns ERR when the requested rectangles fall outside the pad or the screen; clamp pad_pos, viewport_pos, and viewport_size to valid ranges.

@@ -23,18 +23,39 @@ void WindowBorder::draw_border()
   // Do not call this function on a window with an empty margin.
   ASSERT(has_margin());
   outer_window_.set_border(border_);
-  need_border_refresh_ = true;
+  need_border_stage_ = true;
 }
 
 void WindowBorder::set_height(uint32_t window_height)
 {
-  // Implement updating.
-  ASSERT(!outer_window_.is_initialized());
+  set_height(window_height, data_.window_bottom_left_);
+}
 
-  Dimension size(window_height, data_.window_width_);
-  Position top_left = data_.window_bottom_left_ - PositionOffset{window_height, 0};
-  outer_window_.initialize(size, top_left);
-  outer_window_.set_background(data_.rendition_);
+void WindowBorder::set_height(uint32_t window_height, Position window_bottom_left)
+{
+  data_.window_bottom_left_ = window_bottom_left;
+  Dimension const size(window_height, data_.window_width_);
+  Position const top_left = window_bottom_left - PositionOffset{window_height, 0};
+
+  if (!outer_window_.is_initialized())
+  {
+    outer_window_.initialize(size, top_left);
+    outer_window_.set_background(data_.rendition_);
+  }
+  else
+  {
+    uint32_t const old_height = outer_window_.getmaxyx().height();
+    // mvwin fails when the window would (partially) end up off the screen. Moving the window while it has the smaller
+    // of the old and new height avoids that: shrink first, then move, then grow.
+    if (window_height < old_height)
+      outer_window_.resize(size);
+    outer_window_.mvwin(top_left);
+    if (window_height > old_height)
+      outer_window_.resize(size);
+    // Remove the old border, which might now be in the middle of the window. This only erases the margin and background,
+    // because the writable area of a window that uses this constructor is a separate ncurses window (e.g. the pad of WindowPad).
+    outer_window_.erase();
+  }
 
   if (has_margin())
     draw_border();

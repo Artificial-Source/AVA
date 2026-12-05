@@ -21,8 +21,19 @@ class Window : public InnerWindow, public WindowBorder
  public:
   Window(Dimension size, Position pos, Rendition rendition, Border const& border = {});
 
+  // Stage the writable area, staging the outer window first when its border was (re)drawn.
+  //
+  // Nothing is sent to the terminal until the next `Context::doupdate`.
+  void stage();
+
   // Refresh the writable area, staging a newly drawn outer border first when necessary.
   void refresh();
+
+  // Move this Window so that the top-left cell of its outer window (margin included) is at screen position `outer_top_left`.
+  //
+  // Contents and dimensions do not change. The whole window must remain on the screen.
+  // Unlike a bare mvwin on the outer window, this also moves the derived writable area, which ncurses does not move along with its parent.
+  void relocate(Position outer_top_left);
 
   // Destroy the derived writable-area handle before destroying its margin-inclusive parent.
   ~Window();

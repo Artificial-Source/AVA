@@ -8,25 +8,22 @@ WindowPad::WindowPad(columns_t window_width, Position window_bottom_left, Rendit
 {
 }
 
-void WindowPad::do_pnoutrefresh(uint32_t pad_row)
+void WindowPad::build_pad()
 {
-  DoutEntering(dc::terminal, "WindowPad::do_prefresh(" << pad_row << ")");
+  // Construct the ncurses pad and write the grapheme clusters to it.
+  build();
+  pad_.set_background(outer_window_.get_background(), false);
+}
+
+void WindowPad::stage_from_pad_row(uint32_t pad_row)
+{
+  DoutEntering(dc::terminal, "WindowPad::stage_from_pad_row(" << pad_row << ")");
 
   // pad_row must be a valid row, or point to one beyond the last content row.
   ASSERT(pad_row <= content_rows_);
 
   if (!pad_.is_initialized())
-  {
-    // Construct the ncurses pad and write the grapheme clusters to it.
-    build();
-    pad_.set_background(outer_window_.get_background(), false);
-    if (has_cursor_)
-    {
-      // This pad is the composer area. Keep the cursor inside and make it visible.
-      pad_.leaveok(false);
-      core::Application::instance().terminal_context().set_cursor_visible(config::cursor_visibility != 0);
-    }
-  }
+    build_pad();
 
   Margin const margin{border_.margin()};
   Position const pos = outer_window_.getbegyx() + margin;
@@ -49,30 +46,29 @@ void WindowPad::do_pnoutrefresh(uint32_t pad_row)
   if (has_cursor_ && last_line_is_full_ && !empty_line_available)
     ++pad_row;
 
-  if (need_border_refresh_)
+  if (need_border_stage_)
   {
-    outer_window_.wnoutrefresh();
-    need_border_refresh_ = false;
+    outer_window_.stage();
+    need_border_stage_ = false;
   }
 
-  pad_.pnoutrefresh({pad_row, 0}, pos, viewport_size);
+  pad_.pnoutrefresh({}, {pad_row, 0}, pos, viewport_size);
 }
 
-void WindowPad::pnoutrefresh(ScrollPosition scroll_position)
+void WindowPad::stage()
 {
-  // Call set_height before calling this function.
+  // Call generate, or generate_surface and set_height, before calling this function.
   ASSERT(outer_window_.is_initialized());
 
   uint32_t const viewport_height = outer_window_.getmaxyx().height() - border_.margin().height();
   uint32_t const content_rows = Pad::content_rows();
-  if (content_rows < viewport_height)
-    scroll_position = ScrollPosition::begin;
+  ScrollPosition const scroll_position = content_rows < viewport_height ? ScrollPosition::begin : scroll_position_;
 
   // We always start appending from the top-left.
   if (scroll_position == ScrollPosition::begin)
-    do_pnoutrefresh(0);
+    stage_from_pad_row(0);
   else
-    do_pnoutrefresh(content_rows - viewport_height);
+    stage_from_pad_row(content_rows - viewport_height);
 }
 
 } // namespace ava::tui::terminal

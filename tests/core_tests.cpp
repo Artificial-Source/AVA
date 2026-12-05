@@ -95,6 +95,7 @@ void run_tui_pending_request_tests();
 void run_terminal_horizontal_layout_tests();
 void run_terminal_paragraph_tests();
 void run_terminal_window_tests();
+void run_tui_window_manager_tests();
 void run_tui_terminal_lifecycle_protocol_tests();
 void run_tui_terminal_mouse_sgr_tests(int master_fd);
 void prepare_terminal_horizontal_layout_tests(FILE*, FILE*);
@@ -195,6 +196,7 @@ constexpr std::array kTestSuites{
     TestSuite{"terminal_horizontal_layout", run_terminal_horizontal_layout_tests},
     TestSuite{"terminal_paragraph", run_terminal_paragraph_tests},
     TestSuite{"terminal_window", run_terminal_window_tests},
+    TestSuite{"tui_window_manager", run_tui_window_manager_tests},
     TestSuite{"tui_terminal_geometry", run_tui_terminal_lifecycle_protocol_tests},
     TestSuite{"tui_terminal_mouse_sgr", nullptr, run_tui_terminal_mouse_sgr_tests},
     TestSuite{"run_observer", run_run_observer_tests},

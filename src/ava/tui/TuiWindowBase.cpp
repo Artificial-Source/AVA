@@ -1,0 +1,61 @@
+#include "sys.h"
+#include "TuiWindowBase.h"
+#include "TuiWindowManager.h"
+
+namespace ava::tui {
+
+TuiWindowBase::TuiWindowBase(TuiWindowManager& manager, TuiWindowPlacement placement, std::optional<int> modal_priority)
+    : manager_(manager), placement_(placement), modal_priority_(modal_priority)
+{
+  manager_.add(*this);
+}
+
+TuiWindowBase::~TuiWindowBase()
+{
+  manager_.remove(*this);
+}
+
+void TuiWindowBase::outer_rectangle_changed(terminal::Rectangle outer_rectangle)
+{
+  if (outer_rectangle == outer_rectangle_)
+    return;
+  outer_rectangle_ = outer_rectangle;
+  manager_.window_rectangle_changed();
+}
+
+bool TuiWindowBase::has_focus() const
+{
+  return manager_.focused() == this;
+}
+
+void TuiWindowBase::mark_content_dirty()
+{
+  content_dirty_ = true;
+  manager_.window_needs_frame(*this);
+}
+
+void TuiWindowBase::mark_needs_stage()
+{
+  needs_stage_ = true;
+  manager_.window_needs_frame(*this);
+}
+
+void TuiWindowBase::show()
+{
+  if (shown_)
+    return;
+  shown_ = true;
+  // Whatever was staged at our place in the meantime must be overwritten.
+  needs_touch_ = true;
+  manager_.window_shown_or_hidden(*this);
+}
+
+void TuiWindowBase::hide()
+{
+  if (!shown_)
+    return;
+  shown_ = false;
+  manager_.window_shown_or_hidden(*this);
+}
+
+} // namespace ava::tui

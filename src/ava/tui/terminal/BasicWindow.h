@@ -31,6 +31,7 @@ bool is_tui_thread();
 class Context;
 class Window;
 class Pad;
+class WindowPad;
 
 // Inclusive top and bottom rows of a Window scrolling region.
 struct ScrollRegion
@@ -142,6 +143,8 @@ class BasicWindow
   // Move this BasicWindow so that its top-left cell is at screen position `pos`, without changing its contents.
   //
   // The whole window must remain on the screen at `pos`.
+  // ncurses touches the moved window, so the next stage copies all of it to its new place (see linux11-move-window.cpp, variant D).
+  // Derived windows are not moved along: they keep their own screen position.
   void mvwin(Position pos);                                             // mvwin
 
   // Flatten the changed-cell bookkeeping, propagating all subwindow touches to the root BasicWindow.
@@ -250,14 +253,18 @@ class BasicWindow
 
   // Copy the BasicWindow to the physical screen.
   //
-  // This is done by first calling `wnoutrefresh`, followed by `Context::doupdate`.
+  // This is done by first calling `stage`, followed by `Context::doupdate`.
   //
   // Unless `leaveok` has been enabled, the physical cursor of the
   // terminal is left at the location of the cursor this BasicWindow.
   void refresh();                                                       // wrefresh
 
-  // Copy all touched lines from the BasicWindow to the virtual screen.
-  void wnoutrefresh();                                                  // wnoutrefresh
+  // Copy all touched lines from this BasicWindow to the virtual screen.
+  void stage();                                                         // wnoutrefresh
+
+  // Stage a pad rectangle starting at `pad_pos` into a screen rectangle without updating the terminal.
+  // Only WindowPad stages pads: use WindowPad::stage.
+  void pnoutrefresh(utils::Badge<WindowPad>, Position pad_pos, Position viewport_pos, Dimension viewport_size); // pnoutrefresh
 
   // Force a refresh of the entire window (in case of corruption of the screen).
   void redrawwin();                                                     // redrawwin
@@ -266,7 +273,7 @@ class BasicWindow
 
   // https://invisible-island.net/ncurses/man/curs_touch.3x.html
 
-  // Mark every line of this BasicWindow as changed, so that the next wnoutrefresh copies the whole window to the virtual screen.
+  // Mark every line of this BasicWindow as changed, so that the next stage copies the whole window to the virtual screen.
   //
   // Use this when the window must be copied again although its contents did not change; for example
   // because another window that was staged later covered it and is now gone.
@@ -439,8 +446,6 @@ class BasicWindow
   BasicWindow subpad(Dimension size, Position pos);                     // subpad
   // Refresh a pad rectangle starting at `pad_pos` into a screen rectangle.
   void prefresh(Position pad_pos, Position viewport_pos, Dimension viewport_size); // prefresh
-  // Stage a pad rectangle starting at `pad_pos` into a screen rectangle without updating the terminal.
-  void pnoutrefresh(Position pad_pos, Position viewport_pos, Dimension viewport_size); // pnoutrefresh
   // Add `complex_char` to a pad and refresh the pad using ncurses' remembered pad viewport.
   void pechochar(ComplexChar const& complex_char);                      // pecho_wchar
 

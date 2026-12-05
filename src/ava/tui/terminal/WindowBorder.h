@@ -28,7 +28,7 @@ class WindowBorder
   DelayedInitializationData data_;      // Data used to construct outer_window_ once set_height is being called.
   BasicWindow outer_window_;            // The margin-inclusive parent, or an empty wrapper when the margin is empty.
   Border border_;                       // The immutable (except for the lhs color) border and margin configuration.
-  bool need_border_refresh_ = false;    // True iff the outer border must be staged before refreshing the writable area.
+  bool need_border_stage_ = false;    // True iff the outer window (with the border) must be staged before the writable area.
 
  public:
   // Construct a Window of `size` at screen position `pos`, using the immutable margin and styling in `border`.
@@ -53,9 +53,18 @@ class WindowBorder
   // Calling this on a Window with an empty margin is a programming error because no separate outer window exists.
   void draw_border();
 
-  // Change, or set the height of the window. This might create the window, or move/resize it, keeping its bottom-left
-  // corner in the same place.
+  // Set or change the height of the outer window to `window_height`, keeping its bottom-left corner in the same place.
+  //
+  // The first call creates the outer window. Later calls move and resize it, erase it and redraw the border;
+  // they are only meant for a WindowBorder constructed with a width and bottom-left (as WindowPad is), whose writable
+  // area is a separate ncurses window. The whole window must remain on the screen.
   void set_height(uint32_t window_height);
+
+  // Same as above, but also move the bottom-left corner to `window_bottom_left`, in one step.
+  void set_height(uint32_t window_height, Position window_bottom_left);
+
+  // Return true iff the outer window exists: always true for the size-and-position constructor, otherwise after the first set_height.
+  bool is_placed() const { return outer_window_.is_initialized(); }
 
   // Update the color of the left-hand-side of the border, and redraw the border.
   void change_lhs_border_color_pair(ColorPair lhs_border_color_pair);

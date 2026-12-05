@@ -105,7 +105,7 @@ void Context::initialize(FILE* outfd, FILE* infd)
   noecho();
   nonl();               // Do not translate the Enter key to a linefeed.
   meta(::stdscr, TRUE); // Always return 8-bit character codes.
-  curs_set(FALSE);      // The cursor is turned on as soon as the composer area is created.
+  curs_set(FALSE);      // The cursor stays off until the owner of the focus (TuiWindowManager::paint_frame) turns it on.
 
   // Refresh stdscr once to consume its initial all-touched state, and to clear
   // whatever the previous program left on the physical terminal.

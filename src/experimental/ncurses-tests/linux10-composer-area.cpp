@@ -1,15 +1,16 @@
 #include "sys.h"
 #include "Application.h"
 #include "ComposerArea.h"
+#include "TuiWindowManager.h"
 #include "lorem_ipsum_paragraphs.h"
 #include "terminal/Context.h"
-#include "terminal/WindowPad.h"
 
 namespace terminal = ava::tui::terminal;
 
 /// Display a four-row, terminal-wide composer area over a terminal painted dark gray with its default foreground.
 ///
-/// The composer area applies its own backgrounds, draws a cyan left rail, refreshes its owned window after stdscr, and blocks for one key.
+/// The composer area applies its own backgrounds and draws a cyan left rail; it is the only (and therefore focused) window of a
+/// TuiWindowManager, which paints it and makes the cursor visible. After a key the accent bar turns red; a second key quits.
 /// The terminal must be at least five rows and six columns so the positioned window and its margin leave a writable interior.
 int main()
 {
@@ -32,15 +33,22 @@ int main()
   terminal::columns_t const composer_area_width = terminal_context.cols() - screen_margin.width();
   terminal::Position const bottom_left{terminal_context.rows() - screen_margin.bottom, screen_margin.left};
 
-  ava::tui::ComposerArea composer_area(composer_area_width, bottom_left, composer_foreground, composer_background, tui_background);
+  // The composer is the only window, so it needs no relayout. Frames are painted explicitly below.
+  ava::tui::TuiWindowManager window_manager({}, {});
+  ava::tui::ComposerArea composer_area(window_manager, composer_area_width, bottom_left, composer_foreground, composer_background, tui_background);
   composer_area.set_accent_bar_color_pair(accent_bar_color_pair);
+  // Keep the end of the content, where the cursor is, in view.
+  composer_area.set_scroll_position(terminal::ScrollPosition::end);
 
   constexpr int total_paragraph_count = 2;
   for (int paragraph_number = 0; paragraph_number < total_paragraph_count; ++paragraph_number)
     composer_area.append(make_lorem_ipsum_paragraph(terminal_context, paragraph_number));
 
-  // Generate the graphemes content of the pad, determine the required window height and create the window.
-  composer_area.generate(true, true);
+  // The first frame renders the composer (generating the graphemes content of the pad, determining the required window height
+  // and creating the window), stages it and shows the cursor because the composer has the focus.
+  composer_area.mark_content_dirty();
+  composer_area.show();
+  window_manager.set_default_focus(composer_area);
 
   // A test string for the bottom of the margin area.
   std::string const agent_label = "Coder";
@@ -48,22 +56,19 @@ int main()
   std::string const model_label = "GPT-6.1 Sol";
   std::string const provider_label = "OpenAI";
 
-  // Write the background color to the virtual screen (erase it).
-  terminal_context.stdscr().wnoutrefresh();
-  // Show the contents of `pad` in the pad viewport of `composer_area`.
-  composer_area.pnoutrefresh(terminal::ScrollPosition::end);
+  // Write the background color to the virtual screen (erase it); stdscr is drawn exactly once.
+  terminal_context.stdscr().stage();
 
   // Publish the virtual screen to the physical screen and wait for a key press.
-  terminal_context.doupdate();
+  window_manager.paint_frame();
   terminal_context.get_wch();
 
-  // Change the accent bar color.
+  // Change the accent bar color; this only requires the composer to be staged again.
   constexpr terminal::Color color = 0x880000;
   terminal::ColorPair const accent_bar_color_pair2 = terminal_context.create_color_pair(color, tui_background);
   composer_area.set_accent_bar_color_pair(accent_bar_color_pair2);
-  composer_area.pnoutrefresh(terminal::ScrollPosition::end);
 
   // Publish the virtual screen to the physical screen and wait for a key press.
-  terminal_context.doupdate();
+  window_manager.paint_frame();
   terminal_context.get_wch();
 }

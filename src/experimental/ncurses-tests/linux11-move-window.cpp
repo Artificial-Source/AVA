@@ -34,16 +34,16 @@ void show_caption(terminal::BasicWindow& caption, char const* text)
 {
   caption.erase();
   caption.addstr(terminal::Position{0, 1}, text);
-  caption.wnoutrefresh();
+  caption.stage();
 }
 
 // Touch and stage both ncurses windows of `dock`: first the outer window (border and margin), then the derived inner window.
 void stage_dock(terminal::Window& dock)
 {
   dock.outer_window().touchwin();
-  dock.outer_window().wnoutrefresh();
+  dock.outer_window().stage();
   dock.touchwin();
-  dock.wnoutrefresh();
+  dock.stage();
 }
 
 } // namespace
@@ -55,10 +55,11 @@ void stage_dock(terminal::Window& dock)
 /// Only the composer and the docked window are staged again: stdscr and the transcript are not, as if they did not change
 /// (in AVA the transcript would shrink; here the docked window is simply staged over its bottom rows).
 ///
-/// Three variants are shown, each followed by a reset that restores and re-stages everything:
+/// Four variants exist, each preceded by a reset that restores and re-stages everything (A is currently disabled):
 /// A: only the outer window is moved; both the outer and the inner window are touched and staged.
 /// B: the outer window is moved and the inner window is moved to the same place relative to it; both are touched and staged.
 /// C: only the outer window is moved, and only the outer window is touched and staged (the inner window shares its cells).
+/// D: like B, but without touchwin: shows whether mvwin touches the moved window itself.
 ///
 /// The terminal must be at least 20 rows and 100 columns (the width of the captions).
 int main()
@@ -103,7 +104,7 @@ int main()
   dock.addstr(terminal::Position{2, 0}, "inner row 2: and must never show up anywhere else.");
 
   // Draw stdscr exactly once.
-  terminal_context.stdscr().wnoutrefresh();
+  terminal_context.stdscr().stage();
 
   // Set when variant B moved the inner window of `dock` by itself.
   bool inner_moved = false;
@@ -122,9 +123,9 @@ int main()
     }
     show_caption(caption, text);
     transcript.touchwin();
-    transcript.wnoutrefresh();
+    transcript.stage();
     composer.touchwin();
-    composer.wnoutrefresh();
+    composer.stage();
     stage_dock(dock);
     terminal_context.doupdate();
     terminal_context.get_wch();
@@ -136,7 +137,7 @@ int main()
     composer.mvwin({rows - composer_large_height, 0});
     composer.resize({composer_large_height, cols});
     fill(composer, "composer row");
-    composer.wnoutrefresh();
+    composer.stage();
   };
 
 #if 0
@@ -169,8 +170,22 @@ int main()
   grow_composer();
   dock.outer_window().mvwin({moved_dock_top, dock_left});
   dock.outer_window().touchwin();
-  dock.outer_window().wnoutrefresh();
-  show_caption(caption, "C: only outer moved and staged. Does the inner text follow (shared cells)? Press a key to exit.");
+  dock.outer_window().stage();
+  show_caption(caption, "C: only outer moved and staged. Does the inner text follow (shared cells)? Press a key to reset.");
+  terminal_context.doupdate();
+  terminal_context.get_wch();
+
+  reset("Reset. Press a key: variant D, like B (move outer and inner) but stage both WITHOUT calling touchwin.");
+
+  // Variant D: does mvwin touch the window itself? If it does not, stage copies nothing and the docked window stays
+  // at its old place on the screen, apart from the composer that grew over it.
+  grow_composer();
+  dock.outer_window().mvwin({moved_dock_top, dock_left});
+  dock.mvwin(terminal::Position{moved_dock_top, dock_left} + dock_margin);
+  inner_moved = true;
+  show_caption(caption, "D: moved without touchwin. Identical to B? Then mvwin touches the window itself. Press a key to exit.");
+  dock.outer_window().stage();
+  dock.stage();
   terminal_context.doupdate();
   terminal_context.get_wch();
 }

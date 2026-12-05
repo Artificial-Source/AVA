@@ -35,12 +35,34 @@ BasicWindow& Window::outer_window()
   return has_margin() ? outer_window_ : static_cast<InnerWindow&>(*this);
 }
 
+void Window::relocate(Position outer_top_left)
+{
+  if (has_margin())
+  {
+    // The derived writable area keeps its own screen position (see linux11-move-window.cpp): move it to the same place relative to the outer window.
+    outer_window_.mvwin(outer_top_left);
+    InnerWindow::mvwin(outer_top_left + border_.margin());
+  }
+  else
+    InnerWindow::mvwin(outer_top_left);
+}
+
+void Window::stage()
+{
+  if (need_border_stage_)
+  {
+    outer_window_.stage();
+    need_border_stage_ = false;
+  }
+  InnerWindow::stage();
+}
+
 void Window::refresh()
 {
-  if (need_border_refresh_)
+  if (need_border_stage_)
   {
-    outer_window_.wnoutrefresh();
-    need_border_refresh_ = false;
+    outer_window_.stage();
+    need_border_stage_ = false;
   }
   InnerWindow::refresh();
 }

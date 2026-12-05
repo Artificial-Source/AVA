@@ -1,8 +1,8 @@
 #pragma once
 
+#include "TuiWindowPad.h"
 #include "terminal/Box.h"
 #include "terminal/Color.h"
-#include "terminal/WindowPad.h"
 
 #include <atomic>
 
@@ -22,7 +22,9 @@ class ComposerAreaColorPairs
   AVA_DEBUG_PRINT_MEMBERS_ON
 };
 
-class ComposerArea : public ComposerAreaColorPairs, public terminal::WindowPad
+// The composer area: a tiled TuiWindowPad whose height follows from its content (up to config::max_composer_viewport_height rows),
+// keeping its bottom-left corner in place; it shows the terminal cursor while it has the focus.
+class ComposerArea : public ComposerAreaColorPairs, public TuiWindowPad
 {
  public:
   static constexpr terminal::Box composer_box{
@@ -52,11 +54,21 @@ class ComposerArea : public ComposerAreaColorPairs, public terminal::WindowPad
   static constexpr terminal::Color default_accent_bar_color = 0x477ab8;
 
  public:
-  ComposerArea(terminal::columns_t width, terminal::Position bottom_left, terminal::Color foreground, terminal::Color background,
+  // Register a not yet shown composer area with `manager`, of `width` columns with its bottom-left corner at `bottom_left`,
+  // using `foreground` and `background` for the text area and `tui_background` for the background around its border.
+  ComposerArea(TuiWindowManager& manager, terminal::columns_t width, terminal::Position bottom_left, terminal::Color foreground, terminal::Color background,
                terminal::Color tui_background);
 
+  // Change the color of the accent bar (the left side of the border) to `accent_bar_color_pair`; staged in the next frame.
   void set_accent_bar_color_pair(terminal::ColorPair accent_bar_color_pair);
 
+ private:
+  // Regenerate the pad from the current content; the height of the window follows from it.
+  void render() override;
+  // The composer shows the terminal cursor while it has the focus.
+  bool shows_cursor() const override { return true; }
+
+ public:
   AVA_DEBUG_PRINT_MEMBERS_ON
 };
 

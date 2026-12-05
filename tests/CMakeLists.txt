@@ -337,6 +337,7 @@ set(AVA_TESTS_SOURCES
   "terminal_mouse_input_mode_tests.cpp"
   "terminal_paragraph_tests.cpp"
   "terminal_window_tests.cpp"
+  "tui_window_manager_tests.cpp"
   "run_observer_tests.cpp"
   "runtime_diagnostics_tests.cpp"
   "containment_tests.cpp"
@@ -449,6 +450,7 @@ set(AVA_TEST_SUITES
   terminal_horizontal_layout
   terminal_paragraph
   terminal_window
+  tui_window_manager
   tui_terminal_geometry
   tui_terminal_mouse_sgr
   run_observer

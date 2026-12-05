@@ -20,14 +20,23 @@ ComposerAreaColorPairs::ComposerAreaColorPairs(terminal::Color foreground, termi
 void ComposerArea::set_accent_bar_color_pair(terminal::ColorPair accent_bar_color_pair)
 {
   change_lhs_border_color_pair(accent_bar_color_pair);
+  if (need_border_stage_)
+    mark_needs_stage();
 }
 
-ComposerArea::ComposerArea(terminal::columns_t width, terminal::Position bottom_left, terminal::Color foreground, terminal::Color background,
-                           terminal::Color tui_background)
+ComposerArea::ComposerArea(TuiWindowManager& manager, terminal::columns_t width, terminal::Position bottom_left, terminal::Color foreground,
+                           terminal::Color background, terminal::Color tui_background)
     : ComposerAreaColorPairs(foreground, background, tui_background),
-      terminal::WindowPad(width, bottom_left, rendition_,
-                          terminal::Border{composer_margin, border_color_pair_, create_color_pair(default_accent_bar_color, tui_background), composer_box})
+      TuiWindowPad(manager, TuiWindowPlacement::Tiled, std::nullopt, width, bottom_left, rendition_,
+                   terminal::Border{composer_margin, border_color_pair_, create_color_pair(default_accent_bar_color, tui_background), composer_box})
 {
+}
+
+void ComposerArea::render()
+{
+  generate(true, true);
+  build_pad();
+  sync_outer_rectangle();
 }
 
 } // namespace ava::tui

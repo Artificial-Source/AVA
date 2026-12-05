@@ -3,7 +3,9 @@
 #include "support/test_harness.h"
 #include "terminal/ColorPair.h"
 #include "terminal/Context.h"
+#include "terminal/Rectangle.h"
 #include "terminal/Window.h"
+#include "terminal/WindowPad.h"
 #include "ava/core/Application.h"
 
 #include <chrono>
@@ -126,6 +128,85 @@ void test_margin_aware_window_geometry_and_lifetime()
   terminal_context.apply_cursor_settings({terminal::CursorStyle::Default});
 }
 
+// Verify that a Rectangle includes its top-left and bottom-right cells but not the cells just outside its edges,
+// and that intersecting requires at least one shared cell.
+void test_rectangle_contains_and_intersects()
+{
+  terminal::Rectangle const rectangle({2, 3}, {4, 5}); // Rows 2..5, columns 3..7.
+  expect(rectangle.contains({2, 3}) && rectangle.contains({5, 7}), "a Rectangle must contain its top-left and bottom-right cells");
+  expect(!rectangle.contains({1, 3}) && !rectangle.contains({2, 2}) && !rectangle.contains({6, 3}) && !rectangle.contains({2, 8}),
+         "a Rectangle must not contain the cells just outside any of its edges");
+  expect(rectangle.intersects(terminal::Rectangle({5, 7}, {1, 1})) && rectangle.intersects(terminal::Rectangle({0, 0}, {3, 4})),
+         "Rectangles that share only a corner cell must intersect");
+  expect(!rectangle.intersects(terminal::Rectangle({6, 3}, {2, 5})) && !rectangle.intersects(terminal::Rectangle({2, 8}, {4, 1})),
+         "Rectangles that are only adjacent must not intersect");
+  expect(terminal::Rectangle{}.empty() && !rectangle.intersects(terminal::Rectangle({3, 4}, {0, 2})), "an empty Rectangle must not intersect anything");
+  expect(rectangle == terminal::Rectangle({2, 3}, {4, 5}) && !(rectangle == terminal::Rectangle({2, 3}, {4, 6})),
+         "Rectangle equality must compare both position and size");
+}
+
+// Verify that Window::relocate moves the derived writable area along with the outer window, which a bare mvwin does not do,
+// and that it also moves a Window without a margin.
+void test_window_relocate_moves_writable_area()
+{
+  terminal::Rendition const background_rendition{{}};
+  {
+    terminal::Margin const margin{.top = 1, .bottom = 2, .left = 3, .right = 1};
+    terminal::Window window({8, 12}, {2, 4}, background_rendition, {margin, terminal::ColorPair{}});
+    window.relocate({5, 10});
+    terminal::Position const outer_origin = window.outer_window().getbegyx();
+    terminal::Position const inner_origin = window.getbegyx();
+    expect(outer_origin.row() == 5 && outer_origin.col() == 10, "relocate must move the outer window to the requested position");
+    expect(inner_origin.row() == 6 && inner_origin.col() == 13, "relocate must keep the writable area at the margin offset inside the outer window");
+    expect(window.outer_window().getmaxyx().height() == 8 && window.getmaxyx().width() == 8, "relocate must not change the dimensions");
+  }
+  {
+    terminal::Window window({4, 7}, {1, 2}, background_rendition);
+    window.relocate({3, 6});
+    terminal::Position const origin = window.getbegyx();
+    expect(origin.row() == 3 && origin.col() == 6, "relocate must move a Window without a margin");
+  }
+}
+
+// Verify that WindowBorder::set_height keeps the bottom-left corner of an existing outer window in place while growing and
+// shrinking, redraws the border, and can move the window in the same step.
+void test_window_pad_set_height_keeps_bottom_left()
+{
+  terminal::Margin const margin{.top = 1, .bottom = 1, .left = 1, .right = 1};
+  terminal::WindowPad window_pad(20, {15, 3}, terminal::Rendition{{}}, terminal::Border{margin, terminal::ColorPair{}});
+  expect(!window_pad.is_placed(), "a WindowPad must not have an outer window before the first set_height");
+
+  // Read the single character at `pos` of the outer window.
+  auto character_at = [&](terminal::Position pos) {
+    wchar_t buffer[2]{};
+    window_pad.outer_window().inwstr(pos, buffer, 1);
+    return buffer[0];
+  };
+
+  window_pad.set_height(5);
+  terminal::Position origin = window_pad.outer_window().getbegyx();
+  expect(window_pad.is_placed() && origin.row() == 10 && origin.col() == 3 && window_pad.outer_window().getmaxyx().height() == 5,
+         "the first set_height must create the outer window above its bottom-left corner");
+  wchar_t const side = character_at({1, 0});
+  wchar_t const corner = character_at({4, 0});
+
+  window_pad.set_height(8);
+  origin = window_pad.outer_window().getbegyx();
+  expect(origin.row() == 7 && origin.col() == 3 && window_pad.outer_window().getmaxyx().height() == 8, "growing must keep the bottom-left corner in place");
+  expect(side != corner && character_at({4, 0}) == side && character_at({7, 0}) == corner,
+         "growing must redraw the border: the old bottom-left corner row becomes part of the left side");
+
+  window_pad.set_height(3);
+  origin = window_pad.outer_window().getbegyx();
+  expect(origin.row() == 12 && window_pad.outer_window().getmaxyx().height() == 3 && character_at({2, 0}) == corner,
+         "shrinking must keep the bottom-left corner in place and redraw the border");
+
+  window_pad.set_height(4, {20, 5});
+  origin = window_pad.outer_window().getbegyx();
+  expect(origin.row() == 16 && origin.col() == 5 && window_pad.outer_window().getmaxyx().height() == 4,
+         "set_height with a new bottom-left must move and resize the window in one step");
+}
+
 // Resize the active screen through Context, checking geometry and rejection of invalid dimensions before restoring its original size.
 void test_context_resizeterm()
 {
@@ -180,6 +261,9 @@ void run_terminal_window_tests()
   test_context_cursor_settings();
   test_rendition_italic_reverse_round_trip();
   test_margin_aware_window_geometry_and_lifetime();
+  test_rectangle_contains_and_intersects();
+  test_window_relocate_moves_writable_area();
+  test_window_pad_set_height_keeps_bottom_left();
   test_context_resizeterm();
   test_escape_sequence_character_reads();
 }
