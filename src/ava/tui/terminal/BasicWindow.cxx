@@ -272,6 +272,76 @@ struct BasicWindow::Handle
     return ::wredrawln(handle_, beg_line, num_lines);
   }
 
+  int touchwin()
+  {
+    // https://invisible-island.net/ncurses/man/curs_touch.3x.html
+    //
+    // touchwin throws away all optimization information about which parts of the window have been touched, by pretending
+    // that the entire window has been drawn on. The next wnoutrefresh therefore copies the whole window.
+    return ::touchwin(handle_);
+  }
+
+  int untouchwin()
+  {
+    // https://invisible-island.net/ncurses/man/curs_touch.3x.html
+    //
+    // The untouchwin routine marks all lines in the window as unchanged since the last call to wrefresh.
+    return ::untouchwin(handle_);
+  }
+
+  int touchline(int start, int count)
+  {
+    // https://invisible-island.net/ncurses/man/curs_touch.3x.html
+    //
+    // The routine touchline pretends that count lines have been changed, beginning with line start.
+    return ::touchline(handle_, start, count);
+  }
+
+  int wtouchln(int y, int n, int changed)
+  {
+    // https://invisible-island.net/ncurses/man/curs_touch.3x.html
+    //
+    // The wtouchln routine makes n lines in the window, starting at line y,
+    // look as if they have (changed=1) or have not (changed=0) been changed
+    // since the last call to wrefresh.
+    return ::wtouchln(handle_, y, n, changed);
+  }
+
+  bool is_linetouched(int line) const
+  {
+    // https://invisible-island.net/ncurses/man/curs_touch.3x.html
+    //
+    // The is_linetouched and is_wintouched routines return TRUE if the
+    // specified line/window was modified since the last call to wrefresh;
+    // otherwise they return FALSE. In addition, is_linetouched returns ERR
+    // if line is not valid for the given window.
+    //
+    // returns ERR if the window pointer is null, or if the line number
+    // is outside the window boundaries.
+    //
+    // The constant ERR is distinct from TRUE and FALSE, which are the normal return
+    // values of this function. Because the function returns a bool, returning ERR
+    // (which is neither TRUE nor FALSE) may not be supported by the compiler.
+    //
+    // To provide error-checking and also match the X/Open function prototype,
+    // the ERR is provided by a macro named is_linetouched.
+    // The actual function returns FALSE when it detects an error.
+
+    // Since we're using NCURSES_NOMACROS - we don't have that macro, there repeat that here.
+    // #define is_linetouched(w,l) ((!(w) || ((l) > getmaxy(w)) || ((l) < 0)) ? ERR : (is_linetouched)((w),(l)))
+
+    // Call is_linetouched on a live Window a line inside that window.
+    ASSERT(handle_ && line <= ::getmaxy(handle_) && line >= 0);
+    return ::is_linetouched(handle_, line);
+  }
+
+  bool is_wintouched() const
+  {
+    // Call is_wintouched on a live Window; without this assert this function returns false if handle_ is null.
+    ASSERT(handle_);
+    return ::is_wintouched(handle_);
+  }
+
   int clearok(bool bf)
   {
     // https://invisible-island.net/ncurses/man/curs_outopts.3x.html
@@ -1391,10 +1461,48 @@ void BasicWindow::wredrawln(int beg_line, int num_lines)
   ASSERT(res != ERR);
 }
 
+void BasicWindow::touchwin()
+{
+  [[maybe_unused]] int res = impl_->touchwin();
+  // touchwin returns ERR only when the window handle is invalid; call touchwin on a live BasicWindow.
+  ASSERT(res != ERR);
+}
+
+void BasicWindow::untouchwin()
+{
+  [[maybe_unused]] int res = impl_->untouchwin();
+  // untouchwin returns ERR only when the window handle is invalid; call untouchwin on a live BasicWindow.
+  ASSERT(res != ERR);
+}
+
+void BasicWindow::touch_lines(int start, int count)
+{
+  [[maybe_unused]] int res = impl_->touchline(start, count);
+  // touchline returns ERR when the window handle is invalid or touched line(s) don't exist.
+  ASSERT(res != ERR);
+}
+
+void BasicWindow::untouch_lines(int start, int count)
+{
+  [[maybe_unused]] int res = impl_->wtouchln(start, count, false);
+  // wtouchln returns ERR when the window handle is invalid or touched line(s) don't exist.
+  ASSERT(res != ERR);
+}
+
+bool BasicWindow::is_linetouched(int line) const
+{
+  return impl_->is_linetouched(line);
+}
+
+bool BasicWindow::is_wintouched() const
+{
+  return impl_->is_wintouched();
+}
+
 void BasicWindow::clearok(bool bf)
 {
   [[maybe_unused]] int res = impl_->clearok(bf);
-  // clearok returns ERR only when the window handle is invalid; call clearok on a live Window.
+  // clearok returns ERR only when the window handle is invalid; call clearok on a live BasicWindow.
   ASSERT(res != ERR);
 }
 

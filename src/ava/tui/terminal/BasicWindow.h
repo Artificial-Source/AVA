@@ -259,6 +259,29 @@ class BasicWindow
   // Force a refresh of specified lines.
   void wredrawln(int beg_line, int num_lines);                          // wredrawln
 
+  // https://invisible-island.net/ncurses/man/curs_touch.3x.html
+
+  // Mark every line of this BasicWindow as changed, so that the next wnoutrefresh copies the whole window to the virtual screen.
+  //
+  // Use this when the window must be copied again although its contents did not change; for example
+  // because another window that was staged later covered it and is now gone.
+  void touchwin();                                                      // touchwin
+
+  // Mark all lines in the window as unchanged since the last call to wrefresh.
+  void untouchwin();                                                    // untouchwin
+
+  // Pretend that count lines have been changed, beginning with line start.
+  void touch_lines(int start, int count);                               // touchline
+
+  // Mark count lines in the window, starting at line start, look as if they have not changed since the last call to wrefresh.
+  void untouch_lines(int start, int count);                             // wtouchln
+
+  // Return true if `line` is touched.
+  bool is_linetouched(int line) const;                                  // is_linetouched
+
+  // Return true if this window is touched.
+  bool is_wintouched() const;                                           // is_wintouched
+
   // https://invisible-island.net/ncurses/man/curs_border_set.3x.html
 
   // Draw a border around the BasicWindow (does not affect the cursor).

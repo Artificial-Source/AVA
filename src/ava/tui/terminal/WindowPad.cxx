@@ -22,7 +22,7 @@ void WindowPad::do_pnoutrefresh(uint32_t pad_row)
     pad_.set_background(outer_window_.get_background(), false);
     if (has_cursor_)
     {
-      // This pad is the compose area. Keep the cursor inside and make it visible.
+      // This pad is the composer area. Keep the cursor inside and make it visible.
       pad_.leaveok(false);
       core::Application::instance().terminal_context().set_cursor_visible(config::cursor_visibility != 0);
     }

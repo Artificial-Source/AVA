@@ -10,7 +10,6 @@
 
 namespace ava::tui::terminal {
 
-class BasicWindow;
 class Rendition;
 
 // class TextSpan

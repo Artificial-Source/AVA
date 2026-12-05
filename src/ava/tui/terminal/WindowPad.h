@@ -50,7 +50,7 @@ class WindowPad : public WindowBorder, public Pad
   }
 
  private:
-  // Publish the pad starting with `pad_row`. Called by prefresh.
+  // Publish the pad starting with `pad_row`. Called by pnoutrefresh.
   void do_pnoutrefresh(uint32_t pad_row);
 
   AVA_DEBUG_PRINT_MEMBERS_ON
