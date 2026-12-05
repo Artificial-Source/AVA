@@ -139,6 +139,11 @@ class BasicWindow
   // The current BasicWindow must have been created with `derwin` and stay completely inside its parent window.
   void derwin(Position pos);                                            // mvderwin
 
+  // Move this BasicWindow so that its top-left cell is at screen position `pos`, without changing its contents.
+  //
+  // The whole window must remain on the screen at `pos`.
+  void mvwin(Position pos);                                             // mvwin
+
   // Flatten the changed-cell bookkeeping, propagating all subwindow touches to the root BasicWindow.
   void syncup();                                                        // wsyncup
 

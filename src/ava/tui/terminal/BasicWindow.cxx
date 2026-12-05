@@ -179,6 +179,15 @@ struct BasicWindow::Handle
     return ::mvderwin(handle_, pos.row(), pos.col());
   }
 
+  int mvwin(Position pos)
+  {
+    // https://invisible-island.net/ncurses/man/curs_window.3x.html
+    //
+    // Calling mvwin moves the window so that the upper left-hand corner is at position (x, y). If the move would cause
+    // the window to be off the screen, it is an error and the window is not moved.
+    return ::mvwin(handle_, pos.row(), pos.col());
+  }
+
   void syncup()
   {
     // https://invisible-island.net/ncurses/man/curs_window.3x.html
@@ -1313,6 +1322,14 @@ void BasicWindow::derwin(Position pos)
 {
   [[maybe_unused]] int res = impl_->derwin(pos);
   // mvderwin returns ERR when the derived window would move outside its parent; keep pos within the parent's interior.
+  ASSERT(res != ERR);
+}
+
+void BasicWindow::mvwin(Position pos)
+{
+  [[maybe_unused]] int res = impl_->mvwin(pos);
+  // mvwin returns ERR when the window would (partially) end up off the screen; when growing a window upwards, first move it up and then resize it,
+  // when shrinking it from the top, first resize it and then move it down.
   ASSERT(res != ERR);
 }
 

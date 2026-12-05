@@ -35,3 +35,6 @@ target_link_libraries(linux09 PRIVATE AVA::terminal)
 
 add_executable(linux10 linux10-composer-area.cpp lorem_ipsum_paragraphs.cpp Application.cpp)
 target_link_libraries(linux10 PRIVATE AVA::tui AVA::terminal)
+
+add_executable(linux11 linux11-move-window.cpp Application.cpp)
+target_link_libraries(linux11 PRIVATE AVA::terminal)
