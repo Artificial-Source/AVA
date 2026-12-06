@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ava/tui/terminal/WindowPad.h"
 #include <cstdio>
 
 enum class SupportedMode
@@ -7,6 +8,14 @@ enum class SupportedMode
   KittyProtocol,
   ModifyOtherKeys,
   None
+};
+
+// Give testsuite access to certain protected members.
+struct TestWindowPad : public ava::tui::terminal::WindowPad
+{
+  using ava::tui::terminal::WindowPad::WindowPad;
+  using WindowBorder::is_placed;
+  using WindowBorder::set_height;
 };
 
 void reset_output_file(FILE* file);

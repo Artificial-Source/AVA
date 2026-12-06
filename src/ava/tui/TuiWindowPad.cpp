@@ -22,6 +22,26 @@ void TuiWindowPad::place(uint32_t window_height, terminal::Position window_botto
   mark_needs_stage();
 }
 
+void TuiWindowPad::regenerate(bool has_cursor, bool blank_line_between_block_rows)
+{
+  std::optional<TuiStackSlot> const& slot = stack_slot();
+  if (slot)
+    set_window_width(slot->width);
+  generate_surface(has_cursor, blank_line_between_block_rows);
+  if (slot)
+    place(slot->fill ? slot->available_height : std::min(content_window_height(), slot->available_height), slot->bottom_left);
+  else
+    place(content_window_height(), data_.window_bottom_left_);
+  build_pad();
+}
+
+void TuiWindowPad::move_to_slot()
+{
+  // The manager only calls this for a window in a column.
+  TuiStackSlot const& slot = *stack_slot();
+  place(slot.fill ? slot.available_height : std::min(content_window_height(), slot.available_height), slot.bottom_left);
+}
+
 void TuiWindowPad::scroll_to(terminal::ScrollPosition scroll_position)
 {
   set_scroll_position(scroll_position);

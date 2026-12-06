@@ -16,8 +16,9 @@
 #include "ava/tui/SessionSelector.h"
 #include "ava/tui/SessionTransitionCoordinator.h"
 #include "ava/tui/SettingsDialog.h"
-#include "ava/tui/TuiTimeoutHandler.h"
+#include "ava/tui/SubagentsDialog.h"
 #include "ava/tui/TuiFrontEnd.h"
+#include "ava/tui/TuiTimeoutHandler.h"
 #include "ava/tui/command_output.h"
 #include "ava/tui/composer.h"
 #include "ava/tui/composer_internal.h"
@@ -33,7 +34,6 @@
 #include "ava/tui/runtime_prompts_internal.h"
 #include "ava/tui/runtime_render_internal.h"
 #include "ava/tui/runtime_state_internal.h"
-#include "ava/tui/SubagentsDialog.h"
 #include "ava/tui/runtime_submit_internal.h"
 #include "ava/tui/runtime_transcript_search_internal.h"
 #include "ava/tui/runtime_views_internal.h"
@@ -299,7 +299,7 @@ bool test_transcript_search_controller_tail_refresh_avoids_full_layout()
 
   // Drive the session's scheduled paint path after the modal handoff has
   // established the underlying geometry that this detached frame must preserve.
-  renderer.request_render(ava::tui::FrameRenderKind::Full);
+  renderer.request_render();
   // The real frame timer must wake this wait. A separate fallback makes a lost
   // registration fail the test instead of blocking forever.
   LoopWaitDeadline deadline;
@@ -895,7 +895,7 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
                           !active_run.has_pending_updates();
       bool const preserved = presentation.screen().plugin_ui_modal.has_value() == already_visible &&
                              plugin_worker.wait_for(std::chrono::milliseconds::zero()) == std::future_status::timeout;
-    // Resolve through the coordinator so the run remains alive for the deferred plugin dialog.
+      // Resolve through the coordinator so the run remains alive for the deferred plugin dialog.
       ava::tui::runtime_input::RuntimeInput enter;
       enter.event.key = ava::tui::terminal::Key::Enter;
       // Stand in for the read loop reaching an empty read, so that the deliberate key below answers the prompt.
@@ -907,7 +907,7 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
       active_run.consume_events();
       bool const displayed_afterward = presentation.screen().plugin_ui_modal && presentation.screen().plugin_ui_modal->request_id == "preserved-modal";
       static_cast<void>(plugin_ui.handle_input(enter.event));
-    // Always unblock and join workers before assertions, including failing paths.
+      // Always unblock and join workers before assertions, including failing paths.
       cancel_prompt.once();
       cancel_plugin.once();
       auto const reply = join_released_worker(plugin_worker, "plugin prompt");
@@ -2244,37 +2244,35 @@ void run_tui_composer_rendering_tests_part_1()
     ava::tui::FrameScheduler scheduler(tui_test_support::ignore_frame_due);
     scheduler.paint_completed(started_at, true);
     for (std::size_t index = 0; index < 100; ++index)
-      scheduler.request(ava::tui::FrameRenderKind::Full, started_at + std::chrono::milliseconds(1));
+      scheduler.request(started_at + std::chrono::milliseconds(1));
     auto const before_deadline = scheduler.take_due(started_at + std::chrono::milliseconds(15));
     auto const at_deadline = scheduler.take_due(started_at + std::chrono::milliseconds(16));
-    auto paint_count = at_deadline != ava::tui::FrameRenderKind::None ? std::size_t{1} : std::size_t{0};
-    if (scheduler.take_due(started_at + std::chrono::milliseconds(16)) != ava::tui::FrameRenderKind::None)
+    auto paint_count = at_deadline ? std::size_t{1} : std::size_t{0};
+    if (scheduler.take_due(started_at + std::chrono::milliseconds(16)))
       ++paint_count;
     scheduler.paint_completed(started_at + std::chrono::milliseconds(40), true);
-    scheduler.request(ava::tui::FrameRenderKind::Footer, started_at + std::chrono::milliseconds(41));
-    scheduler.request(ava::tui::FrameRenderKind::Full, started_at + std::chrono::milliseconds(42));
+    scheduler.request(started_at + std::chrono::milliseconds(41));
+    scheduler.request(started_at + std::chrono::milliseconds(42));
     auto const slow_paint_did_not_make_due = scheduler.take_due(started_at + std::chrono::milliseconds(55));
     auto const merged_after_slow_paint = scheduler.take_due(started_at + std::chrono::milliseconds(56));
-    expect(before_deadline == ava::tui::FrameRenderKind::None && at_deadline == ava::tui::FrameRenderKind::Full && paint_count == 1 &&
-               slow_paint_did_not_make_due == ava::tui::FrameRenderKind::None &&
-               merged_after_slow_paint == ava::tui::FrameRenderKind::Full,
-           "frame scheduler coalesces 100 requests, lets full supersede footer, and bases the next deadline on slow paint completion");
+    expect(!before_deadline && at_deadline && paint_count == 1 && !slow_paint_did_not_make_due && merged_after_slow_paint,
+           "frame scheduler coalesces 100 requests into one frame, and bases the next deadline on slow paint completion");
   }
   {
     using Clock = ava::tui::FrameScheduler::Clock;
     auto const started_at = Clock::time_point{};
     ava::tui::FrameScheduler scheduler(tui_test_support::ignore_frame_due);
     scheduler.paint_completed(started_at, true);
-    scheduler.request(ava::tui::FrameRenderKind::Footer, started_at + std::chrono::milliseconds(1));
+    scheduler.request(started_at + std::chrono::milliseconds(1));
     auto const lone_deadline = scheduler.deadline();
-    scheduler.request(ava::tui::FrameRenderKind::Full, started_at + std::chrono::milliseconds(2));
+    scheduler.request(started_at + std::chrono::milliseconds(2));
     auto const provider_and_input = scheduler.take_due(started_at + std::chrono::milliseconds(16));
     scheduler.paint_completed(started_at + std::chrono::milliseconds(17), false);
-    scheduler.request(ava::tui::FrameRenderKind::Full, started_at + std::chrono::milliseconds(18));
+    scheduler.request(started_at + std::chrono::milliseconds(18));
     expect(lone_deadline - (started_at + std::chrono::milliseconds(1)) > Clock::duration::zero() &&
-               lone_deadline - (started_at + std::chrono::milliseconds(1)) <= ava::tui::FrameScheduler::kFrameInterval &&
-               provider_and_input == ava::tui::FrameRenderKind::Full && scheduler.failed() && !scheduler.pending(),
-           "frame scheduler gives lone input a deadline within 16ms, merges provider/footer and input into one full paint, and latches draw failure");
+               lone_deadline - (started_at + std::chrono::milliseconds(1)) <= ava::tui::FrameScheduler::kFrameInterval && provider_and_input &&
+               scheduler.failed() && !scheduler.pending(),
+           "frame scheduler gives lone input a deadline within 16ms, merges provider and input into one paint, and latches draw failure");
   }
 
   {

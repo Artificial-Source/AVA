@@ -26,14 +26,20 @@ struct InputEvent;
 // Focus: the shown modal window with the highest modal priority (on a tie the one registered last), or else the default
 // focus if that is shown.
 //
-// A frame (paint_frame) consists of four phases:
-// 1. render() every visible window whose content is dirty;
-// 2. call the relayout callback if, since the last relayout, a window changed its outer rectangle (in phase 1 or before),
-//    or a tiled window was shown, hidden or destroyed;
-// 3. touch() and stage() every visible window that needs it, in z-order, and always the focused window last:
+// Columns: tiled windows can be stacked in a column (see add_column), bottom to top; for example the composer, a docked
+// prompt and the transcript. The windows of a column share its width. Each frame the column is laid out bottom-up:
+// every shown window gets a TuiStackSlot with the rows that are left above the windows below it, and the top-most shown
+// window gets all of them. A window that is left without rows is squeezed out: not rendered, staged or hit-tested.
+//
+// A frame (paint_frame) consists of three phases:
+// 1. lay out every column, bottom-up: render() a window whose content is dirty or whose width changed, then
+//    move_to_slot() a window that does not fit its slot otherwise; and render() every other visible window whose content
+//    is dirty;
+// 2. touch() and stage() every visible window that needs it, in z-order, and always the focused window last:
 //    ncurses takes the terminal cursor position from the last staged window. Staging a window overwrites the virtual
 //    screen in its area, therefore every window staged after it in the same frame that overlaps it is touched too;
-// 4. doupdate, and make the terminal cursor visible iff the focused window wants that.
+// 3. doupdate, make the terminal cursor visible iff the focused window wants that, and let every visible window write
+//    the output that ncurses can not draw (write_direct_output), in z-order.
 //
 // Not copyable or movable: windows keep a reference to their manager. Used by the TUI thread only.
 class TuiWindowManager
@@ -41,12 +47,9 @@ class TuiWindowManager
  public:
   // Construct a manager without windows.
   //
-  // `request_frame` is called when a window needs painting and no frame was requested since the last one;
-  // it must arrange for paint_frame to be called (normally at the next frame deadline).
-  // `relayout` is called by paint_frame, after rendering, when a window changed its outer rectangle; it must position all
-  // windows (for example the transcript gets the rows that the composer does not need) and be idempotent.
-  // Either may be empty.
-  TuiWindowManager(std::function<void()> request_frame, std::function<void()> relayout);
+  // `request_frame` is called every time a window needs painting (outside of a frame); it must arrange for paint_frame
+  // to be called (normally at the next frame deadline), and coalesce requests that arrive before that. It may be empty.
+  explicit TuiWindowManager(std::function<void()> request_frame);
 
   TuiWindowManager(TuiWindowManager const&) = delete;
   TuiWindowManager& operator=(TuiWindowManager const&) = delete;
@@ -60,6 +63,17 @@ class TuiWindowManager
   // Send mouse-wheel events to `window` while no modal overlay is visible (normally the transcript).
   void set_wheel_target(TuiWindowBase& window);
 
+  // Add an empty column without an area, and return its index.
+  std::size_t add_column();
+
+  // Let column `column` occupy `area` from the next frame on.
+  void set_column_area(std::size_t column, terminal::Rectangle area);
+
+  // Stack tiled window `window` in column `column`, on top of the windows that were stacked in it before.
+  //
+  // A window can be stacked in one column only, and stays there until it is destroyed.
+  void push_to_column(std::size_t column, TuiWindowBase& window);
+
   // Return the top-most visible window that contains `pos`, or nullptr if there is none.
   TuiWindowBase* window_at(terminal::Position pos) const;
 
@@ -72,15 +86,26 @@ class TuiWindowManager
   // Returns what that window returned, or TuiInputOutcome::Pass if there was no window to route the event to.
   TuiInputOutcome dispatch(InputEvent const& event);
 
-  // Run phases 1 to 3 of a frame (see above), without updating the terminal.
+  // Run phases 1 and 2 of a frame (see above), without updating the terminal.
   void stage_frame();
 
-  // Run a complete frame: stage_frame, followed by doupdate and the cursor visibility update.
-  void paint_frame();
+  // Run a complete frame: stage_frame, followed by phase 3 (see above).
+  //
+  // Returns false when a window failed to write its direct output to the terminal.
+  [[nodiscard]] bool paint_frame();
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 
  private:
+  // A vertical stack of tiled windows.
+  struct Column
+  {
+    terminal::Rectangle area;                   // The screen area of the column; nothing is laid out while it is empty.
+    std::vector<TuiWindowBase*> windows;        // The windows stacked in this column, bottom to top.
+
+    AVA_DEBUG_PRINT_MEMBERS_ON
+  };
+
   friend class TuiWindowBase;
 
   // Called by TuiWindowBase.
@@ -90,11 +115,14 @@ class TuiWindowManager
   void window_shown_or_hidden(TuiWindowBase& window);
   void window_rectangle_changed();
 
-  // Call request_frame_, unless a frame was already requested (or is being painted).
+  // Lay out `column` bottom-up (see phase 1 above).
+  void layout_column(Column& column);
+
+  // Call request_frame_, unless a frame is being painted.
   void need_frame();
   // Return the shown modal window with the highest priority, or nullptr.
   TuiWindowBase* active_modal() const;
-  // Return true iff `window` is shown and not a suspended modal overlay.
+  // Return true iff `window` is shown, not squeezed out of its column and not a suspended modal overlay.
   bool is_visible(TuiWindowBase const& window) const;
   // Recompute focused_ and visible_overlay_ after a change of the set of shown windows, or of the overlay's rectangle;
   // notify windows that gained or lost the focus and mark windows that were exposed.
@@ -105,17 +133,15 @@ class TuiWindowManager
   bool has_pending_work() const;
 
   std::vector<TuiWindowBase*> windows_;                 // All registered windows, in z-order (see above).
+  std::vector<Column> columns_;                         // The columns, indexed by the value returned by add_column.
   TuiWindowBase* default_focus_{nullptr};               // Has the focus when no modal is shown.
   TuiWindowBase* wheel_target_{nullptr};                // Receives wheel events when no overlay is visible.
   TuiWindowBase* focused_{nullptr};                     // The window that was last told it has the focus.
   TuiWindowBase* visible_overlay_{nullptr};             // The overlay that is currently visible, if any.
   terminal::Rectangle visible_overlay_rectangle_;       // The outer rectangle of visible_overlay_ when it was last checked.
   std::optional<bool> cursor_visible_;                  // The last cursor visibility set by paint_frame.
-  bool frame_requested_{false};                         // True from calling request_frame_ until the next stage_frame ends.
   bool in_frame_{false};                                // True while stage_frame runs.
-  bool relayout_needed_{false};                         // The relayout callback must be called in the next frame (see phase 2).
   std::function<void()> const request_frame_;           // See the constructor.
-  std::function<void()> const relayout_;                // See the constructor.
 };
 
 } // namespace ava::tui

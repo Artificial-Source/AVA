@@ -33,8 +33,8 @@ int main()
   terminal::columns_t const composer_area_width = terminal_context.cols() - screen_margin.width();
   terminal::Position const bottom_left{terminal_context.rows() - screen_margin.bottom, screen_margin.left};
 
-  // The composer is the only window, so it needs no relayout. Frames are painted explicitly below.
-  ava::tui::TuiWindowManager window_manager({}, {});
+  // The composer is the only window, and is not stacked in a column. Frames are painted explicitly below.
+  ava::tui::TuiWindowManager window_manager(nullptr);
   ava::tui::ComposerArea composer_area(window_manager, composer_area_width, bottom_left, composer_foreground, composer_background, tui_background);
   composer_area.set_accent_bar_color_pair(accent_bar_color_pair);
   // Keep the end of the content, where the cursor is, in view.
@@ -60,7 +60,7 @@ int main()
   terminal_context.stdscr().stage();
 
   // Publish the virtual screen to the physical screen and wait for a key press.
-  window_manager.paint_frame();
+  static_cast<void>(window_manager.paint_frame());
   terminal_context.get_wch();
 
   // Change the accent bar color; this only requires the composer to be staged again.
@@ -69,6 +69,6 @@ int main()
   composer_area.set_accent_bar_color_pair(accent_bar_color_pair2);
 
   // Publish the virtual screen to the physical screen and wait for a key press.
-  window_manager.paint_frame();
+  static_cast<void>(window_manager.paint_frame());
   terminal_context.get_wch();
 }

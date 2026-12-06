@@ -1291,9 +1291,6 @@ struct VirtualTerminalResult
   bool cursor_restored_after_modal = false;
   bool cached_row_draw_preserves_unchanged_lower_row = false;
   bool graphic_overlay_cache_stable = false;
-  bool processing_footer_updates_stable = false;
-  bool processing_footer_output_is_quiet = false;
-  bool processing_footer_output_is_plain = false;
   bool checked_builtin_dark_default_screen_bg = false;
   bool builtin_dark_stdscr_background_is_default = false;
 };
@@ -1541,74 +1538,6 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
     };
     result.graphic_overlay_cache_stable = exercise_graphic_overlay_cache();
 
-    auto exercise_processing_footer = [&](ava::tui::ComposerSnapshot footer_snapshot) {
-      static_cast<void>(ava::tui::terminal::Context::resizeterm(static_cast<int>(footer_snapshot.height), static_cast<int>(footer_snapshot.width)));
-      footer_snapshot.processing = true;
-      footer_snapshot.input = "cursor";
-      footer_snapshot.input_cursor = footer_snapshot.input.size();
-      footer_snapshot.pending_attachments = {ava::tui::PendingAttachmentItem{
-          .label = "footer-preview.png",
-          .detail = "(image/png) footer-only graphic regression",
-          .preview = ava::tui::PendingAttachmentItem::Preview{.protocol = ava::tui::TerminalImageProtocol::Kitty,
-                                                              .base64_data = std::make_shared<std::string const>("FOOTER_ONLY_KITTY_MARKER"),
-                                                              .dimensions = ava::tui::ImageDimensions{.width_px = 20, .height_px = 20},
-                                                              .image_id = 31337}}};
-      if (!ava::tui::draw_screen(footer_snapshot))
-        return false;
-      static_cast<void>(std::fflush(output));
-      auto const output_before_footer = std::ftell(output);
-      auto const footer_canvas = ava::tui::composer_canvas_layout(footer_snapshot);
-      auto const expected_footer_column = footer_canvas.left + ava::tui::detail::input_cursor_column(footer_snapshot, footer_canvas.content_width);
-      ava::tui::detail::CompletionMatchCache completion_cache;
-      ava::tui::detail::TranscriptLayoutCache transcript_cache;
-      ava::tui::detail::ScreenRowCache screen_cache;
-      for (std::size_t frame = 0; frame != 4; ++frame)
-      {
-        footer_snapshot.spinner_frame = frame;
-        if (!ava::tui::detail::draw_processing_footer_cached(footer_snapshot, completion_cache, footer_snapshot.file_references_generation, transcript_cache,
-                                                             footer_snapshot.transcript_generation, screen_cache))
-        {
-          return false;
-        }
-        auto const footer_cursor = terminal_context.stdscr().getyx();
-        if (footer_cursor.col() != expected_footer_column - 1 || footer_cursor.row() >= terminal_context.rows())
-        {
-          return false;
-        }
-      }
-      static_cast<void>(std::fflush(output));
-      auto const output_after_footer = std::ftell(output);
-      std::string footer_output;
-      bool footer_output_read = false;
-      if (output_before_footer >= 0 && output_after_footer >= output_before_footer && std::fseek(output, output_before_footer, SEEK_SET) == 0)
-      {
-        footer_output.resize(static_cast<std::size_t>(output_after_footer - output_before_footer));
-        footer_output_read = std::fread(footer_output.data(), 1, footer_output.size(), output) == footer_output.size();
-        static_cast<void>(std::fseek(output, 0, SEEK_END));
-      }
-      auto const footer_output_is_quiet = footer_output_read && footer_output.find("\x1b[?25l") == std::string::npos &&
-                                          footer_output.find("\x1b[?25h") == std::string::npos && footer_output.find("\x1b[2J") == std::string::npos &&
-                                          footer_output.find("FOOTER_ONLY_KITTY_MARKER") == std::string::npos;
-      auto const footer_output_is_plain = !profile.no_color || (footer_output_read && footer_output.find("\x1b[1m") == std::string::npos);
-      result.processing_footer_output_is_quiet = result.processing_footer_output_is_quiet && footer_output_is_quiet;
-      result.processing_footer_output_is_plain = result.processing_footer_output_is_plain && footer_output_is_plain;
-      return output_before_footer >= 0 && output_after_footer >= output_before_footer && footer_output_is_quiet && footer_output_is_plain;
-    };
-    auto ordinary_footer_snapshot = snapshot;
-    ordinary_footer_snapshot.width = 80;
-    ordinary_footer_snapshot.height = 14;
-    auto centered_footer_snapshot = snapshot;
-    centered_footer_snapshot.width = 160;
-    centered_footer_snapshot.height = 14;
-    auto rail_footer_snapshot = centered_footer_snapshot;
-    rail_footer_snapshot.sidebar = ava::tui::SidebarSnapshot{.activity = {ava::tui::SidebarActivityItem{.id = "running", .label = "run", .detail = "active"}}};
-    auto narrow_footer_snapshot = ordinary_footer_snapshot;
-    narrow_footer_snapshot.width = 20;
-    narrow_footer_snapshot.height = 8;
-    result.processing_footer_output_is_quiet = true;
-    result.processing_footer_output_is_plain = true;
-    result.processing_footer_updates_stable = exercise_processing_footer(ordinary_footer_snapshot) && exercise_processing_footer(centered_footer_snapshot) &&
-                                              exercise_processing_footer(rail_footer_snapshot) && exercise_processing_footer(narrow_footer_snapshot);
     force_terminal_cursor_visible();
   }
 
@@ -1621,11 +1550,9 @@ void test_ncurses_newterm_smoke_without_real_tty(VirtualTerminalProfile const& p
   auto const result = exercise_virtual_terminal_profile(profile);
   expect(result.screen_created, "ncurses smoke test uses the runner-initialized screen without a real terminal for " + profile.name);
   expect(result.base_drawn && result.modal_drawn && result.cursor_restored_after_modal && result.cached_row_draw_preserves_unchanged_lower_row &&
-             result.graphic_overlay_cache_stable && result.processing_footer_updates_stable && result.processing_footer_output_is_quiet &&
-             result.processing_footer_output_is_plain && (!result.checked_builtin_dark_default_screen_bg || result.builtin_dark_stdscr_background_is_default),
+             result.graphic_overlay_cache_stable && (!result.checked_builtin_dark_default_screen_bg || result.builtin_dark_stdscr_background_is_default),
          "ncurses smoke test draws base/modal frames, preserves unchanged rows, suppresses identical graphic payloads while retransmitting changes and "
-         "invalidations and deleting removed Kitty images, updates processing footers without terminal clears, cursor toggles, graphics, or NO_COLOR bold "
-         "styling, restores the cursor, and preserves the terminal-default background for " +
+         "invalidations and deleting removed Kitty images, restores the cursor, and preserves the terminal-default background for " +
              profile.name);
   if (profile.name == "xterm baseline")
   {

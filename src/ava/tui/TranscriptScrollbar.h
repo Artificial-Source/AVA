@@ -6,7 +6,7 @@
 namespace ava::tui {
 
 class RuntimePresentationState;
-class FrameScheduler;
+class TuiWindowBase;
 
 // TranscriptScrollbar
 //
@@ -21,10 +21,10 @@ class FrameScheduler;
 class TranscriptScrollbar
 {
  public:
-  // Construct a hidden scrollbar that publishes its visibility to presentation and requests repaints from frame_scheduler.
+  // Construct a hidden scrollbar that publishes its visibility to presentation and marks `window`, which draws it, dirty.
   //
   // Both must outlive this object.
-  TranscriptScrollbar(RuntimePresentationState& presentation, FrameScheduler& frame_scheduler);
+  TranscriptScrollbar(RuntimePresentationState& presentation, TuiWindowBase& window);
 
   // Not copyable or movable: the owner keeps track of whether this scrollbar is shown.
   TranscriptScrollbar(TranscriptScrollbar const&) = delete;
@@ -50,8 +50,8 @@ class TranscriptScrollbar
   // Borrowed session projection that the paint stage reads the visibility of the scrollbar from.
   RuntimePresentationState& presentation_;
 
-  // Borrowed scheduler of the renderer, used to get a changed scrollbar painted.
-  FrameScheduler& frame_scheduler_;
+  // Borrowed window that draws the scrollbar, marked dirty to get a changed scrollbar painted.
+  TuiWindowBase& window_;
 };
 
 } // namespace ava::tui

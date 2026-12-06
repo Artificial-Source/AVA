@@ -372,7 +372,7 @@ MermaidServiceOutcome RuntimeMermaidPresentationController::service()
     renderer_.complete_transcript_update(update, 0, 0);
     renderer_.synchronize_detached_transcript_layout();
   }
-  renderer_.request_render(FrameRenderKind::Full);
+  renderer_.request_render();
   return MermaidServiceOutcome::Changed;
 }
 

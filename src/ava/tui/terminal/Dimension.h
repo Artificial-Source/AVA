@@ -45,6 +45,7 @@ class Dimension
 
   friend Dimension operator-(Dimension d, Margin margin) { return {d.height_ - margin.height(), d.width_ - margin.width()}; }
   friend bool operator<(Margin margin, Dimension d) { return margin.height() < d.height_ && margin.width() < d.width_; }
+  friend bool operator==(Dimension const&, Dimension const&) = default;
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 };

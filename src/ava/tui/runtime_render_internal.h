@@ -6,6 +6,8 @@
 #include "ava/tui/TranscriptScrollbar.h"
 #include "ava/tui/TranscriptView.h"
 #include "ava/tui/TuiTimer.h"
+#include "ava/tui/TuiWindowBase.h"
+#include "ava/tui/TuiWindowManager.h"
 #include "ava/tui/composer_internal.h"
 
 #include <chrono>
@@ -81,17 +83,6 @@ class WheelBurstGovernor final
   std::optional<WheelDirection> last_accepted_direction_ = std::nullopt;
 };
 
-// TUI-thread invalidation strength, ordered from weak to strong: coalescing requests keeps the strongest.
-enum class FrameRenderKind
-{
-  // Nothing needs to be painted.
-  None,
-  // Only the processing footer needs updating when no competing surface requires a complete frame.
-  Footer,
-  // Rebuild the visible frame, including transcript, editor, and modal surfaces.
-  Full,
-};
-
 // Renderer-owned TUI-thread object that coalesces invalidations and latches paint failure.
 // While a frame is pending its frame_timer_ runs; when the frame becomes due, the timer calls frame_due,
 // which paints it (see RuntimeRenderer::paint_ready_frame).
@@ -108,23 +99,23 @@ class FrameScheduler final
   // frame_due is called from a TuiTimer callback (inside TuiTimeoutHandler::expire): see TuiTimer for what it may do.
   explicit FrameScheduler(std::function<void()> frame_due);
 
-  // TUI thread: request a frame of kind (Footer or Full) at now; failure rejects new work.
+  // TUI thread: request a frame at now; failure rejects new work.
   //
   // The first request after a paint sets the deadline, kFrameInterval after that paint completed, and starts frame_timer_;
-  // later requests keep that deadline and only strengthen the pending kind.
-  void request(FrameRenderKind kind, Clock::time_point now);
+  // later requests keep that deadline. Requests are cheap: any number of them before the frame cost one frame.
+  void request(Clock::time_point now);
   // TUI thread: indicate queued invalidation, independent of whether its deadline has arrived.
-  [[nodiscard]] bool pending() const { return pending_kind_ != FrameRenderKind::None; }
+  [[nodiscard]] bool pending() const { return pending_; }
   // TUI thread: return the time point at which the pending frame becomes due.
   //
   // Only meaningful while pending(); it does not change until the frame is taken or discarded.
   [[nodiscard]] Clock::time_point deadline() const noexcept { return deadline_; }
-  // TUI thread paint stage: consume the pending kind only when due (as take_pending), otherwise return None.
+  // TUI thread paint stage: consume the pending frame only when due (as take_pending), otherwise return false.
   // The caller records the eventual paint result.
-  [[nodiscard]] FrameRenderKind take_due(Clock::time_point now);
-  // TUI thread urgent handoff: consume the pending kind (None if nothing is pending) regardless of cadence,
-  // and stop frame_timer_.
-  [[nodiscard]] FrameRenderKind take_pending();
+  [[nodiscard]] bool take_due(Clock::time_point now);
+  // TUI thread urgent handoff: consume the pending frame regardless of cadence and stop frame_timer_.
+  // Returns false if no frame was pending.
+  [[nodiscard]] bool take_pending();
   // TUI thread: let the pending frame become due right away, so that frame_due is called in the next turn
   // of the event loop instead of at the deadline. Does nothing when no frame is pending.
   void expedite();
@@ -146,8 +137,8 @@ class FrameScheduler final
   // Callback of frame_timer_, called by the TUI thread: the pending frame became due.
   void frame_timer_expired();
 
-  // TUI-thread coalesced invalidation; None until a request, the strongest kind wins until take/discard consumes it.
-  FrameRenderKind pending_kind_ = FrameRenderKind::None;
+  // TUI-thread coalesced invalidation; set by a request until take/discard consumes it.
+  bool pending_ = false;
   // TUI-thread eligibility time, set by the first request while nothing is pending; only meaningful while pending().
   Clock::time_point deadline_{};
   // TUI-thread cadence origin set after each actual paint; unset until the first attempt.
@@ -213,10 +204,10 @@ class RuntimeRenderer final
   //
   // Does nothing after a paint failure (see render_failed).
   void render();
-  // TUI thread: coalesce invalidation of kind without painting.
+  // TUI thread: coalesce invalidation without painting.
   //
   // Does nothing after a paint failure (see render_failed).
-  void request_render(FrameRenderKind kind = FrameRenderKind::Full);
+  void request_render();
   // TUI thread, from the frame_due callback: paint the pending frame if it is due, or urgent (render).
   //
   // A failed paint is latched (see render_failed) and calls paint_failed; does nothing once that happened.
@@ -310,12 +301,53 @@ class RuntimeRenderer final
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
-  // TUI thread paint stage: update geometry, sidebar, and output count; choose live or frozen layout;
-  // prepare selection highlights; then write the cached full frame.
-  [[nodiscard]] bool render_full(bool freeze_transcript_layout);
-  // TUI thread: apply cursor settings and dispatch full/footer painting. Footer writes require processing
-  // and no permission/question prompt, output modal, selector, subagent inspector, or drawer.
-  [[nodiscard]] bool paint(FrameRenderKind kind, bool freeze_transcript_layout);
+  //FIXME: ScreenWindow is a temporary stand-in for all of the screen. The plan is to take the regions of the screen out of
+  // it one at a time, bottom-up, each becoming its own TuiWindowBase in a column of window_manager_ (first ComposerArea with
+  // the status line in its bottom margin, then the docks and prompts, then the transcript; the overlays as Overlay windows),
+  // with ScreenWindow as the top-most window of that column that gets the remaining rows, while draw_screen_cells stops
+  // drawing the regions that were taken out. The request_render() calls for a region that was taken out become
+  // mark_content_dirty() or mark_needs_stage() on its window; request_render() and ScreenWindow shrink until they are gone.
+  // window_manager_ (and with it frame_scheduler_ and the paint failure handling) does not belong in RuntimeRenderer:
+  // windows like ComposerArea have nothing to do with the transcript layout caches of the renderer. Move it up, for
+  // example to TuiSession or TuiFrontEnd, once ScreenWindow is no longer the only real window.
+  //
+  // ScreenWindow
+  //
+  // The whole terminal as one window of window_manager_, while the regions of the screen are not windows of their own yet.
+  // render() draws the rows of the full frame that changed into stdscr (see draw_frame_cells); write_direct_output()
+  // writes its OSC sequences and terminal graphics after the doupdate, and commits the frame to screen_row_cache_.
+  class ScreenWindow final : public TuiWindowBase
+  {
+   public:
+    // Register a shown screen window with `manager`, drawing the frames of `renderer`.
+    ScreenWindow(TuiWindowManager& manager, RuntimeRenderer& renderer);
+
+    // The drawn frame contains message bodies.
+    AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+
+   private:
+    // Draw the changed rows of the next frame into stdscr; the window covers the whole terminal.
+    void render() override;
+    // Stage stdscr, leaving the terminal cursor at the input cursor iff that is visible and this window has the focus.
+    void stage() override;
+    // Touch stdscr.
+    void touch() override;
+    // True iff the last frame has a visible input cursor.
+    bool shows_cursor() const override { return cursor_visible_; }
+    // Write the direct output of the last rendered frame, if not written yet.
+    bool write_direct_output() override;
+
+    RuntimeRenderer& renderer_;                         // The renderer whose frames this window draws.
+    std::optional<detail::DrawnScreen> drawn_;          // The last rendered frame, until its direct output was written.
+    bool cursor_visible_{false};                        // True iff the last rendered frame has a visible input cursor.
+  };
+
+  // TUI thread, from ScreenWindow::render: update geometry, sidebar, and output count; choose live or frozen layout
+  // (see freeze_transcript_layout_); prepare selection highlights; then draw the changed rows of the full frame into stdscr.
+  [[nodiscard]] detail::DrawnScreen draw_frame_cells();
+  // TUI thread: paint a frame through window_manager_ with the given transcript freezing, and record the result.
+  // A failed paint calls stop_after_paint_failure. Returns true iff the paint succeeded.
+  bool paint_frame(bool freeze_transcript_layout);
   // TUI thread: refresh only live layout; deferred detached selection must remain bound to rows actually drawn.
   [[nodiscard]] bool prepare_transcript_selection_authority();
   // Callback of scrollbar_timer_, hence called by the TUI thread: hide the scrollbar,
@@ -349,12 +381,18 @@ class RuntimeRenderer final
   detail::ScreenRowCache screen_row_cache_;
   // TUI-thread wheel history shared by all navigation paths, cleared on session reset.
   WheelBurstGovernor wheel_governor_;
-  // TUI-thread pending frame kind and deadline; its timer calls the frame_due callback when the pending frame becomes due.
+  // TUI-thread pending frame and deadline; its timer calls the frame_due callback when the pending frame becomes due.
   FrameScheduler frame_scheduler_;
   // TUI-thread urgent full-frame request set by render(); the next paint synchronizes detached layout.
-  // Ordinary scheduled paints preserve compatible frozen rows; footer requests never force synchronization.
+  // Ordinary scheduled paints preserve compatible frozen rows.
   bool pending_thaw_ = false;
-  // The scrollbar of the transcript; publishes into presentation_ and requests frames from frame_scheduler_.
+  // Whether the frame that is being painted keeps a compatible frozen transcript layout; set by paint_frame.
+  bool freeze_transcript_layout_ = false;
+  // The windows of the screen; requests its frames from frame_scheduler_.
+  TuiWindowManager window_manager_;
+  // The window that draws the whole screen; registered with window_manager_, which is declared before it.
+  ScreenWindow screen_window_;
+  // The scrollbar of the transcript; publishes into presentation_ and requests frames through screen_window_.
   TranscriptScrollbar scrollbar_;
   // Whether `show` (true) or `hide` (false) was called last on scrollbar_. While true, scrollbar_timer_ is running.
   //

@@ -365,7 +365,7 @@ void ActiveRun::publish_spinner_frame(std::size_t frame)
     presentation_state_.publish_run_frame(true, frame);
   }
   if (!subagents_dialog_.active())
-    renderer_.request_render(FrameRenderKind::Footer);
+    renderer_.request_render();
 }
 
 void ActiveRun::consume_events(std::size_t max_events)

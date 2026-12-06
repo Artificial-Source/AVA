@@ -55,8 +55,7 @@ bool WheelBurstGovernor::accept_input(terminal::Key key, Clock::time_point now)
   return true;
 }
 
-FrameScheduler::FrameScheduler(std::function<void()> frame_due) :
-  frame_due_(std::move(frame_due)), frame_timer_([this]() { frame_timer_expired(); })
+FrameScheduler::FrameScheduler(std::function<void()> frame_due) : frame_due_(std::move(frame_due)), frame_timer_([this]() { frame_timer_expired(); })
 {
 }
 
@@ -81,10 +80,8 @@ void FrameScheduler::frame_timer_expired()
   frame_due_();
 }
 
-void FrameScheduler::request(FrameRenderKind kind, Clock::time_point now)
+void FrameScheduler::request(Clock::time_point now)
 {
-  // Don't pass None here: request a Footer or a Full frame.
-  ASSERT(kind != FrameRenderKind::None);
   if (failed_)
     return;
   if (!pending())
@@ -93,22 +90,21 @@ void FrameScheduler::request(FrameRenderKind kind, Clock::time_point now)
     deadline_ = last_paint_completed_.value_or(now) + kFrameInterval;
     start_frame_timer(deadline_ > now ? deadline_ - now : Clock::duration::zero());
   }
-  // FrameRenderKind is ordered from weak to strong.
-  pending_kind_ = std::max(pending_kind_, kind);
+  pending_ = true;
 }
 
-FrameRenderKind FrameScheduler::take_due(Clock::time_point now)
+bool FrameScheduler::take_due(Clock::time_point now)
 {
   if (!pending() || now < deadline_)
-    return FrameRenderKind::None;
+    return false;
   return take_pending();
 }
 
-FrameRenderKind FrameScheduler::take_pending()
+bool FrameScheduler::take_pending()
 {
   // No frame is pending anymore, so frame_due_ does not need to be called for it.
   stop_frame_timer();
-  return std::exchange(pending_kind_, FrameRenderKind::None);
+  return std::exchange(pending_, false);
 }
 
 void FrameScheduler::expedite()
@@ -129,7 +125,7 @@ void FrameScheduler::paint_completed(Clock::time_point completed_at, bool succee
 void FrameScheduler::discard_pending()
 {
   stop_frame_timer();
-  pending_kind_ = FrameRenderKind::None;
+  pending_ = false;
 }
 
 bool FrameScheduler::failed() const
@@ -146,10 +142,50 @@ RuntimeRenderer::RuntimeRenderer(std::function<void()> frame_due, RuntimePresent
       // Only the address of autoscroll_timer_ is stored here; it is constructed before anything can start it.
       transcript_(presentation, composer, autoscroll_timer_),
       frame_scheduler_(std::move(frame_due)),
-      scrollbar_(presentation, frame_scheduler_),
+      window_manager_([this]() { frame_scheduler_.request(FrameScheduler::Clock::now()); }),
+      screen_window_(window_manager_, *this),
+      scrollbar_(presentation, screen_window_),
       scrollbar_timer_([this]() { scrollbar_timed_out(); }),
       autoscroll_timer_([this]() { autoscroll_due(); })
 {
+  window_manager_.set_default_focus(screen_window_);
+  // Showing and focusing the screen window requested a frame; nothing is painted until something else requests one.
+  frame_scheduler_.discard_pending();
+}
+
+RuntimeRenderer::ScreenWindow::ScreenWindow(TuiWindowManager& manager, RuntimeRenderer& renderer)
+    : TuiWindowBase(manager, TuiWindowPlacement::Tiled), renderer_(renderer)
+{
+  show();
+}
+
+void RuntimeRenderer::ScreenWindow::render()
+{
+  drawn_ = renderer_.draw_frame_cells();
+  cursor_visible_ = drawn_->cursor_visible;
+  terminal::Context& terminal_context = core::Application::instance().terminal_context();
+  outer_rectangle_changed({{0, 0}, {terminal_context.rows(), terminal_context.cols()}});
+}
+
+void RuntimeRenderer::ScreenWindow::stage()
+{
+  terminal::BasicWindow& window = core::Application::instance().terminal_context().stdscr();
+  window.leaveok(!(cursor_visible_ && has_focus()));
+  window.stage();
+}
+
+void RuntimeRenderer::ScreenWindow::touch()
+{
+  core::Application::instance().terminal_context().stdscr().touchwin();
+}
+
+bool RuntimeRenderer::ScreenWindow::write_direct_output()
+{
+  if (!drawn_)
+    return true;
+  bool const succeeded = detail::write_screen_direct_output(std::move(*drawn_), renderer_.screen_row_cache_);
+  drawn_.reset();
+  return succeeded;
 }
 
 void RuntimeRenderer::scrollbar_timed_out()
@@ -170,7 +206,7 @@ void RuntimeRenderer::autoscroll_due()
   auto const authority_ready = prepare_transcript_selection_authority();
   auto const before = transcript_.scroll_offset();
   if (transcript_.service_autoscroll(transcript_layout_cache_, authority_ready))
-    frame_scheduler_.request(FrameRenderKind::Full, FrameScheduler::Clock::now());
+    request_render();
   if (transcript_.scroll_offset() != before)
     transcript_scrolled();
 }
@@ -196,7 +232,7 @@ void RuntimeRenderer::scroll_transcript(std::ptrdiff_t rows)
     transcript_.scroll_up(static_cast<std::size_t>(rows), maximum);
   else
     transcript_.scroll_down(static_cast<std::size_t>(-(rows + 1)) + 1, maximum);
-  frame_scheduler_.request(FrameRenderKind::Full, std::chrono::steady_clock::now());
+  request_render();
   transcript_scrolled();
 }
 
@@ -354,7 +390,7 @@ TranscriptSelectionMouseResult RuntimeRenderer::handle_transcript_selection_mous
   auto const result = transcript_.handle_mouse(event, transcript_layout_cache_, toggle_tool, toggle_thinking);
   if (transcript_.scroll_offset() != before)
   {
-    frame_scheduler_.request(FrameRenderKind::Full, std::chrono::steady_clock::now());
+    request_render();
     transcript_scrolled();
   }
   return result;
@@ -419,7 +455,7 @@ void RuntimeRenderer::render()
 {
   if (frame_scheduler_.failed())
     return;
-  frame_scheduler_.request(FrameRenderKind::Full, std::chrono::steady_clock::now());
+  request_render();
   pending_thaw_ = true;
   // Paint in the next turn of the event loop, without waiting for the frame deadline.
   frame_scheduler_.expedite();
@@ -429,19 +465,27 @@ bool RuntimeRenderer::paint_for_handoff()
 {
   if (frame_scheduler_.failed())
     return false;
+  // This paint replaces the pending frame, if any.
+  screen_window_.mark_content_dirty();
   frame_scheduler_.discard_pending();
   pending_thaw_ = false;
-  auto const succeeded = render_full(false);
+  return paint_frame(false);
+}
+
+bool RuntimeRenderer::paint_frame(bool freeze_transcript_layout)
+{
+  freeze_transcript_layout_ = freeze_transcript_layout;
+  auto const succeeded = window_manager_.paint_frame();
   frame_scheduler_.paint_completed(std::chrono::steady_clock::now(), succeeded);
   if (!succeeded)
     stop_after_paint_failure();
   return succeeded;
 }
 
-bool RuntimeRenderer::render_full(bool freeze_transcript_layout)
+detail::DrawnScreen RuntimeRenderer::draw_frame_cells()
 {
+  bool const freeze_transcript_layout = freeze_transcript_layout_;
   auto const& snapshot = presentation_.screen();
-  bool wrote = false;
   {
     // Update editor, scroll, and output-count data before computing geometry. The new-output badge must
     // reserve its row even when the preceding stream update was not painted.
@@ -502,15 +546,15 @@ bool RuntimeRenderer::render_full(bool freeze_transcript_layout)
                                       : freeze_detached_viewport ? TranscriptSelectionProjection::Frozen
                                                                  : TranscriptSelectionProjection::Live;
     transcript_.publish_selection(transcript_layout_cache_, selection_projection);
-    wrote = detail::draw_screen_cached(snapshot, completion_cache_, snapshot.file_references_generation, transcript_layout_cache_,
-                                       snapshot.transcript_generation, screen_row_cache_, freeze_detached_viewport, freeze_modal_transcript_layout);
+    return detail::draw_screen_cells(snapshot, completion_cache_, snapshot.file_references_generation, transcript_layout_cache_, snapshot.transcript_generation,
+                                     screen_row_cache_, freeze_detached_viewport, freeze_modal_transcript_layout);
   }
-  return wrote;
 }
 
-void RuntimeRenderer::request_render(FrameRenderKind kind)
+void RuntimeRenderer::request_render()
 {
-  frame_scheduler_.request(kind, std::chrono::steady_clock::now());
+  // Every frame request goes through the screen window: it redraws the whole frame (minimizing the rows written).
+  screen_window_.mark_content_dirty();
 }
 
 void RuntimeRenderer::paint_ready_frame()
@@ -519,40 +563,20 @@ void RuntimeRenderer::paint_ready_frame()
     return;
   // An urgent render keeps its existing end-of-batch priority. Ordinary
   // requests become paintable by time, without another timer-dispatch turn.
-  auto const kind = pending_thaw_ ? frame_scheduler_.take_pending() : frame_scheduler_.take_due(std::chrono::steady_clock::now());
-  if (kind == FrameRenderKind::None)
+  auto const due = pending_thaw_ ? frame_scheduler_.take_pending() : frame_scheduler_.take_due(std::chrono::steady_clock::now());
+  if (!due)
     return;
   auto const freeze_transcript_layout = !std::exchange(pending_thaw_, false);
+  if (terminal_context_)
+    terminal_context_->apply_cursor_settings(presentation_.screen().cursor);
   // The frame was consumed (stopping its timer) before terminal output, so a later invalidation starts a fresh
   // pending frame; then latch failure.
-  auto const succeeded = paint(kind, freeze_transcript_layout);
-  frame_scheduler_.paint_completed(std::chrono::steady_clock::now(), succeeded);
-  if (!succeeded)
-    stop_after_paint_failure();
+  static_cast<void>(paint_frame(freeze_transcript_layout));
 }
 
 bool RuntimeRenderer::render_failed() const
 {
   return frame_scheduler_.failed();
-}
-
-bool RuntimeRenderer::paint(FrameRenderKind kind, bool freeze_transcript_layout)
-{
-  if (terminal_context_)
-    terminal_context_->apply_cursor_settings(presentation_.screen().cursor);
-  if (kind == FrameRenderKind::Full)
-    return render_full(freeze_transcript_layout);
-
-  auto const& snapshot = presentation_.screen();
-  bool wrote = false;
-  {
-    if (snapshot.permission_prompt || snapshot.question_prompt || snapshot.command_output || snapshot.select_list || snapshot.subagent_inspector ||
-        snapshot.sidebar_drawer_visible || !snapshot.processing)
-      return true;
-    wrote = detail::draw_processing_footer_cached(snapshot, completion_cache_, snapshot.file_references_generation, transcript_layout_cache_,
-                                                  snapshot.transcript_generation, screen_row_cache_);
-  }
-  return wrote;
 }
 
 }  // namespace ava::tui

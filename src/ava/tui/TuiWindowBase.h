@@ -5,6 +5,7 @@
 #include "ava/tui/TuiInputDispatcher.h"
 #include "ava/tui/terminal/Rectangle.h"
 
+#include <cstddef>
 #include <optional>
 
 namespace ava::tui {
@@ -21,6 +22,19 @@ enum class TuiWindowPlacement
   Tiled,
   // Drawn over everything else, for example a centered modal; it is staged after the windows below it.
   Overlay
+};
+
+// The room that a column of TuiWindowManager offers to one of its windows (see TuiWindowManager::add_column).
+struct TuiStackSlot
+{
+  terminal::Position bottom_left;       // The left-most column of the slot, and the row just below it.
+  terminal::columns_t width;            // The width that the window must have.
+  uint32_t available_height;            // The number of rows between the top of the column and bottom_left; at least one.
+  bool fill;                            // True iff the window must use all available_height rows: it is the top-most shown window.
+
+  friend bool operator==(TuiStackSlot const&, TuiStackSlot const&) = default;
+
+  AVA_DEBUG_PRINT_MEMBERS_ON
 };
 
 // TuiWindowBase
@@ -47,6 +61,9 @@ class TuiWindowBase
   bool content_dirty_{false};                   // render() must be called before the next stage.
   bool needs_stage_{false};                     // stage() must be called in the next frame.
   bool needs_touch_{false};                     // touch() must be called before the next stage: the window was re-exposed.
+  std::optional<std::size_t> column_;           // The index of the column of the manager that this window is stacked in, if any.
+  std::optional<TuiStackSlot> stack_slot_;      // The slot of the last layout of that column.
+  bool squeezed_out_{false};                    // True iff the last layout of that column had no rows left for this window.
 
   // The manager reads and clears the flags above and calls the private virtual functions below.
   friend class TuiWindowManager;
@@ -60,9 +77,12 @@ class TuiWindowBase
 
   // Update the cached outer rectangle after the window was created, moved or resized.
   //
-  // The manager then re-runs the layout in the next frame, and exposes what this window no longer covers if it is a
-  // visible overlay. The caller must still mark the window for staging.
+  // The manager then exposes what this window no longer covers if it is a visible overlay.
+  // The caller must still mark the window for staging.
   void outer_rectangle_changed(terminal::Rectangle outer_rectangle);
+
+  // Return the slot that this window must fit in, or nothing if it is not stacked in a column.
+  std::optional<TuiStackSlot> const& stack_slot() const { return stack_slot_; }
 
  public:
   // Unregister from the manager.
@@ -98,10 +118,21 @@ class TuiWindowBase
   bool has_focus() const;
 
  private:
-  // Called by the manager in a frame, before staging, when content_dirty_ was set:
-  // bring the ncurses window or pad up to date with the content of this object.
+  // Called by the manager in a frame, before staging, when content_dirty_ was set (or, for a window in a column,
+  // when the width of its slot changed): bring the ncurses window or pad up to date with the content of this object.
   // This may change the size of the window, in which case it must call outer_rectangle_changed.
+  //
+  // A window in a column that determines its own height (like TuiWindowPad::regenerate) should place itself in
+  // stack_slot(): with its bottom-left corner at bottom_left, `width` wide, and a height of at most available_height rows;
+  // exactly available_height if `fill` is set. Otherwise the manager calls move_to_slot() after render().
   virtual void render() = 0;
+
+  // Called by the manager when the slot of this window in its column changed but its content and width did not, and
+  // after a render() that did not place the window in its slot: move and/or resize the window to fit stack_slot()
+  // (as described for render()) without regenerating its content. The default calls render().
+  //
+  // A window that can not get a height of at most available_height rows is squeezed out of the column for this frame.
+  virtual void move_to_slot() { render(); }
 
   // Called by the manager in a frame, in z-order: copy the changed part of the ncurses window(s) to the virtual screen
   // (BasicWindow::stage or WindowPad::stage). Must not call doupdate.
@@ -116,6 +147,12 @@ class TuiWindowBase
 
   // Return true iff the terminal cursor must be visible while this window has the focus.
   virtual bool shows_cursor() const { return false; }
+
+  // Called by the manager after the doupdate of every frame in which this window is visible: write what ncurses can not
+  // draw (for example OSC hyperlinks and terminal graphics) directly to the terminal, and flush it.
+  //
+  // Return false when writing to the terminal failed; the default writes nothing and returns true.
+  virtual bool write_direct_output() { return true; }
 
   // Handle a keyboard event while this window has the focus.
   // Return TuiInputOutcome::Pass to let the session-level handlers have it.

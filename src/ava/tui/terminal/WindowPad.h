@@ -30,14 +30,20 @@ class WindowPad : public WindowBorder, public Pad
   void generate(bool has_cursor, bool blank_line_between_block_rows)
   {
     generate_surface(has_cursor, blank_line_between_block_rows);
+    set_height(content_window_height());
+  }
 
+  // Return the height (margin included) that the window needs to show the grapheme surface of the last generate_surface
+  // call, at most config::max_composer_viewport_height viewport rows, plus a row for the cursor if needed.
+  uint32_t content_window_height() const
+  {
     uint32_t window_height = std::min(std::max(1U, content_rows_), config::max_composer_viewport_height) + border_.margin().height();
 
     // Make room for the cursor if the last line spans the full width and the window can grow.
-    if (has_cursor && last_line_is_full_ && window_height < config::max_composer_viewport_height)
+    if (has_cursor_ && last_line_is_full_ && window_height < config::max_composer_viewport_height)
       ++window_height;
 
-    set_height(window_height);
+    return window_height;
   }
 
   // Regenerate the grapheme surface from the current content, fitted to the viewport width, without changing the height

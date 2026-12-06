@@ -173,7 +173,7 @@ void test_window_relocate_moves_writable_area()
 void test_window_pad_set_height_keeps_bottom_left()
 {
   terminal::Margin const margin{.top = 1, .bottom = 1, .left = 1, .right = 1};
-  terminal::WindowPad window_pad(20, {15, 3}, terminal::Rendition{{}}, terminal::Border{margin, terminal::ColorPair{}});
+  TestWindowPad window_pad(20, {15, 3}, terminal::Rendition{{}}, terminal::Border{margin, terminal::ColorPair{}});
   expect(!window_pad.is_placed(), "a WindowPad must not have an outer window before the first set_height");
 
   // Read the single character at `pos` of the outer window.

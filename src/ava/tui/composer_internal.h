@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ava::tui {
@@ -331,6 +332,24 @@ struct ScreenRowCache
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
 
+// The result of draw_screen_cells: what write_screen_direct_output needs after the next doupdate.
+struct DrawnScreen
+{
+  bool cursor_visible = false;                                          // True iff the input cursor must be visible.
+  std::size_t cursor_row = 0;                                           // The screen position of the input cursor, within the terminal.
+  std::size_t cursor_column = 0;
+  bool invalidate = false;                                              // True iff every row was drawn (the cache did not match).
+  std::vector<std::pair<std::size_t, std::string>> osc_overlay_lines;   // Changed rows with OSC sequences, to be written directly.
+  std::vector<TerminalGraphicOverlay> graphics;                         // The terminal graphics of the frame.
+  std::vector<std::string> surfaces;                                    // The surface of every row, for screen_cache.
+  std::string style_key;                                                // The style that the rows were drawn with.
+  std::size_t width = 0;                                                // The size of the screen that was drawn.
+  std::size_t height = 0;
+
+  // The rows contain message bodies.
+  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+};
+
 void mark_screen_row_dirty(ScreenRowCache& screen_cache, std::size_t row);
 [[nodiscard]] std::vector<std::size_t> changed_screen_rows(std::vector<std::string> const& previous, std::vector<std::string> const& current,
                                                            std::vector<bool> const& dirty_rows, bool invalidate);
@@ -538,11 +557,24 @@ inline void refresh_transcript_layout_cache(TranscriptLayoutCache& cache, std::v
 [[nodiscard]] std::optional<std::size_t> path_completion_palette_selection_for_screen_position_cached(ComposerSnapshot const& snapshot, std::size_t row,
                                                                                                       std::size_t column, CompletionMatchCache& cache,
                                                                                                       std::size_t source_revision);
+// Draw the rows of the screen of `snapshot` that changed since `screen_cache` was last committed into stdscr, and move the
+// stdscr cursor to the input cursor if that is visible. Nothing is staged and nothing is sent to the terminal.
+//
+// The other parameters are as for render_composer_frame_cached. Pass the result to write_screen_direct_output after the
+// next doupdate.
+[[nodiscard]] DrawnScreen draw_screen_cells(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
+                                            TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation, ScreenRowCache const& screen_cache,
+                                            bool freeze_transcript_layout = false, bool allow_frozen_width_mismatch = false);
+// Write the output of `drawn` that ncurses can not draw (OSC sequences and terminal graphics) directly to the terminal,
+// flush it, and commit `drawn` to `screen_cache`. Call this after the doupdate that followed draw_screen_cells.
+//
+// Returns false when writing to the terminal failed; `screen_cache` is then invalidated.
+[[nodiscard]] bool write_screen_direct_output(DrawnScreen&& drawn, ScreenRowCache& screen_cache);
+// Draw the screen of `snapshot` completely: draw_screen_cells, set the cursor visibility, stage stdscr, doupdate and
+// write_screen_direct_output. Returns false when writing to the terminal failed.
 [[nodiscard]] bool draw_screen_cached(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
                                       TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation, ScreenRowCache& screen_cache,
                                       bool freeze_transcript_layout = false, bool allow_frozen_width_mismatch = false);
-[[nodiscard]] bool draw_processing_footer_cached(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
-                                                 TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation, ScreenRowCache& screen_cache);
 void clear_composer_terminal_graphics(terminal::Context& terminal_context) noexcept;
 
 [[nodiscard]] std::size_t composer_input_prefix_columns(bool first_line);

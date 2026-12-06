@@ -31,6 +31,9 @@ class TuiWindow : public TuiWindowBase, public terminal::Window
   void stage() override;
   // Touch the outer window and the writable area.
   void touch() override;
+  // Move the window to the bottom of its stack slot. A TuiWindow keeps its size: its width must equal that of the slot,
+  // it can not be the window that fills the slot, and it is squeezed out when the slot is too low.
+  void move_to_slot() override;
 
  public:
   AVA_DEBUG_PRINT_MEMBERS_ON

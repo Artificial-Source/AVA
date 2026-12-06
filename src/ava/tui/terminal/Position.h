@@ -41,6 +41,8 @@ class Position
   uint32_t row() const { return row_; }
   uint32_t col() const { return col_; }
 
+  friend bool operator==(Position const&, Position const&) = default;
+
   Position operator+(Margin margin) const
   {
     return {row_ + margin.top, col_ + margin.left};

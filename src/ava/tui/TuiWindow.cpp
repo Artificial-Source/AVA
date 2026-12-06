@@ -13,8 +13,7 @@ TuiWindow::TuiWindow(TuiWindowManager& manager, TuiWindowPlacement placement, st
 void TuiWindow::place(terminal::Position outer_top_left)
 {
   // A layout typically places every window each time: do nothing if the window does not move.
-  terminal::Position const current = outer_rectangle().top_left();
-  if (current.row() == outer_top_left.row() && current.col() == outer_top_left.col())
+  if (outer_rectangle().top_left() == outer_top_left)
     return;
   terminal::Window::relocate(outer_top_left);
   outer_rectangle_changed({outer_top_left, outer_window().getmaxyx()});
@@ -27,6 +26,18 @@ void TuiWindow::stage()
 {
   terminal::InnerWindow::leaveok(!has_focus());
   terminal::Window::stage();
+}
+
+void TuiWindow::move_to_slot()
+{
+  // The manager only calls this for a window in a column.
+  TuiStackSlot const& slot = *stack_slot();
+  uint32_t const height = outer_rectangle().size().height();
+  // The manager squeezes the window out if it does not fit; it can not be placed above the column.
+  if (height > slot.available_height)
+    return;
+  terminal::Position bottom_left = slot.bottom_left;
+  place(bottom_left - terminal::PositionOffset{height, 0});
 }
 
 void TuiWindow::touch()

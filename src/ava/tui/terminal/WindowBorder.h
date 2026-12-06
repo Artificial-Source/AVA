@@ -28,9 +28,9 @@ class WindowBorder
   DelayedInitializationData data_;      // Data used to construct outer_window_ once set_height is being called.
   BasicWindow outer_window_;            // The margin-inclusive parent, or an empty wrapper when the margin is empty.
   Border border_;                       // The immutable (except for the lhs color) border and margin configuration.
-  bool need_border_stage_ = false;    // True iff the outer window (with the border) must be staged before the writable area.
+  bool need_border_stage_ = false;      // True iff the outer window (with the border) must be staged before the writable area.
 
- public:
+ protected:
   // Construct a Window of `size` at screen position `pos`, using the immutable margin and styling in `border`.
   // `rendition` is used to clear the whole window, including the margin, before drawing the one-character border around
   // the window.
@@ -52,6 +52,9 @@ class WindowBorder
   //
   // Calling this on a Window with an empty margin is a programming error because no separate outer window exists.
   void draw_border();
+
+  // Change the width of the outer window to `window_width` the next time set_height is called.
+  void set_window_width(columns_t window_width) { data_.window_width_ = window_width; }
 
   // Set or change the height of the outer window to `window_height`, keeping its bottom-left corner in the same place.
   //

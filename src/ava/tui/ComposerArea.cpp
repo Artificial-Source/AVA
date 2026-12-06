@@ -34,9 +34,7 @@ ComposerArea::ComposerArea(TuiWindowManager& manager, terminal::columns_t width,
 
 void ComposerArea::render()
 {
-  generate(true, true);
-  build_pad();
-  sync_outer_rectangle();
+  regenerate(true, true);
 }
 
 } // namespace ava::tui

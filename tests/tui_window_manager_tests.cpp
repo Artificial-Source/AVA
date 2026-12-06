@@ -5,6 +5,8 @@
 #include "ava/tui/TuiWindowManager.h"
 #include "ava/tui/terminal.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -14,6 +16,7 @@ namespace {
 
 using ava::tui::InputEvent;
 using ava::tui::TuiInputOutcome;
+using ava::tui::TuiStackSlot;
 using ava::tui::TuiWindowBase;
 using ava::tui::TuiWindowManager;
 using ava::tui::TuiWindowPlacement;
@@ -44,15 +47,8 @@ class FakeWindow final : public TuiWindowBase
     outer_rectangle_changed(outer_rectangle);
   }
 
-  // Move or resize this window, as a layout would.
-  void move_to(Rectangle outer_rectangle)
-  {
-    outer_rectangle_changed(outer_rectangle);
-    mark_needs_stage();
-  }
-
-  // When set, the next render() changes the outer rectangle to this value (like the composer growing in generate).
-  std::optional<Rectangle> rectangle_after_render;
+  // The height that the content of this window needs when it is stacked in a column and does not fill it.
+  uint32_t content_height = 1;
   // The local position passed to the last handle_mouse call.
   std::optional<Position> last_local;
 
@@ -62,8 +58,21 @@ class FakeWindow final : public TuiWindowBase
   void render() override
   {
     log_.push_back(name_ + ".render");
-    if (rectangle_after_render)
-      outer_rectangle_changed(*std::exchange(rectangle_after_render, std::nullopt));
+    // Like TuiWindowPad, a fake window determines its own height when rendered.
+    if (stack_slot())
+      fit_in_slot();
+  }
+  void move_to_slot() override
+  {
+    log_.push_back(name_ + ".move");
+    fit_in_slot();
+  }
+  // Place this window in its stack slot, as described for TuiWindowBase::render.
+  void fit_in_slot()
+  {
+    TuiStackSlot const& slot = *stack_slot();
+    uint32_t const height = slot.fill ? slot.available_height : std::min(content_height, slot.available_height);
+    outer_rectangle_changed({{slot.bottom_left.row() - height, slot.bottom_left.col()}, {height, slot.width}});
   }
   void stage() override { log_.push_back(name_ + ".stage"); }
   void touch() override { log_.push_back(name_ + ".touch"); }
@@ -94,7 +103,7 @@ InputEvent make_event(Key key, std::size_t row = 0, std::size_t column = 0)
 void test_hit_testing_follows_z_order()
 {
   Log log;
-  TuiWindowManager manager({}, {});
+  TuiWindowManager manager(nullptr);
   FakeWindow transcript("transcript", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {20, 80}});
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
   FakeWindow modal("modal", log, manager, TuiWindowPlacement::Overlay, {{5, 10}, {6, 40}}, 10);
@@ -114,7 +123,7 @@ void test_hit_testing_follows_z_order()
 void test_focus_follows_modal_priority()
 {
   Log log;
-  TuiWindowManager manager({}, {});
+  TuiWindowManager manager(nullptr);
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
   FakeWindow prompt("prompt", log, manager, TuiWindowPlacement::Tiled, {{16, 0}, {4, 80}}, 20);
   FakeWindow settings("settings", log, manager, TuiWindowPlacement::Overlay, {{2, 10}, {10, 60}}, 10);
@@ -139,13 +148,13 @@ void test_focus_follows_modal_priority()
          "hiding the modals must return the focus step by step to the default focus: got " + join(log));
 }
 
-// Verify that any number of marks before a frame cause one frame request, that hidden windows do not request frames,
-// and that a frame without remaining work does not request another one.
-void test_one_frame_request_per_frame()
+// Verify that every mark of a shown window requests a frame (coalescing them is up to request_frame), that hidden windows
+// do not request frames, and that a frame without remaining work does not request another one.
+void test_frame_requests()
 {
   Log log;
   int requests = 0;
-  TuiWindowManager manager([&]() { ++requests; }, {});
+  TuiWindowManager manager([&]() { ++requests; });
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
   FakeWindow hidden("hidden", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {20, 80}});
   manager.stage_frame();
@@ -157,11 +166,11 @@ void test_one_frame_request_per_frame()
   composer.mark_content_dirty();
   composer.mark_needs_stage();
   composer.mark_content_dirty();
-  expect(requests == 1, "showing and marking a window several times must request exactly one frame");
+  expect(requests == 4, "showing and every mark of a shown window must request a frame");
   manager.stage_frame();
-  expect(requests == 1, "a frame that leaves no work behind must not request another frame");
+  expect(requests == 4, "a frame that leaves no work behind must not request another frame");
   composer.mark_needs_stage();
-  expect(requests == 2, "the first mark after a frame must request a new frame");
+  expect(requests == 5, "a mark after a frame must request a new frame");
 }
 
 // Verify the phases of a frame: first render dirty windows, then stage in z-order (registration order within a layer),
@@ -169,7 +178,7 @@ void test_one_frame_request_per_frame()
 void test_frame_renders_then_stages_in_z_order()
 {
   Log log;
-  TuiWindowManager manager({}, {});
+  TuiWindowManager manager(nullptr);
   FakeWindow transcript("transcript", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {16, 80}});
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
   FakeWindow dock("dock", log, manager, TuiWindowPlacement::Tiled, {{16, 0}, {4, 80}});
@@ -199,7 +208,7 @@ void test_overlay_stays_on_top_and_reexposes()
 {
   Log log;
   int requests = 0;
-  TuiWindowManager manager([&]() { ++requests; }, {});
+  TuiWindowManager manager([&]() { ++requests; });
   FakeWindow transcript("transcript", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {20, 80}});
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
   transcript.show();
@@ -243,35 +252,73 @@ void test_overlay_stays_on_top_and_reexposes()
          "destroying a visible overlay must re-expose what it covered: got " + join(log));
 }
 
-// Verify that relayout is called once after a render changed a rectangle, and that moves made by relayout itself do not
-// cause another relayout.
-void test_relayout_after_rectangle_change()
+// Return true iff `window` has outer rectangle `rectangle`.
+bool is_at(TuiWindowBase const& window, Rectangle const& rectangle)
+{
+  return window.outer_rectangle() == rectangle;
+}
+
+// Verify that a column is laid out bottom-up: each shown window gets the rows above the windows below it, the top-most
+// takes the rest; a window is rendered when its content or width changed and only moved when its slot changed.
+// Also verify that windows without rows left are squeezed out and come back touched.
+void test_column_layout()
 {
   Log log;
-  int relayouts = 0;
-  FakeWindow* transcript_pointer = nullptr;
-  TuiWindowManager manager({}, [&]() {
-    ++relayouts;
-    log.push_back("relayout");
-    transcript_pointer->move_to({{0, 0}, {18, 80}});
-  });
-  FakeWindow transcript("transcript", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {20, 80}});
-  FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
-  transcript_pointer = &transcript;
-  transcript.show();
+  TuiWindowManager manager(nullptr);
+  FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {});
+  FakeWindow dock("dock", log, manager, TuiWindowPlacement::Tiled, {});
+  FakeWindow transcript("transcript", log, manager, TuiWindowPlacement::Tiled, {});
+  std::size_t const column = manager.add_column();
+  manager.push_to_column(column, composer);
+  manager.push_to_column(column, dock);
+  manager.push_to_column(column, transcript);
+  composer.content_height = 4;
+  dock.content_height = 3;
   composer.show();
+  dock.show();
+  transcript.show();
   manager.set_default_focus(composer);
+  manager.set_column_area(column, {{0, 0}, {24, 80}});
   manager.stage_frame();
-  relayouts = 0;
-  log.clear();
+  expect(log == Log{"composer.focus", "composer.render", "dock.render", "transcript.render", "dock.touch", "dock.stage", "transcript.touch", "transcript.stage",
+                    "composer.touch", "composer.stage"},
+         "the first layout must render every window bottom-up: got " + join(log));
+  expect(is_at(composer, {{20, 0}, {4, 80}}) && is_at(dock, {{17, 0}, {3, 80}}) && is_at(transcript, {{0, 0}, {17, 80}}),
+         "the windows must be stacked bottom-up, the top-most taking the remaining rows");
 
-  composer.rectangle_after_render = Rectangle{{18, 0}, {6, 80}};
+  log.clear();
+  composer.content_height = 6;
   composer.mark_content_dirty();
   manager.stage_frame();
-  expect(relayouts == 1 && log == Log{"composer.render", "relayout", "transcript.stage", "composer.stage"},
-         "a render that changes a rectangle must be followed by one relayout before staging: got " + join(log));
+  expect(log == Log{"composer.render", "dock.move", "transcript.move", "dock.stage", "transcript.stage", "composer.stage"},
+         "a growing window must move the windows above it without rendering them: got " + join(log));
+  expect(is_at(dock, {{15, 0}, {3, 80}}) && is_at(transcript, {{0, 0}, {15, 80}}), "the windows above a growing window must move up");
+
+  log.clear();
+  dock.hide();
   manager.stage_frame();
-  expect(relayouts == 1, "moves made by the relayout callback must not trigger another relayout");
+  expect(log == Log{"transcript.move", "transcript.stage", "composer.stage"} && is_at(transcript, {{0, 0}, {18, 80}}),
+         "the top-most window must take the rows of a hidden window: got " + join(log));
+
+  log.clear();
+  manager.set_column_area(column, {{0, 0}, {24, 60}});
+  manager.stage_frame();
+  expect(log == Log{"composer.render", "transcript.render", "transcript.stage", "composer.stage"},
+         "a column that changes width must render its windows: got " + join(log));
+
+  log.clear();
+  manager.set_column_area(column, {{0, 0}, {4, 60}});
+  manager.stage_frame();
+  expect(log == Log{"composer.move", "composer.stage"} && is_at(composer, {{0, 0}, {4, 60}}),
+         "a window must be limited to the available height: got " + join(log));
+  expect(manager.window_at({0, 0}) == &composer, "a window without rows left must be squeezed out of hit testing");
+
+  log.clear();
+  manager.set_column_area(column, {{0, 0}, {24, 60}});
+  manager.stage_frame();
+  expect(log == Log{"composer.move", "transcript.touch", "transcript.stage", "composer.stage"} && is_at(composer, {{18, 0}, {6, 60}}) &&
+             is_at(transcript, {{0, 0}, {18, 60}}),
+         "a squeezed window must regain its height, and a squeezed-out window must come back touched: got " + join(log));
 }
 
 // Verify input routing: keys to the focused window, wheel to the wheel target, clicks to the window under the pointer with
@@ -279,7 +326,7 @@ void test_relayout_after_rectangle_change()
 void test_input_routing()
 {
   Log log;
-  TuiWindowManager manager({}, {});
+  TuiWindowManager manager(nullptr);
   FakeWindow transcript("transcript", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {20, 80}});
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
   FakeWindow modal("modal", log, manager, TuiWindowPlacement::Overlay, {{5, 10}, {6, 40}}, 10);
@@ -317,9 +364,9 @@ void run_tui_window_manager_tests()
 {
   test_hit_testing_follows_z_order();
   test_focus_follows_modal_priority();
-  test_one_frame_request_per_frame();
+  test_frame_requests();
   test_frame_renders_then_stages_in_z_order();
   test_overlay_stays_on_top_and_reexposes();
-  test_relayout_after_rectangle_change();
+  test_column_layout();
   test_input_routing();
 }

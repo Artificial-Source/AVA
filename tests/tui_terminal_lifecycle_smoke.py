@@ -353,7 +353,8 @@ def run_case(
                 and KITTY_KEYBOARD_QUERY in output
                 and DEVICE_ATTRIBUTES_QUERY in output
                 and MODIFY_OTHER_KEYS_ENABLE in output
-                and (not forced_cursor or CURSOR_STEADY_BAR in output)
+                # The cursor is made visible after the first frame was drawn; the forced shape is reapplied then.
+                and (not forced_cursor or output.count(CURSOR_STEADY_BAR) >= 2)
             ),
             f"{case} synchronized startup",
         )

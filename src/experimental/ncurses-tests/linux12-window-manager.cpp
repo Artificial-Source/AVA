@@ -21,7 +21,8 @@ namespace {
 constexpr terminal::Color tui_background = 0x0a0a0a;
 constexpr terminal::Margin screen_margin = ComposerArea::screen_margin;
 
-// The transcript: a tiled pad with lorem ipsum paragraphs, scrolled to its end. Its height is dictated by the layout.
+// The transcript: a tiled pad with lorem ipsum paragraphs, scrolled to its end. It is the top-most window of the column
+// and therefore gets all rows that are left.
 class Transcript final : public TuiWindowPad
 {
  public:
@@ -34,12 +35,7 @@ class Transcript final : public TuiWindowPad
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
-  // Regenerate the pad at the current width; the layout must have placed this window before (build_pad uses its background).
-  void render() override
-  {
-    generate_surface(false, true);
-    build_pad();
-  }
+  void render() override { regenerate(false, true); }
 };
 
 // A tiled window with a border, docked directly above the composer.
@@ -99,6 +95,7 @@ struct Screen
   uint32_t const bottom;                // The row below the composer.
   terminal::columns_t const width;      // The width of every tiled window.
   TuiWindowManager manager;
+  std::size_t const column;             // The column with (bottom to top) the composer, the dock and the transcript.
   Transcript transcript;
   ComposerArea composer;
   Dock dock;
@@ -109,7 +106,8 @@ struct Screen
       : terminal_context(context),
         bottom(context.rows() - screen_margin.bottom),
         width(context.cols() - screen_margin.width()),
-        manager({}, [this]() { relayout(); }),
+        manager(nullptr),
+        column(manager.add_column()),
         transcript(manager, width, {bottom, screen_margin.left}, terminal::Rendition{context.create_color_pair(0xb0b0b0, tui_background)}),
         composer(manager, width, {bottom, screen_margin.left}, 0xeeeeee, 0x1e1e1e, tui_background),
         dock(manager, width, terminal::Rendition{context.create_color_pair(0xffffff, 0x2a1e1e)}, context.create_color_pair(0xffff00, 0x2a1e1e)),
@@ -118,19 +116,10 @@ struct Screen
   {
     // Keep the end of the composer content, where its cursor is, in view.
     composer.set_scroll_position(terminal::ScrollPosition::end);
-  }
-
-  // Stack the tiled windows bottom-up: the composer (whose height follows from its content), the dock if shown,
-  // and give the remaining rows to the transcript.
-  void relayout()
-  {
-    uint32_t top_of_stack = composer.is_placed() ? composer.outer_rectangle().top_left().row() : bottom;
-    if (dock.is_shown())
-    {
-      top_of_stack -= Dock::height;
-      dock.place({top_of_stack, screen_margin.left});
-    }
-    transcript.place(top_of_stack, {top_of_stack, screen_margin.left});
+    manager.push_to_column(column, composer);
+    manager.push_to_column(column, dock);
+    manager.push_to_column(column, transcript);
+    manager.set_column_area(column, {{0, screen_margin.left}, {bottom, width}});
   }
 
   void append_paragraph_to_composer()
@@ -176,8 +165,6 @@ int main()
     screen.transcript.append(make_lorem_ipsum_paragraph(terminal_context, paragraph_number));
   screen.append_paragraph_to_composer();
 
-  // The transcript must be placed before its first render (build_pad uses the background of its outer window).
-  screen.relayout();
   screen.transcript.mark_content_dirty();
   screen.dock.mark_content_dirty();
   screen.modal.mark_content_dirty();
@@ -186,7 +173,7 @@ int main()
   screen.dock.show();
   screen.manager.set_default_focus(screen.composer);
   screen.manager.set_wheel_target(screen.transcript);
-  screen.manager.paint_frame();
+  static_cast<void>(screen.manager.paint_frame());
 
   for (;;)
   {
@@ -199,6 +186,6 @@ int main()
       screen.dock.is_shown() ? screen.dock.hide() : screen.dock.show();
     else if (key == 'm')
       screen.modal.is_shown() ? screen.modal.hide() : screen.modal.show();
-    screen.manager.paint_frame();
+    static_cast<void>(screen.manager.paint_frame());
   }
 }

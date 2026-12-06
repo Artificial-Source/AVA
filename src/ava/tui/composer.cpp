@@ -2375,22 +2375,23 @@ void detail::clear_composer_terminal_graphics(terminal::Context& terminal_contex
   terminal_context.flush_raw();
 }
 
-bool detail::draw_screen_cached(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
-                                TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation, ScreenRowCache& screen_cache,
-                                bool freeze_transcript_layout, bool allow_frozen_width_mismatch)
+detail::DrawnScreen detail::draw_screen_cells(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
+                                              TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation, ScreenRowCache const& screen_cache,
+                                              bool freeze_transcript_layout, bool allow_frozen_width_mismatch)
 {
   auto& terminal_context = core::Application::instance().terminal_context();
   auto& window = terminal_context.stdscr();
   auto const terminal_rows = terminal_context.rows();
   auto const terminal_cols = terminal_context.cols();
-  auto& active_image_ids = active_kitty_image_ids();
-  auto const width = std::max<std::size_t>(detail::kMinWidth, snapshot.width);
-  auto const height = std::max<std::size_t>(detail::kMinHeight, snapshot.height);
+  DrawnScreen drawn;
+  drawn.width = std::max<std::size_t>(detail::kMinWidth, snapshot.width);
+  drawn.height = std::max<std::size_t>(detail::kMinHeight, snapshot.height);
   auto const theme = active_tui_theme();
-  auto const style_key = theme.name + "|" + theme.badge + "|" + theme.revision + "|" + (tui_plain_output() ? "plain" : "styled") + "|" +
-                         (terminal_context.has_colors() ? "colors" : "mono");
-  auto const invalidate = !screen_cache.valid || screen_cache.width != width || screen_cache.height != height || screen_cache.style_key != style_key;
-  if (invalidate)
+  drawn.style_key = theme.name + "|" + theme.badge + "|" + theme.revision + "|" + (tui_plain_output() ? "plain" : "styled") + "|" +
+                    (terminal_context.has_colors() ? "colors" : "mono");
+  drawn.invalidate =
+      !screen_cache.valid || screen_cache.width != drawn.width || screen_cache.height != drawn.height || screen_cache.style_key != drawn.style_key;
+  if (drawn.invalidate)
   {
     auto const rendition = rendition_for(TerminalStyle{});
     window.set_background(terminal::ComplexChar{terminal::GraphemeCluster{L" "}, rendition});
@@ -2399,47 +2400,47 @@ bool detail::draw_screen_cached(ComposerSnapshot const& snapshot, CompletionMatc
   auto frame = detail::render_composer_frame_cached(snapshot, completion_cache, source_revision, &transcript_cache, transcript_generation, true, true,
                                                     freeze_transcript_layout, allow_frozen_width_mismatch);
   auto const& lines = frame.lines;
-  std::vector<std::string> surfaces;
-  surfaces.reserve(lines.size());
+  drawn.surfaces.reserve(lines.size());
   for (auto const& line : lines)
-    surfaces.push_back(detail::screen_surface_line(line, width));
-  auto const changed_rows = detail::changed_screen_rows(screen_cache.surfaces, surfaces, screen_cache.dirty_rows, invalidate);
+    drawn.surfaces.push_back(detail::screen_surface_line(line, drawn.width));
+  auto const changed_rows = detail::changed_screen_rows(screen_cache.surfaces, drawn.surfaces, screen_cache.dirty_rows, drawn.invalidate);
 
-  auto const cursor_visible = !snapshot.permission_prompt && !snapshot.question_prompt && !snapshot.command_output && !snapshot.plugin_ui_modal &&
-                              !snapshot.select_list && !snapshot.subagent_inspector && !sidebar_drawer_active(snapshot);
-  if (!cursor_visible)
-    terminal_context.set_cursor_visible(false);
-  window.leaveok(!cursor_visible);
+  drawn.cursor_visible = !snapshot.permission_prompt && !snapshot.question_prompt && !snapshot.command_output && !snapshot.plugin_ui_modal &&
+                         !snapshot.select_list && !snapshot.subagent_inspector && !sidebar_drawer_active(snapshot);
 
-  std::vector<std::pair<std::size_t, std::string>> osc_overlay_lines;
   for (auto const index : changed_rows)
   {
     if (index > static_cast<std::size_t>(terminal_rows > 0 ? terminal_rows - 1 : 0))
       break;
     window.move({static_cast<uint32_t>(index), 0});
-    auto const surface_line = index < surfaces.size() ? surfaces[index] : detail::screen_surface_line("", width);
+    auto const surface_line = index < drawn.surfaces.size() ? drawn.surfaces[index] : detail::screen_surface_line("", drawn.width);
     if (line_contains_osc_sequence(surface_line))
-      osc_overlay_lines.emplace_back(index, surface_line);
+      drawn.osc_overlay_lines.emplace_back(index, surface_line);
     draw_styled_line(surface_line, false);
   }
 
   auto cursor = input_cursor_placement(snapshot, lines.size(), canvas.content_width);
   cursor.column += canvas.left;
-  if (cursor_visible)
-  {
-    window.move({static_cast<uint32_t>(std::min<std::size_t>(cursor.row, terminal_rows > 0 ? terminal_rows - 1 : 0)),
-                 static_cast<uint32_t>(std::min<std::size_t>(cursor.column, terminal_cols > 0 ? terminal_cols - 1 : 0))});
-    terminal_context.set_cursor_visible(true);
-  }
+  drawn.cursor_row = std::min<std::size_t>(cursor.row, terminal_rows > 0 ? terminal_rows - 1 : 0);
+  drawn.cursor_column = std::min<std::size_t>(cursor.column, terminal_cols > 0 ? terminal_cols - 1 : 0);
+  if (drawn.cursor_visible)
+    window.move({static_cast<uint32_t>(drawn.cursor_row), static_cast<uint32_t>(drawn.cursor_column)});
+  drawn.graphics = std::move(frame.graphics);
+  return drawn;
+}
 
+bool detail::write_screen_direct_output(DrawnScreen&& drawn, ScreenRowCache& screen_cache)
+{
+  auto& terminal_context = core::Application::instance().terminal_context();
+  auto const terminal_rows = terminal_context.rows();
+  auto const terminal_cols = terminal_context.cols();
+  auto& active_image_ids = active_kitty_image_ids();
   auto fail_screen_draw = [&]() -> bool {
     screen_cache.valid = false;
     return false;
   };
-  window.stage();
-  terminal_context.doupdate();
   bool wrote_direct_sequences = false;
-  for (auto const& [row, line] : osc_overlay_lines)
+  for (auto const& [row, line] : drawn.osc_overlay_lines)
   {
     if (row >= static_cast<std::size_t>(terminal_rows))
       continue;
@@ -2451,12 +2452,12 @@ bool detail::draw_screen_cached(ComposerSnapshot const& snapshot, CompletionMatc
     wrote_direct_sequences = true;
   }
   std::vector<std::size_t> current_kitty_image_ids;
-  for (auto const& graphic : frame.graphics)
+  for (auto const& graphic : drawn.graphics)
   {
     if (graphic.protocol == TerminalImageProtocol::Kitty && graphic.image_id)
       current_kitty_image_ids.push_back(*graphic.image_id);
   }
-  auto const graphics_changed = invalidate || !terminal_graphics_equal(screen_cache.graphics, frame.graphics);
+  auto const graphics_changed = drawn.invalidate || !terminal_graphics_equal(screen_cache.graphics, drawn.graphics);
   if (graphics_changed)
   {
     for (auto const image_id : active_image_ids)
@@ -2468,7 +2469,7 @@ bool detail::draw_screen_cached(ComposerSnapshot const& snapshot, CompletionMatc
         return fail_screen_draw();
       wrote_direct_sequences = true;
     }
-    for (auto const& graphic : frame.graphics)
+    for (auto const& graphic : drawn.graphics)
     {
       if (graphic.sequence.empty() || graphic.row >= static_cast<std::size_t>(terminal_rows))
         continue;
@@ -2486,57 +2487,38 @@ bool detail::draw_screen_cached(ComposerSnapshot const& snapshot, CompletionMatc
       wrote_direct_sequences = true;
     }
   }
-  if (wrote_direct_sequences && cursor_visible)
+  if (wrote_direct_sequences && drawn.cursor_visible)
   {
-    auto const row = std::min<std::size_t>(cursor.row, terminal_rows > 0 ? terminal_rows - 1 : 0);
-    auto const column = std::min<std::size_t>(cursor.column, terminal_cols > 0 ? terminal_cols - 1 : 0);
-    auto const move = "\x1b[" + std::to_string(row + 1) + ";" + std::to_string(column + 1) + "H";
+    auto const move = "\x1b[" + std::to_string(drawn.cursor_row + 1) + ";" + std::to_string(drawn.cursor_column + 1) + "H";
     if (!terminal_context.write_raw_sequence(move, false))
       return fail_screen_draw();
   }
   if (!terminal_context.flush_raw())
     return fail_screen_draw();
   active_image_ids = std::move(current_kitty_image_ids);
-  screen_cache.surfaces = std::move(surfaces);
+  screen_cache.surfaces = std::move(drawn.surfaces);
   screen_cache.dirty_rows.assign(screen_cache.surfaces.size(), false);
-  screen_cache.graphics = std::move(frame.graphics);
-  screen_cache.style_key = style_key;
-  screen_cache.width = width;
-  screen_cache.height = height;
+  screen_cache.graphics = std::move(drawn.graphics);
+  screen_cache.style_key = std::move(drawn.style_key);
+  screen_cache.width = drawn.width;
+  screen_cache.height = drawn.height;
   screen_cache.valid = true;
   return true;
 }
 
-bool detail::draw_processing_footer_cached(ComposerSnapshot const& snapshot, CompletionMatchCache& /*completion_cache*/, std::size_t /*source_revision*/,
-                                           TranscriptLayoutCache& /*transcript_cache*/, std::size_t /*transcript_generation*/, ScreenRowCache& screen_cache)
+bool detail::draw_screen_cached(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
+                                TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation, ScreenRowCache& screen_cache,
+                                bool freeze_transcript_layout, bool allow_frozen_width_mismatch)
 {
-  if (!snapshot.processing || snapshot.permission_prompt || snapshot.question_prompt || snapshot.command_output || snapshot.select_list ||
-      snapshot.subagent_inspector || sidebar_drawer_active(snapshot))
-    return false;
-
   auto& terminal_context = core::Application::instance().terminal_context();
   auto& window = terminal_context.stdscr();
-  auto const terminal_rows = terminal_context.rows();
-  auto const terminal_cols = terminal_context.cols();
-  auto const height = std::max<std::size_t>(detail::kMinHeight, snapshot.height);
-  auto const canvas = composer_canvas_layout(snapshot);
-  auto footer = detail::render_composer_footer_line(snapshot, canvas.content_width);
-  if (tui_plain_output())
-    footer = strip_sgr_sequences(footer);
-  auto const row = std::min<std::size_t>(height - 1, terminal_rows > 0 ? terminal_rows - 1 : 0);
-  window.move({static_cast<uint32_t>(row), static_cast<uint32_t>(canvas.left)});
-  // Do not clear past the main canvas: that would erase a visible sidebar on every tick.
-  draw_styled_line(footer, false);
-
-  auto cursor = input_cursor_placement(snapshot, height, canvas.content_width);
-  cursor.column += canvas.left;
-  window.move({static_cast<uint32_t>(std::min<std::size_t>(cursor.row, terminal_rows > 0 ? terminal_rows - 1 : 0)),
-               static_cast<uint32_t>(std::min<std::size_t>(cursor.column, terminal_cols > 0 ? terminal_cols - 1 : 0))});
-  window.leaveok(false);
+  auto drawn = draw_screen_cells(snapshot, completion_cache, source_revision, transcript_cache, transcript_generation, screen_cache, freeze_transcript_layout,
+                                 allow_frozen_width_mismatch);
+  terminal_context.set_cursor_visible(drawn.cursor_visible);
+  window.leaveok(!drawn.cursor_visible);
   window.stage();
   terminal_context.doupdate();
-  mark_screen_row_dirty(screen_cache, row);
-  return true;
+  return write_screen_direct_output(std::move(drawn), screen_cache);
 }
 
 bool draw_screen(ComposerSnapshot const& snapshot)
