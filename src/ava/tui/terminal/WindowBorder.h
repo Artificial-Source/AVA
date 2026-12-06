@@ -53,9 +53,6 @@ class WindowBorder
   // Calling this on a Window with an empty margin is a programming error because no separate outer window exists.
   void draw_border();
 
-  // Change the width of the outer window to `window_width` the next time set_height is called.
-  void set_window_width(columns_t window_width) { data_.window_width_ = window_width; }
-
   // Set or change the height of the outer window to `window_height`, keeping its bottom-left corner in the same place.
   //
   // The first call creates the outer window. Later calls move and resize it, erase it and redraw the border;

@@ -4,6 +4,11 @@
 #include "Pad.h"
 #include "WindowBorder.h"
 #include "ava/tui/config.h"
+#include "utils/Badge.h"
+
+namespace ava::tui {
+class TuiWindowPad;
+} // namespace ava::tui
 
 namespace ava::tui::terminal {
 
@@ -30,37 +35,10 @@ class WindowPad : public WindowBorder, public Pad
   void generate(bool has_cursor, bool blank_line_between_block_rows)
   {
     generate_surface(has_cursor, blank_line_between_block_rows);
-    set_height(content_window_height());
+    // generate_surface adjusts the height based on width and content.
+    // Pass that on to the WindowBorder / outer_window_.
+    set_height(preferred_window_height());
   }
-
-  // Return the height (margin included) that the window needs to show the grapheme surface of the last generate_surface
-  // call, at most config::max_composer_viewport_height viewport rows, plus a row for the cursor if needed.
-  uint32_t content_window_height() const
-  {
-    uint32_t window_height = std::min(std::max(1U, content_rows_), config::max_composer_viewport_height) + border_.margin().height();
-
-    // Make room for the cursor if the last line spans the full width and the window can grow.
-    if (has_cursor_ && last_line_is_full_ && window_height < config::max_composer_viewport_height)
-      ++window_height;
-
-    return window_height;
-  }
-
-  // Regenerate the grapheme surface from the current content, fitted to the viewport width, without changing the height
-  // of the window; for windows whose height is dictated by the layout.
-  void generate_surface(bool has_cursor, bool blank_line_between_block_rows)
-  {
-    has_cursor_ = has_cursor;
-    columns_t const viewport_width = data_.window_width_ - border_.margin().width();
-    generate_grapheme_surface(viewport_width, blank_line_between_block_rows);
-    last_line_is_full_ = fitted_horizontal_layouts_.width_last_line() == viewport_width;
-  }
-
-  // (Re)create the ncurses pad from the grapheme surface of the last generate or generate_surface call,
-  // and give it the background of the outer window.
-  //
-  // The new pad has the ncurses defaults, for example leaveok false.
-  void build_pad();
 
   // Return the margin-inclusive outer window; it exists after the first set_height (see is_placed).
   BasicWindow const& outer_window() const { return outer_window_; }
@@ -88,6 +66,50 @@ class WindowPad : public WindowBorder, public Pad
     stage(scroll_position);
     Context::doupdate();
   }
+
+ protected:
+  // Regenerate the grapheme surface from the current content, fitted to the viewport width, without changing the height
+  // of the window; for windows whose height is dictated by the layout.
+  void generate_surface(bool has_cursor, bool blank_line_between_block_rows)
+  {
+    has_cursor_ = has_cursor;
+    columns_t const viewport_width = data_.window_width_ - border_.margin().width();
+    generate_grapheme_surface(viewport_width, blank_line_between_block_rows);
+    last_line_is_full_ = fitted_horizontal_layouts_.width_last_line() == viewport_width;
+  }
+
+  // Return the height (margin included) that the window prefers for the grapheme surface of the last generate_surface
+  // call: the content rows (at least one), capped to config::max_composer_viewport_height, plus a row for the cursor
+  // if needed, plus the margin.
+  //
+  // generate uses this as the new window height. A layout may give the window a different height (see TuiWindowPad::regenerate).
+  uint32_t preferred_window_height() const
+  {
+    // Clipped content height plus border margin.
+    uint32_t content_window_height = std::min(std::max(1U, content_rows_), config::max_composer_viewport_height) + border_.margin().height();
+
+    // Make room for the cursor if the last line spans the full width and the window can grow.
+    if (has_cursor_ && last_line_is_full_ && content_window_height < config::max_composer_viewport_height)
+      ++content_window_height;
+
+    return content_window_height;
+  }
+
+  // (Re)create the ncurses pad from the grapheme surface of the last generate or generate_surface call,
+  // and give it the background of the outer window.
+  //
+  // The new pad has the ncurses defaults, for example leaveok false.
+  void build_pad();
+
+ public:
+  // Only TuiWindowPad::regenerate may call this function: it follows it with generate_surface and TuiWindowPad::place.
+  //
+  // Change the width of the window to `window_width` the next time generate_surface is called.
+  //
+  // That call must be followed by a call to TuiWindowPad::place, which resizes the outer window (with set_height) and
+  // tells the window manager about it. Never resize the outer window after changing the width without first generating
+  // the grapheme surface for the new width.
+  void set_window_width(utils::Badge<TuiWindowPad>, columns_t window_width) { data_.window_width_ = window_width; }
 
  private:
   // Stage the pad starting with `pad_row`. Called by stage.

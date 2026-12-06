@@ -30,7 +30,7 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
   // `has_cursor` and `blank_line_between_block_rows` are passed to generate_surface.
   //
   // In a column the window fits its stack slot: it gets the width of the slot and, unless it must fill the slot, the
-  // height that the content needs (see content_window_height), limited to the available height.
+  // height that the content prefers (see preferred_window_height), limited to the available height.
   // Otherwise the window keeps its width and bottom-left corner and gets the height that the content needs.
   void regenerate(bool has_cursor, bool blank_line_between_block_rows);
 
@@ -46,8 +46,12 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
   // Move and/or resize the window into its stack slot, with the height that the last generated content needs (limited to
   // the available height) unless it must fill the slot; the pad itself is not regenerated.
   void move_to_slot() override;
-  // Give the window `window_height` rows (margin included) above `window_bottom_left`, and stage it in the next frame.
-  // Called from regenerate; used instead of WindowBorder::set_height, so that the manager knows where this window is.
+  // Move and/or resize the outer window to `window_height` rows (margin included) above `window_bottom_left`, at the
+  // current width, and stage it in the next frame. Does nothing if the window already has that rectangle.
+  //
+  // This is WindowBorder::set_height(window_height, window_bottom_left) plus updating the outer rectangle that the
+  // window manager uses for layout and hit testing: a TuiWindowPad must always use this instead of set_height.
+  // After generate_surface (in regenerate) this must be called before anything else uses the outer window.
   void place(uint32_t window_height, terminal::Position window_bottom_left);
 
  public:

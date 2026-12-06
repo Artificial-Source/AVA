@@ -57,7 +57,7 @@ void WindowPad::stage_from_pad_row(uint32_t pad_row)
 
 void WindowPad::stage()
 {
-  // Call generate, or generate_surface and set_height, before calling this function.
+  // Call generate, or generate_surface followed by set_height (TuiWindowPad::place for a TuiWindowPad), before calling this function.
   ASSERT(outer_window_.is_initialized());
 
   uint32_t const viewport_height = outer_window_.getmaxyx().height() - border_.margin().height();
