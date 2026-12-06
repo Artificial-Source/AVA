@@ -4,13 +4,17 @@
 #include "terminal/ColorPair.h"
 #include "terminal/Context.h"
 #include "terminal/Rectangle.h"
+#include "terminal/TextSpan.h"
 #include "terminal/Window.h"
 #include "terminal/WindowPad.h"
+#include "ava/tui/config.h"
 #include "ava/core/Application.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <string_view>
 
 namespace terminal = ava::tui::terminal;
@@ -207,6 +211,40 @@ void test_window_pad_set_height_keeps_bottom_left()
          "set_height with a new bottom-left must move and resize the window in one step");
 }
 
+// Verify that the viewport of a WindowPad with a cursor prefers an extra row for that cursor iff the last line is full and
+// the viewport did not reach its maximum height yet; independent of the height of the margin.
+void test_window_pad_preferred_height_makes_room_for_cursor()
+{
+  constexpr uint32_t max_rows = ava::tui::config::max_composer_viewport_height;
+  constexpr terminal::columns_t viewport_width = 10;
+  terminal::Margin const margin{.top = 1, .bottom = 3, .left = 3, .right = 2};
+
+  TestWindowPad full(viewport_width + margin.width(), {23, 0}, terminal::Rendition{{}}, terminal::Border{margin, terminal::ColorPair{}});
+  TestWindowPad not_full(viewport_width + margin.width(), {23, 0}, terminal::Rendition{{}}, terminal::Border{margin, terminal::ColorPair{}});
+  auto append_line = [](TestWindowPad& window_pad, std::u8string const& text) {
+    auto paragraph = terminal::Paragraph::create({.minimum_width = 1});
+    paragraph->append(terminal::TextSpan::create(text));
+    window_pad.append(std::move(paragraph));
+  };
+
+  for (uint32_t rows = 1; rows <= max_rows + 2; ++rows)
+  {
+    // One row of content per paragraph.
+    append_line(full, u8"xxxxxxxxxx");
+    append_line(not_full, u8"xxxxxxxxx");
+    std::string const with_rows = " with " + std::to_string(rows) + " content rows";
+
+    full.generate_surface(true, false);
+    expect(full.preferred_window_height() == std::min(rows + 1, max_rows) + margin.height(),
+           "a full last line must add a row for the cursor, up to the maximum viewport height," + with_rows);
+    full.generate_surface(false, false);
+    expect(full.preferred_window_height() == std::min(rows, max_rows) + margin.height(), "a pad without a cursor must not add a row" + with_rows);
+    not_full.generate_surface(true, false);
+    expect(not_full.preferred_window_height() == std::min(rows, max_rows) + margin.height(),
+           "a last line with room for the cursor must not add a row" + with_rows);
+  }
+}
+
 // Resize the active screen through Context, checking geometry and rejection of invalid dimensions before restoring its original size.
 void test_context_resizeterm()
 {
@@ -264,6 +302,7 @@ void run_terminal_window_tests()
   test_rectangle_contains_and_intersects();
   test_window_relocate_moves_writable_area();
   test_window_pad_set_height_keeps_bottom_left();
+  test_window_pad_preferred_height_makes_room_for_cursor();
   test_context_resizeterm();
   test_escape_sequence_character_reads();
 }

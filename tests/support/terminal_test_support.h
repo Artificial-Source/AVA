@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ava/tui/terminal/WindowPad.h"
+
 #include <cstdio>
 
 enum class SupportedMode
@@ -13,6 +14,8 @@ enum class SupportedMode
 // Give testsuite access to certain protected members.
 struct TestWindowPad : public ava::tui::terminal::WindowPad
 {
+  using ava::tui::terminal::WindowPad::generate_surface;
+  using ava::tui::terminal::WindowPad::preferred_window_height;
   using ava::tui::terminal::WindowPad::WindowPad;
   using WindowBorder::is_placed;
   using WindowBorder::set_height;
