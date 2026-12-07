@@ -3,6 +3,7 @@
 #include "support/test_harness.h"
 #include "terminal/Context.h"
 #include "terminal/KeyboardInputMode.h"
+#include "terminal/ScopedTimeout.h"
 #include "ava/tui/config.h"
 #include "ava/tui/runtime_input_internal.h"
 #include "ava/core/Application.h"
@@ -69,10 +70,10 @@ void test_scoped_timeout_restores_previous_delay()
   int const initial_delay = context.stdscr().getdelay();
   expect(initial_delay < 0, "stdscr starts with blocking reads");
   {
-    auto outer = context.timeout(std::chrono::milliseconds(0));
+    terminal::ScopedTimeout outer(context.stdscr(), std::chrono::milliseconds(0));
     expect(context.stdscr().getdelay() == 0, "an outer zero timeout makes stdscr reads nonblocking");
     {
-      auto inner = context.timeout(std::chrono::milliseconds(100));
+      terminal::ScopedTimeout inner(context.stdscr(), std::chrono::milliseconds(100));
       expect(context.stdscr().getdelay() == 100, "an inner timeout replaces the outer one while it is alive");
     }
     expect(context.stdscr().getdelay() == 0, "leaving an inner scope restores the outer timeout, not blocking reads");
@@ -210,7 +211,7 @@ std::string read_input_text()
   std::string text;
   for (;;)
   {
-    auto const polled = read_curses_input();
+    auto const polled = read_stdscr_input();
     if (polled.kind == InputPollKind::Empty)
       return text;
     text += polled.input.text;
@@ -239,11 +240,11 @@ void test_runtime_replays_utf8_split_between_negotiation_and_descriptor()
   expect(ava::tui::runtime_input::startup_input_queue_size() == padding_size + 1, "all buffered input is queued, regardless of the capacity for probe input");
   for (std::size_t index = 0; index < padding_size; ++index)
   {
-    auto const polled = ava::tui::runtime_input::read_curses_input();
+    auto const polled = read_stdscr_input();
     expect(polled.kind == ava::tui::runtime_input::InputPollKind::Input && polled.input.text == "x",
            "startup padding remains ordered before the split UTF-8 character");
   }
-  auto const unicode = ava::tui::runtime_input::read_curses_input();
+  auto const unicode = read_stdscr_input();
   expect(unicode.kind == ava::tui::runtime_input::InputPollKind::Input && unicode.input.event.key == ava::tui::terminal::Key::Character &&
              unicode.input.text == "\xc3\xa9",
          "runtime input combines a UTF-8 sequence split between negotiation storage and the descriptor");
@@ -256,7 +257,7 @@ void test_paste_split_between_negotiation_and_descriptor()
   using namespace ava::tui::runtime_input;
   queue_buffered_keyboard_input();
   expect(startup_input_queue_size() == 1, "a partially buffered paste is queued as one input");
-  auto const paste = read_curses_input();
+  auto const paste = read_stdscr_input();
   expect(paste.kind == InputPollKind::Input && paste.input.bracketed_paste && paste.input.text == split_paste_text(),
          "a paste that is split between negotiation storage and the descriptor remains complete");
   expect(read_input_text() == "z", "input that follows the paste is read normally");
@@ -298,7 +299,7 @@ void test_handoff_input_follows_queued_input()
   terminal::Context& context = ava::core::Application::instance().terminal_context();
 
   queue_buffered_keyboard_input();
-  auto const first = read_curses_input();
+  auto const first = read_stdscr_input();
   expect(first.kind == InputPollKind::Input && first.input.text == "a", "handoff fixture reads its first queued input");
 
   context.leave_terminal_for_handoff();

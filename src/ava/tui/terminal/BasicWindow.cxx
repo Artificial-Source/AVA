@@ -1,6 +1,8 @@
 #include "sys.h"
 #include "BasicWindow.h"
+#include "Context.h"
 #include "TTRACE.h"
+#include "ava/core/Application.h"
 #include "utils/macros.h"
 
 #include <array>
@@ -1776,6 +1778,9 @@ void BasicWindow::get_wch(wint_t& key)
 
 int BasicWindow::get_wch(wint_t* value_out)
 {
+  // The buffered input was typed before anything that ncurses can still read.
+  // Call runtime_input::queue_buffered_keyboard_input after initializing the Context and after restore_terminal_after_handoff.
+  ASSERT(!core::Application::instance().terminal_context().has_buffered_keyboard_input({}));
   return impl_->get_wch(*value_out);
 }
 
@@ -2396,6 +2401,31 @@ std::optional<Key> BasicWindow::read_curses_key(wchar_t& wch_out)
   // a WideCharacter into owned UTF-8; the character remains available to that caller.
   wch_out = static_cast<wchar_t>(value);
   return character_key(wch_out);
+}
+
+std::optional<wchar_t> BasicWindow::read_plain_wide_character()
+{
+  wint_t value = 0;
+  int const result = get_wch(&value);
+  if (result == ERR || result == KEY_CODE_YES)
+    return std::nullopt;
+  return static_cast<wchar_t>(value);
+}
+
+// Translate only native read status and Backspace; return immediately without encoding or modifying frontend text buffers.
+std::optional<wchar_t> BasicWindow::read_escape_sequence_character()
+{
+  wint_t value = 0;
+  int const result = get_wch(&value);
+  if (result == ERR)
+    return std::nullopt;
+  if (result == KEY_CODE_YES)
+  {
+    if (static_cast<int>(value) == KEY_BACKSPACE)
+      return L'\x7f';
+    return std::nullopt;
+  }
+  return static_cast<wchar_t>(value);
 }
 
 #ifdef CWDEBUG

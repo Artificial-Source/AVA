@@ -1,5 +1,6 @@
 #include "sys.h"
 #include "terminal_test_support.h"
+#include "ava/tui/runtime_input_internal.h"
 #include "ava/core/Application.h"
 
 #include <array>
@@ -29,6 +30,11 @@ FILE* process_terminal_test_input()
 FILE* process_terminal_test_output()
 {
   return ava::core::Application::instance().terminal_context().output_stream();
+}
+
+ava::tui::runtime_input::InputPollResult read_stdscr_input()
+{
+  return ava::tui::runtime_input::read_curses_input(ava::core::Application::instance().terminal_context().stdscr());
 }
 
 void reset_output_file(FILE* file)

@@ -66,7 +66,9 @@ bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session
       held_input_.pop_front();
       continue;
     }
-    auto polled = runtime_input::read_curses_input();
+    // For now all input is read from stdscr. Determine the window for each input again: dispatching input can change the focus.
+    terminal::BasicWindow& focused_window = core::Application::instance().terminal_context().stdscr();
+    auto polled = runtime_input::read_curses_input(focused_window);
     if (polled.kind == runtime_input::InputPollKind::Empty)
     {
       // A quarantine ends only when no input is left at all: not while input is held back, which must still be

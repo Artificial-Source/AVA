@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ava/tui/InputPollResult.h"
 #include "ava/tui/terminal/WindowPad.h"
 
 #include <cstdio>
@@ -33,3 +34,6 @@ FILE* process_terminal_test_input();
 
 // Return the process-lifetime output stream used by the Application-owned terminal Context.
 FILE* process_terminal_test_output();
+
+// Read one input with runtime_input::read_curses_input from stdscr of the Application-owned terminal Context.
+[[nodiscard]] ava::tui::runtime_input::InputPollResult read_stdscr_input();

@@ -522,13 +522,26 @@ class BasicWindow
   // wch_out holds that character. For keys decoded from an ncurses key code it is left unchanged.
   std::optional<Key> read_curses_key(wchar_t& wch_out);
 
+  // Read the next character iff that is a plain wide character (not a KEY_CODE).
+  std::optional<wchar_t> read_plain_wide_character();
+
+  // Read one character of an escape/control sequence after ESC was already consumed.
+  //
+  // Returns a plain wide character, maps the native Backspace key to DEL, and returns nullopt on timeout, read failure, or another special key.
+  // Reads with the current timeout of this window; encoding and sequence accumulation belong to the caller.
+  std::optional<wchar_t> read_escape_sequence_character();
+
 #ifdef CWDEBUG
   // We have a custom print_members.
   AVA_PRINT_ON_MEMBERS
 #endif
 
  private:
+  // Read native input into `value_out`, returning the status of ncurses' wget_wch: OK, KEY_CODE_YES or ERR.
   // Private because it returns internal ncurses codes.
+  //
+  // `value_out` must not be null. All input that was preserved during keyboard negotiation must already have been taken
+  // (see Context::try_get_buffered_keyboard_input).
   int get_wch(wint_t* value_out);
 };
 

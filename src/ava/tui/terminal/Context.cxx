@@ -116,7 +116,7 @@ void Context::initialize(FILE* outfd, FILE* infd)
   stdscr_.refresh();
 
   // Tell the destructor that initialized was called.
-  // Do this here so that ColorPalette::create is allowed to use ScopedTimeout that calls Application::instance().terminal_context().
+  // Do this here so that ColorPalette::create is allowed to read from stdscr, which calls Application::instance().terminal_context().
   initialized_ = true;
 
   // If this isn't a direct-color terminal, probe its color palette using OSC 4.
@@ -226,7 +226,7 @@ int Context::get_wch() const
   wint_t wch = 0;
   [[maybe_unused]] int res = ::get_wch(&wch);
   // Call blocking get_wch only while stdscr has no timeout and terminal input remains available;
-  // use get_wch(wint_t*) under a ScopedTimeout for fallible reads.
+  // use BasicWindow::read_curses_key under a ScopedTimeout for fallible reads.
   ASSERT(res != ERR);
   return static_cast<int>(wch);
 }
@@ -569,41 +569,6 @@ bool Context::can_change_colors() const
   // Do not call this function if we don't have a color palette; for example when a direct-color terminal is being used (COLORS == 0x1000000).
   ASSERT(color_palette_);
   return color_palette_->last_mutable_palette_index() > 0;
-}
-
-int Context::get_wch(wint_t* value_out)
-{
-  // Read native terminal input only on the registered TUI thread; marshal input handling there.
-  ASSERT(is_tui_thread());
-  // The buffered input was typed before anything that ncurses can still read.
-  // Call runtime_input::queue_buffered_keyboard_input after initializing the Context and after restore_terminal_after_handoff.
-  ASSERT(!keyboard_protocols_.has_buffered_input());
-  return ::get_wch(value_out);
-}
-
-std::optional<wchar_t> Context::read_plain_wide_character()
-{
-  wint_t value = 0;
-  int const result = get_wch(&value);
-  if (result == ERR || result == KEY_CODE_YES)
-    return std::nullopt;
-  return static_cast<wchar_t>(value);
-}
-
-// Translate only native read status and Backspace; return immediately without encoding or modifying frontend text buffers.
-std::optional<wchar_t> Context::read_escape_sequence_character()
-{
-  wint_t value = 0;
-  int const result = get_wch(&value);
-  if (result == ERR)
-    return std::nullopt;
-  if (result == KEY_CODE_YES)
-  {
-    if (static_cast<int>(value) == KEY_BACKSPACE)
-      return L'\x7f';
-    return std::nullopt;
-  }
-  return static_cast<wchar_t>(value);
 }
 
 } // namespace ava::tui::terminal

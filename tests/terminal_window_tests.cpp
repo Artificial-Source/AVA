@@ -4,10 +4,12 @@
 #include "terminal/ColorPair.h"
 #include "terminal/Context.h"
 #include "terminal/Rectangle.h"
+#include "terminal/ScopedTimeout.h"
 #include "terminal/TextSpan.h"
 #include "terminal/Window.h"
 #include "terminal/WindowPad.h"
 #include "ava/tui/config.h"
+#include "ava/tui/runtime_input_internal.h"
 #include "ava/core/Application.h"
 
 #include <algorithm>
@@ -269,21 +271,55 @@ void test_escape_sequence_character_reads()
 {
   auto& context = ava::core::Application::instance().terminal_context();
   auto const original = context.size();
-  auto timeout = context.timeout(std::chrono::milliseconds(0));
+  terminal::ScopedTimeout timeout(context.stdscr(), std::chrono::milliseconds(0));
   static_cast<void>(terminal::Context::flushinp());
   for (wchar_t character : {L'[', L'\x7f', L'\u00e9', L'\0'})
   {
     terminal::BasicWindow::unget_wch(character);
-    auto const decoded = context.read_escape_sequence_character();
+    auto const decoded = context.stdscr().read_escape_sequence_character();
     expect(decoded && *decoded == character, "escape reads must preserve decoded wide characters without converting them to bytes");
   }
-  expect(!context.read_escape_sequence_character(), "escape reads must return nullopt when no input is available");
+  expect(!context.stdscr().read_escape_sequence_character(), "escape reads must return nullopt when no input is available");
   expect(terminal::Context::resizeterm(static_cast<int>(original.height()) + 1, static_cast<int>(original.width())),
          "escape read regression must enqueue a native resize key");
-  expect(!context.read_escape_sequence_character(), "escape reads must reject native resize keys rather than returning their numeric key code");
+  expect(!context.stdscr().read_escape_sequence_character(), "escape reads must reject native resize keys rather than returning their numeric key code");
   expect(terminal::Context::resizeterm(static_cast<int>(original.height()), static_cast<int>(original.width())),
          "escape read regression must restore the original screen dimensions");
   static_cast<void>(terminal::Context::flushinp());
+}
+
+// Verify that read_curses_input reads everything, including the rest of an escape sequence or paste, from the window that is passed,
+// and that a ScopedTimeout only changes the timeout of its own window.
+void test_input_is_read_from_given_window()
+{
+  using namespace ava::tui::runtime_input;
+  auto& stdscr = ava::core::Application::instance().terminal_context().stdscr();
+  terminal::Window window({4, 7}, {1, 2}, terminal::Rendition{{}});
+  int const stdscr_delay = stdscr.getdelay();
+  int const window_delay = window.getdelay();
+  {
+    terminal::ScopedTimeout timeout(window, std::chrono::milliseconds(50));
+    expect(window.getdelay() == 50 && stdscr.getdelay() == stdscr_delay, "a ScopedTimeout must not change the timeout of another window");
+  }
+  expect(window.getdelay() == window_delay, "a ScopedTimeout must restore the timeout of its window");
+
+  // ncurses refreshes a touched window when reading from it: that reveals which window was read from.
+  reset_input_decoder();
+  static_cast<void>(terminal::Context::flushinp());
+  for (std::string_view bytes : {"x", "\x1b[1;5D", "\x1b[200~pasted\x1b[201~"})
+  {
+    for (auto it = bytes.rbegin(); it != bytes.rend(); ++it)
+      terminal::BasicWindow::unget_wch(static_cast<unsigned char>(*it));
+    stdscr.touchwin();
+    window.touchwin();
+    auto const polled = read_curses_input(window);
+    expect(polled.kind == InputPollKind::Input, "input must be readable from another window than stdscr");
+    expect(!window.is_wintouched(), "the passed window must be read from");
+    expect(stdscr.is_wintouched(), "stdscr must not be read from when another window is passed");
+    expect(window.getdelay() == window_delay && stdscr.getdelay() == stdscr_delay, "reading input must leave all timeouts as they were");
+  }
+  expect(read_curses_input(window).kind == InputPollKind::Empty, "each sequence must be read as a single input");
+  stdscr.untouchwin();
 }
 
 } // namespace
@@ -305,4 +341,5 @@ void run_terminal_window_tests()
   test_window_pad_preferred_height_makes_room_for_cursor();
   test_context_resizeterm();
   test_escape_sequence_character_reads();
+  test_input_is_read_from_given_window();
 }

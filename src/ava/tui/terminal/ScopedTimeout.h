@@ -1,20 +1,23 @@
 #pragma once
 
+#include "BasicWindow.h"
 #include "ava/debug/print_members_on.h"
+
 #include <chrono>
 
 namespace ava::tui::terminal {
 
-// Temporarily set the input timeout of stdscr, restoring the previous one on destruction.
+// Temporarily set the input timeout of a window, restoring the previous one on destruction.
 //
-// Construct on the TUI thread with the Application's terminal Context alive, and destroy it there too.
+// In ncurses the input timeout is a property of a window: it only has effect on reads from that same window.
+// Construct and destroy on the TUI thread; the window must outlive this object.
 // Nested scopes are supported: destroying an inner scope restores the timeout of the enclosing scope, not blocking reads.
 // Not copyable or movable, so that each scope restores exactly once.
 struct ScopedTimeout
 {
-  // Save the current input delay of stdscr, then make reads on stdscr wait at most delay_ms (0 means do not wait).
-  ScopedTimeout(std::chrono::milliseconds delay_ms);
-  // Restore the input delay that stdscr had when this scope was constructed.
+  // Save the current input delay of window, then make reads from window wait at most delay_ms (0 means do not wait).
+  ScopedTimeout(BasicWindow& window, std::chrono::milliseconds delay_ms);
+  // Restore the input delay that the window had when this scope was constructed.
   ~ScopedTimeout();
 
   ScopedTimeout(ScopedTimeout const&) = delete;
@@ -23,7 +26,9 @@ struct ScopedTimeout
   ScopedTimeout& operator=(ScopedTimeout&&) = delete;
 
  private:
-  // The wgetdelay value of stdscr before construction: negative for blocking reads, 0 for nodelay, otherwise milliseconds.
+  // The window whose input timeout was changed.
+  BasicWindow& window_;
+  // The wgetdelay value of window_ before construction: negative for blocking reads, 0 for nodelay, otherwise milliseconds.
   int previous_delay_ms_;
 
  public:

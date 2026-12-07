@@ -8,7 +8,6 @@
 #include "Cursor.h"
 #include "KeyboardInputMode.h"
 #include "MouseInputMode.h"
-#include "ScopedTimeout.h"
 #include "utils/Badge.h"
 
 #include <chrono>
@@ -156,6 +155,9 @@ class Context final
   // returns false without consuming input. Invalid or truncated UTF-8 is returned byte-by-byte as U+FFFD and cannot alias controls.
   [[nodiscard]] bool try_get_buffered_keyboard_input(wchar_t* wch);
 
+  // Return true iff try_get_buffered_keyboard_input has input left. Used by BasicWindow to verify that it isn't read from too early.
+  bool has_buffered_keyboard_input(utils::Badge<BasicWindow>) const { return keyboard_protocols_.has_buffered_input(); }
+
   // Read at most 4096 raw bytes currently available from the configured terminal input, waiting no longer than `timeout`.
   //
   // This directly polls and reads the input stream descriptor without changing its blocking flags. It is intended only for short
@@ -205,25 +207,7 @@ class Context final
   // The caller must call runtime_input::queue_buffered_keyboard_input before reading input again.
   void restore_terminal_after_handoff();
 
-  // Read the next character iff that is a plain wide character (not a KEY_CODE).
-  std::optional<wchar_t> read_plain_wide_character();
-
-  // Read one character of an escape/control sequence after ESC was already consumed.
-  //
-  // Returns a plain wide character, maps the native Backspace key to DEL, and returns nullopt on timeout, read failure, or another special key.
-  // Reads with the current screen timeout; encoding and sequence accumulation belong to the caller.
-  std::optional<wchar_t> read_escape_sequence_character();
-
-  // Set a temporary input timeout of delay_ms on stdscr; the previous timeout is restored when the returned scope is destroyed.
-  [[nodiscard]] ScopedTimeout timeout(std::chrono::milliseconds delay_ms) { return {delay_ms}; }
-
  private:
-  // Read native input into `value_out`, returning the status of ncurses' get_wch: OK, KEY_CODE_YES or ERR.
-  //
-  // `value_out` must not be null. All input that was preserved during keyboard negotiation must already have been taken
-  // (see try_get_buffered_keyboard_input).
-  int get_wch(wint_t* value_out);
-
   // Convert `color` to a direct color or stable palette index. Called by create_color_pair.
   int terminal_color_index(Color color);
 

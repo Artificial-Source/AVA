@@ -1,6 +1,7 @@
 #include "sys.h"
 #include "ColorPalette.h"
 #include "Context.h"
+#include "ScopedTimeout.h"
 #include "utils/at_scope_end.h"
 #include "utils/log2.h"
 
@@ -289,7 +290,7 @@ std::vector<Color> ColorPalette::probe_colors(Context& context, int first_color_
   std::size_t const maximum_response_bytes = number_of_colors * maximum_osc4_response_bytes;
   while (response_bytes.size() < maximum_response_bytes)
   {
-    std::optional<wchar_t> input = context.read_plain_wide_character();
+    std::optional<wchar_t> input = context.stdscr().read_plain_wide_character();
     // A timeout or read failure (ERR), a key code (KEY_CODE_YES, for example KEY_RESIZE) or a character
     // that does not fit in one byte can never be part of an OSC 4 reply.
     if (!input || *input > 0xff)
@@ -356,7 +357,7 @@ std::unique_ptr<ColorPalette> ColorPalette::create(Context& context)
   unsigned int const number_of_colors = context.colors();
   std::vector<Color> colors;
   {
-    terminal::ScopedTimeout scoped_timeout = context.timeout(palette_probe_timeout_ms);
+    terminal::ScopedTimeout scoped_timeout(context.stdscr(), palette_probe_timeout_ms);
 
     colors = probe_colors(context, 0, number_of_colors);
 
