@@ -57,6 +57,9 @@ class TuiWindowManager
   // Every registered window must have been destroyed already.
   ~TuiWindowManager();
 
+  // Replace the `request_frame` that was passed to the constructor; an empty one ignores the frame requests from now on.
+  void set_request_frame(std::function<void()> request_frame);
+
   // Let `window` have the focus while no modal window is shown (normally the composer).
   void set_default_focus(TuiWindowBase& window);
 
@@ -120,8 +123,6 @@ class TuiWindowManager
 
   // Call request_frame_, unless a frame is being painted.
   void need_frame();
-  // Return the shown modal window with the highest priority, or nullptr.
-  TuiWindowBase* active_modal() const;
   // Return true iff `window` is shown, not squeezed out of its column and not a suspended modal overlay.
   bool is_visible(TuiWindowBase const& window) const;
   // Recompute focused_window_ and visible_overlay_ after a change of the set of shown windows, or of the overlay's rectangle;
@@ -141,7 +142,7 @@ class TuiWindowManager
   terminal::Rectangle visible_overlay_rectangle_;       // The outer rectangle of visible_overlay_ when it was last checked.
   std::optional<bool> cursor_visible_;                  // The last cursor visibility set by paint_frame.
   bool in_frame_{false};                                // True while stage_frame runs.
-  std::function<void()> const request_frame_;           // See the constructor.
+  std::function<void()> request_frame_;                 // See the constructor and set_request_frame.
 };
 
 } // namespace ava::tui

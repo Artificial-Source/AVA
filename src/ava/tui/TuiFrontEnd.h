@@ -11,6 +11,7 @@
 #include "TuiTerminalInputHandler.h"
 #include "TuiTimeoutHandler.h"
 #include "TuiWakeup.h"
+#include "TuiWindowManager.h"
 #include "composer.h"                   // StartupOverviewSnapshot
 #include "keybindings.h"                // TuiKeyBindings
 #include "runtime.h"                    // TuiRuntimeOptions, TuiCatalogDelivery, TuiLocalDisplaySettingsResult
@@ -66,6 +67,8 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // TUI thread only: the registry's non-thread-safe interface, such as registering clients.
   TuiEventClientsRegistry& event_clients_registry() { return event_clients_registry_; }
   TuiTimeoutHandler const& timeout_handler() const { return timeout_handler_; }
+  // TUI thread only: the manager that every TuiWindowBase of the screen registers with.
+  TuiWindowManager& window_manager() { return window_manager_; }
 
   // Return true when called by the TUI thread: the thread that called `run`.
   static bool is_tui_thread() { return s_tui_thread_ == std::this_thread::get_id(); }
@@ -122,6 +125,9 @@ class TuiFrontEnd : public frontend::FrontEnd,
  private:
   // Blocks software Events of event_loop_ for modal objects; run() asks it before dispatching each of them.
   TuiEventBlockManager event_block_manager_;
+  // The windows of the screen, all of which must be destroyed before this frontend. Who schedules the frames must call
+  // TuiWindowManager::set_request_frame: RuntimeRenderer does that for as long as it exists.
+  TuiWindowManager window_manager_;
 
  public:
   // Return a wakeup token for branch_summary_event_.
@@ -209,7 +215,8 @@ class TuiFrontEnd : public frontend::FrontEnd,
         run_result_event_(event_loop_->watch_event()),
         mermaid_event_(event_loop_->watch_event()),
         terminal_input_handler_(terminal_input_wakeup()),
-        event_block_manager_(*event_loop_, terminal_input_pending_event_)
+        event_block_manager_(*event_loop_, terminal_input_pending_event_),
+        window_manager_(nullptr)
   {
   }
 

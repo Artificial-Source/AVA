@@ -48,7 +48,10 @@ void TuiTerminalInputHandler::input_pending(TuiSessionStopRequest& session, Acti
 bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session, ActiveRun& active_run_controller, ActiveRunInput& active_run_input,
                                                   TuiInputDispatcher& input_dispatcher, RuntimePromptCoordinator& prompt_coordinator)
 {
-  TuiEventBlockManager& event_block_manager = core::Application::tui_frontend().event_block_manager();
+  TuiFrontEnd& frontend = core::Application::tui_frontend();
+  TuiEventBlockManager& event_block_manager = frontend.event_block_manager();
+  TuiWindowManager& window_manager = frontend.window_manager();
+
   // A failed paint stops the session at once (a handoff paint also during this batch), so that no input is dispatched that
   // the user can no longer see the effect of.
   for (std::size_t count = 0; count < kInputBatchLimit && !session.is_stopping(); ++count)
@@ -67,8 +70,16 @@ bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session
       continue;
     }
     // For now all input is read from stdscr. Determine the window for each input again: dispatching input can change the focus.
-    terminal::BasicWindow& focused_window = core::Application::instance().terminal_context().stdscr();
-    auto polled = runtime_input::read_curses_input(focused_window);
+    TuiWindowBase* focused_window = window_manager.focused_window();
+    if (!focused_window)
+    {
+      Dout(dc::warning, "No TuiWindow[Pad] exists that has input focus?!");
+      // Read input from stdscr and discard it.
+      auto polled = runtime_input::read_curses_input(terminal_context.stdscr());
+      continue;
+    }
+    terminal::BasicWindow& input_window = focused_window->input_window();
+    auto polled = runtime_input::read_curses_input(input_window);
     if (polled.kind == runtime_input::InputPollKind::Empty)
     {
       // A quarantine ends only when no input is left at all: not while input is held back, which must still be

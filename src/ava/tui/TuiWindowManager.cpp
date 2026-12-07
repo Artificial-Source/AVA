@@ -52,6 +52,12 @@ TuiWindowManager::~TuiWindowManager()
   ASSERT(windows_.empty());
 }
 
+// Requests that were already passed to the previous request_frame_ are not repeated.
+void TuiWindowManager::set_request_frame(std::function<void()> request_frame)
+{
+  request_frame_ = std::move(request_frame);
+}
+
 void TuiWindowManager::add(TuiWindowBase& window)
 {
   // Only one overlay is visible at a time, which is decided by modal priority:
@@ -211,15 +217,6 @@ void TuiWindowManager::need_frame()
     request_frame_();
 }
 
-TuiWindowBase* TuiWindowManager::active_modal() const
-{
-  TuiWindowBase* modal = nullptr;
-  for (TuiWindowBase* window : windows_)
-    if (window->shown_ && window->is_modal() && (!modal || *window->modal_priority_ >= *modal->modal_priority_))
-      modal = window;
-  return modal;
-}
-
 bool TuiWindowManager::is_visible(TuiWindowBase const& window) const
 {
   return window.shown_ && !window.squeezed_out_ && (window.placement_ != TuiWindowPlacement::Overlay || &window == visible_overlay_);
@@ -227,7 +224,11 @@ bool TuiWindowManager::is_visible(TuiWindowBase const& window) const
 
 void TuiWindowManager::update_focus_and_overlay()
 {
-  TuiWindowBase* const modal = active_modal();
+  // Find the shown modal window with the highest priority if any.
+  TuiWindowBase* modal = nullptr;
+  for (TuiWindowBase* window : windows_)
+    if (window->shown_ && window->is_modal() && (!modal || *window->modal_priority_ >= *modal->modal_priority_))
+      modal = window;
 
   TuiWindowBase* const overlay = modal && modal->placement_ == TuiWindowPlacement::Overlay ? modal : nullptr;
   if (overlay != visible_overlay_ || (overlay && !(overlay->outer_rectangle_ == visible_overlay_rectangle_)))
@@ -248,6 +249,7 @@ void TuiWindowManager::update_focus_and_overlay()
   TuiWindowBase* const focus = modal ? modal : (default_focus_ && default_focus_->shown_ ? default_focus_ : nullptr);
   if (focus != focused_window_)
   {
+    // Cache the found focused window in focused_window_.
     TuiWindowBase* const previous = std::exchange(focused_window_, focus);
     if (previous)
       previous->focus_changed(false);

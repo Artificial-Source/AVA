@@ -105,6 +105,7 @@ owner prepares a frame.
 | Owner | Responsibility and owned state |
 | --- | --- |
 | `TuiFrontEnd` | Owns the TUI thread's `utils::threading::EventLoop`. `run()` is the only code that waits on it and dispatches its events; `terminate()` ends it. |
+| `TuiWindowManager` | Member of `TuiFrontEnd`. Registry of the windows of the screen: focus, input routing and painting a frame. `RuntimeRenderer` schedules its frames. |
 | `TuiSession` | Composition, the order of work per wakeup, control decisions and transitions between owners. |
 | `TuiTimeoutHandler` | Member of `TuiFrontEnd`, found by timers through `TuiTimeoutHandler::instance()`. Keeps the running `TuiTimer`s sorted by expiration point, calls the callbacks of the expired ones and reports the next deadline. It does not own the timers, wait, own feature state or decode keys, and knows nothing about `TuiSession`. |
 | `TuiTimer` | A one-shot timer that its feature owns. Any thread may start and stop it; its callback is called by the TUI thread. |

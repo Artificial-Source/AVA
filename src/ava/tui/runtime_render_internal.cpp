@@ -1,5 +1,6 @@
 // Prepares feature display data and transcript layout before the session's single paint stage.
 #include "sys.h"
+#include "TuiFrontEnd.h"
 #include "TuiRunningTimers.h"
 #include "TuiTimeoutHandler.h"
 #include "runtime_state_internal.h"
@@ -15,9 +16,6 @@
 #include <string>
 #include <utility>
 #include "debug.h"
-#if CW_DEBUG
-#include "ava/tui/TuiFrontEnd.h"                // TuiFrontEnd::is_tui_thread.
-#endif
 
 namespace ava::tui {
 std::pair<std::size_t, std::size_t> terminal_size()
@@ -142,15 +140,22 @@ RuntimeRenderer::RuntimeRenderer(std::function<void()> frame_due, RuntimePresent
       // Only the address of autoscroll_timer_ is stored here; it is constructed before anything can start it.
       transcript_(presentation, composer, autoscroll_timer_),
       frame_scheduler_(std::move(frame_due)),
-      window_manager_([this]() { frame_scheduler_.request(FrameScheduler::Clock::now()); }),
-      screen_window_(window_manager_, *this),
+      screen_window_(core::Application::tui_frontend().window_manager(), *this),
       scrollbar_(presentation, screen_window_),
       scrollbar_timer_([this]() { scrollbar_timed_out(); }),
       autoscroll_timer_([this]() { autoscroll_due(); })
 {
-  window_manager_.set_default_focus(screen_window_);
-  // Showing and focusing the screen window requested a frame; nothing is painted until something else requests one.
-  frame_scheduler_.discard_pending();
+  TuiWindowManager& window_manager = core::Application::tui_frontend().window_manager();
+  window_manager.set_default_focus(screen_window_);
+  // Showing and focusing the screen window must not request a frame; nothing is painted until something else requests one.
+  // Therefore only start scheduling frames now.
+  window_manager.set_request_frame([this]() { frame_scheduler_.request(FrameScheduler::Clock::now()); });
+}
+
+// The window manager outlives frame_scheduler_: it must not request frames from it anymore.
+RuntimeRenderer::~RuntimeRenderer()
+{
+  core::Application::tui_frontend().window_manager().set_request_frame(nullptr);
 }
 
 RuntimeRenderer::ScreenWindow::ScreenWindow(TuiWindowManager& manager, RuntimeRenderer& renderer)
@@ -475,7 +480,7 @@ bool RuntimeRenderer::paint_for_handoff()
 bool RuntimeRenderer::paint_frame(bool freeze_transcript_layout)
 {
   freeze_transcript_layout_ = freeze_transcript_layout;
-  auto const succeeded = window_manager_.paint_frame();
+  auto const succeeded = core::Application::tui_frontend().window_manager().paint_frame();
   frame_scheduler_.paint_completed(std::chrono::steady_clock::now(), succeeded);
   if (!succeeded)
     stop_after_paint_failure();

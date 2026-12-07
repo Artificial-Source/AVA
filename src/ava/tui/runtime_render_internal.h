@@ -7,7 +7,6 @@
 #include "ava/tui/TranscriptView.h"
 #include "ava/tui/TuiTimer.h"
 #include "ava/tui/TuiWindowBase.h"
-#include "ava/tui/TuiWindowManager.h"
 #include "ava/tui/composer_internal.h"
 
 #include <chrono>
@@ -191,8 +190,13 @@ class RuntimeRenderer final
   // it should call paint_ready_frame.
   // paint_failed, when not empty, is called on the TUI thread when a paint fails, so that the owner can stop the session at once.
   // It is called from paint_for_handoff, or from paint_ready_frame, inside the frame_due timer callback.
+  //
+  // Until it is destroyed, the renderer schedules the frames of TuiFrontEnd::window_manager() of the application's frontend,
+  // which must outlive it. Only one renderer may exist at a time.
   RuntimeRenderer(std::function<void()> frame_due, RuntimePresentationState& presentation, Composer& draft_state, terminal::Context* terminal_context = nullptr,
                   std::function<void()> paint_failed = {});
+  // TUI thread: stop scheduling the frames of the window manager.
+  ~RuntimeRenderer();
   // Not copyable or movable: timer callbacks hold this address, and one owner manages caches and frames.
   RuntimeRenderer(RuntimeRenderer const&) = delete;
   RuntimeRenderer& operator=(RuntimeRenderer const&) = delete;
@@ -302,18 +306,18 @@ class RuntimeRenderer final
 
  private:
   //FIXME: ScreenWindow is a temporary stand-in for all of the screen. The plan is to take the regions of the screen out of
-  // it one at a time, bottom-up, each becoming its own TuiWindowBase in a column of window_manager_ (first ComposerArea with
+  // it one at a time, bottom-up, each becoming its own TuiWindowBase in a column of TuiFrontEnd::window_manager_ (first ComposerArea with
   // the status line in its bottom margin, then the docks and prompts, then the transcript; the overlays as Overlay windows),
   // with ScreenWindow as the top-most window of that column that gets the remaining rows, while draw_screen_cells stops
   // drawing the regions that were taken out. The request_render() calls for a region that was taken out become
   // mark_content_dirty() or mark_needs_stage() on its window; request_render() and ScreenWindow shrink until they are gone.
-  // window_manager_ (and with it frame_scheduler_ and the paint failure handling) does not belong in RuntimeRenderer:
-  // windows like ComposerArea have nothing to do with the transcript layout caches of the renderer. Move it up, for
-  // example to TuiSession or TuiFrontEnd, once ScreenWindow is no longer the only real window.
+  // frame_scheduler_ and the paint failure handling do not belong in RuntimeRenderer: windows like ComposerArea have nothing
+  // to do with the transcript layout caches of the renderer. Move them to TuiFrontEnd too, next to its window_manager_, once
+  // ScreenWindow is no longer the only real window.
   //
   // ScreenWindow
   //
-  // The whole terminal as one window of window_manager_, while the regions of the screen are not windows of their own yet.
+  // The whole terminal as one window of TuiFrontEnd::window_manager_, while the regions of the screen are not windows of their own yet.
   // render() draws the rows of the full frame that changed into stdscr (see draw_frame_cells); write_direct_output()
   // writes its OSC sequences and terminal graphics after the doupdate, and commits the frame to screen_row_cache_.
   class ScreenWindow final : public TuiWindowBase
@@ -345,7 +349,7 @@ class RuntimeRenderer final
   // TUI thread, from ScreenWindow::render: update geometry, sidebar, and output count; choose live or frozen layout
   // (see freeze_transcript_layout_); prepare selection highlights; then draw the changed rows of the full frame into stdscr.
   [[nodiscard]] detail::DrawnScreen draw_frame_cells();
-  // TUI thread: paint a frame through window_manager_ with the given transcript freezing, and record the result.
+  // TUI thread: paint a frame through TuiFrontEnd::window_manager_ with the given transcript freezing, and record the result.
   // A failed paint calls stop_after_paint_failure. Returns true iff the paint succeeded.
   bool paint_frame(bool freeze_transcript_layout);
   // TUI thread: refresh only live layout; deferred detached selection must remain bound to rows actually drawn.
@@ -388,9 +392,7 @@ class RuntimeRenderer final
   bool pending_thaw_ = false;
   // Whether the frame that is being painted keeps a compatible frozen transcript layout; set by paint_frame.
   bool freeze_transcript_layout_ = false;
-  // The windows of the screen; requests its frames from frame_scheduler_.
-  TuiWindowManager window_manager_;
-  // The window that draws the whole screen; registered with window_manager_, which is declared before it.
+  // The window that draws the whole screen; registered with TuiFrontEnd::window_manager_, which requests its frames from frame_scheduler_.
   ScreenWindow screen_window_;
   // The scrollbar of the transcript; publishes into presentation_ and requests frames through screen_window_.
   TranscriptScrollbar scrollbar_;
