@@ -457,7 +457,8 @@ int Context::get_escdelay() const
   return ::get_escdelay();
 }
 
-std::string_view Context::keyname(int c) const
+//static
+std::string_view Context::keyname(int c)
 {
   // Query the active ncurses key table only on the registered TUI thread; marshal key decoding there.
   ASSERT(is_tui_thread());

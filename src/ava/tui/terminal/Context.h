@@ -265,7 +265,7 @@ class Context final
   // Return the ESC delay being used.
   int get_escdelay() const;                                             // get_escdelay
   // Returns a character string corresponding to the key c.
-  std::string_view keyname(int c) const;                                // keyname
+  static std::string_view keyname(int c);                               // keyname
 
   // Flush output_file_ after a call to write_raw_sequence(..., false).
   bool flush_raw();
