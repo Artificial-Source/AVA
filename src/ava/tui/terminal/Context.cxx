@@ -225,7 +225,8 @@ int Context::get_wch() const
   ASSERT(is_tui_thread());
   wint_t wch = 0;
   [[maybe_unused]] int res = ::get_wch(&wch);
-  // Call blocking get_wch only while stdscr has no timeout and terminal input remains available; use read_wch under a ScopedTimeout for fallible reads.
+  // Call blocking get_wch only while stdscr has no timeout and terminal input remains available;
+  // use get_wch(wint_t*) under a ScopedTimeout for fallible reads.
   ASSERT(res != ERR);
   return static_cast<int>(wch);
 }
@@ -569,23 +570,22 @@ bool Context::can_change_colors() const
   return color_palette_->last_mutable_palette_index() > 0;
 }
 
-int Context::read_wch(wint_t* value_out)
+int Context::get_wch(wint_t* value_out)
 {
   // Read native terminal input only on the registered TUI thread; marshal input handling there.
   ASSERT(is_tui_thread());
-  // Canonical Context replay has first authority over bytes consumed by bounded startup negotiation. It returns logical wide characters
-  // with ncurses' ordinary OK status; only after that queue is empty may wget_wch read the terminal and report OK, KEY_CODE_YES, or ERR.
-  if (AI_UNLIKELY(keyboard_protocols_.try_get_wch({}, value_out)))
-    return OK;
+  // The buffered input was typed before anything that ncurses can still read.
+  // Call runtime_input::queue_buffered_keyboard_input after initializing the Context and after restore_terminal_after_handoff.
+  ASSERT(!keyboard_protocols_.has_buffered_input());
   return ::get_wch(value_out);
 }
 
-// Registered TUI thread: preserve read_wch's distinction between native ERR and a
+// Registered TUI thread: preserve get_wch's distinction between native ERR and a
 // consumed unsupported key, so input drainage does not strand ncurses-buffered keys.
 std::optional<Key> Context::read_curses_key(wchar_t& wch_out)
 {
   wint_t value;
-  int const result = read_wch(&value);
+  int const result = get_wch(&value);
   if (result == ERR)
     return std::nullopt;
   if (result == KEY_CODE_YES)
@@ -786,7 +786,13 @@ std::optional<Key> Context::read_curses_key(wchar_t& wch_out)
 
   // Ordinary characters use semantic control-key mappings before the caller encodes
   // a WideCharacter into owned UTF-8; the character remains available to that caller.
-  wchar_t const wch = wch_out = static_cast<wchar_t>(value);
+  wch_out = static_cast<wchar_t>(value);
+  return character_key(wch_out);
+}
+
+//static
+Key Context::character_key(wchar_t wch)
+{
   if (wch == L'\r')
     return Key::Enter;
   if (wch == L'\n')
@@ -863,7 +869,7 @@ std::optional<Key> Context::read_curses_key(wchar_t& wch_out)
 std::optional<wchar_t> Context::read_plain_wide_character()
 {
   wint_t value = 0;
-  int const result = read_wch(&value);
+  int const result = get_wch(&value);
   if (result == ERR || result == KEY_CODE_YES)
     return std::nullopt;
   return static_cast<wchar_t>(value);
@@ -873,7 +879,7 @@ std::optional<wchar_t> Context::read_plain_wide_character()
 std::optional<wchar_t> Context::read_escape_sequence_character()
 {
   wint_t value = 0;
-  int const result = read_wch(&value);
+  int const result = get_wch(&value);
   if (result == ERR)
     return std::nullopt;
   if (result == KEY_CODE_YES)

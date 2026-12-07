@@ -58,8 +58,8 @@ class TuiTerminalInputHandler
                      RuntimePromptCoordinator& prompt_coordinator);
 
   // Discards terminal input from every buffer that it can be in:
-  // - the startup replay queue;
-  // - the keyboard negotiation buffer (try_get_buffered_keyboard_input);
+  // - the startup replay queue, which also has the input that was read during keyboard negotiation
+  //   (runtime_input::queue_buffered_keyboard_input);
   // - ncurses' own FIFO and the kernel's tty input queue (flushinp()).
   // Input that was held back while the fd was blocked is not touched: this is only called when no input was found
   // while the fd was not blocked (RuntimePromptCoordinator::terminal_input_exhausted), and then none is held back.

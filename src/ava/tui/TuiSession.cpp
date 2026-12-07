@@ -527,7 +527,7 @@ void TuiSession::start()
   // A failed paint stops the session at once: the renderer then calls request_stop.
   static_cast<void>(mermaid_presentation_.service_if_changed());
   static_cast<void>(renderer_.paint_for_handoff());
-  // Input that arrived while the terminal was initialized (the startup replay queue, the keyboard negotiation buffer)
+  // Input that arrived while the terminal was initialized (the startup replay queue)
   // does not make the terminal descriptor readable.
   core::Application::tui_frontend().terminal_input_handler().maybe_have_pending_input();
 }

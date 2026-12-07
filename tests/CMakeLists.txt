@@ -480,8 +480,10 @@ set(AVA_TERMINAL_KEYBOARD_CASES
   unrelated_input
   startup_input_replay
   split_utf8_replay
+  split_paste_replay
   invalid_utf8
   handoff_input
+  handoff_queue_order
   idempotent_stop
   destructor_stop
   scoped_timeout_nesting

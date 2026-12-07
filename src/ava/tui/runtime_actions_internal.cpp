@@ -11,6 +11,7 @@
 #include "ava/tui/composer_editor.h"
 #include "ava/tui/runtime.h"
 #include "ava/tui/runtime_actions_internal.h"
+#include "ava/tui/runtime_input_internal.h"
 #include "ava/tui/runtime_internal.h"
 #include "ava/tui/runtime_render_internal.h"
 #include "ava/tui/runtime_transcript_internal.h"
@@ -32,6 +33,17 @@
 
 namespace ava::tui {
 namespace {
+
+// TUI thread: take the terminal back after a handoff, with terminal_context being the Context that was handed off.
+//
+// The input that the user typed meanwhile is queued, so that it is the next input that is read.
+void resume_terminal_after_handoff(terminal::Context& terminal_context)
+{
+  // The size of the terminal may have changed during the handoff.
+  refresh_geometry_from_kernel();
+  terminal_context.restore_terminal_after_handoff();
+  runtime_input::queue_buffered_keyboard_input();
+}
 
 // TUI thread: describe an imported reference and active preview protocol without loading
 // image bytes; callers own the returned badge text.
@@ -142,8 +154,7 @@ void RuntimeActionController::open_external_editor()
   // Frontend owns the blocking editor/process action. Restore terminal state before
   // interpreting cancellation or errors so feedback always uses the resumed TUI.
   auto edited = frontend_.on_external_editor(draft_state_.draft().text);
-  refresh_geometry_from_kernel();
-  terminal_context.restore_terminal_after_handoff();
+  resume_terminal_after_handoff(terminal_context);
 
   if (!edited)
   {
@@ -181,16 +192,14 @@ void RuntimeActionController::suspend_to_background()
   if (kill(0, SIGTSTP) != 0)
   {
     auto const saved_errno = errno;
-    refresh_geometry_from_kernel();
-    terminal_context.restore_terminal_after_handoff();
+    resume_terminal_after_handoff(terminal_context);
     presentation_state_.publish_status(std::string("failed to suspend: ") + std::strerror(saved_errno));
     static_cast<void>(terminal_context.beep());
     static_cast<void>(renderer_.paint_for_handoff());
     return;
   }
   // Continues after fg/SIGCONT. Geometry may have changed while stopped.
-  refresh_geometry_from_kernel();
-  terminal_context.restore_terminal_after_handoff();
+  resume_terminal_after_handoff(terminal_context);
 
   presentation_state_.publish_status("resumed from background");
   static_cast<void>(renderer_.paint_for_handoff());

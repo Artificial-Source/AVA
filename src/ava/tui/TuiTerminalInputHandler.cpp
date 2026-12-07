@@ -104,11 +104,6 @@ bool TuiTerminalInputHandler::discard_buffered_terminal_input()
   // Clear every replay source and flush native buffering before accepting keys;
   // otherwise a stale 'a' after a bad byte could become a permission answer.
   runtime_input::clear_startup_input_queue();
-  auto& terminal = ava::core::Application::instance().terminal_context();
-  wchar_t discarded = 0;
-  while (terminal.try_get_buffered_keyboard_input(&discarded))
-  {
-  }
   if (!terminal::Context::flushinp())
   {
     terminal_error_ = true;

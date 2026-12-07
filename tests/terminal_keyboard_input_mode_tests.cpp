@@ -35,6 +35,12 @@ constexpr std::string_view kHandoffInput = "abc";
 // Kitty flags and device-attributes replies, completing a Kitty negotiation.
 constexpr std::string_view kKittyReplies = "\x1b[?1u\x1b[?1;2c";
 
+// Return the text of the paste of the split_paste_replay case: so long that the first raw read of the Context doesn't reach its end.
+std::string split_paste_text()
+{
+  return std::string(4096, 'x') + "end";
+}
+
 // Return the malformed UTF-8 startup bytes of the invalid_utf8 case: 14 bytes that are each replayed as U+FFFD.
 std::string malformed_utf8_input()
 {
@@ -197,21 +203,28 @@ void test_unrelated_input_is_buffered()
   expect(take_buffered_input(context).empty(), "taking buffered negotiation input must clear it");
 }
 
+// Read input until there is no more and return the text of all inputs, concatenated.
+std::string read_input_text()
+{
+  using namespace ava::tui::runtime_input;
+  std::string text;
+  for (;;)
+  {
+    auto const polled = read_curses_input();
+    if (polled.kind == InputPollKind::Empty)
+      return text;
+    text += polled.input.text;
+  }
+}
+
 // Verify Context exposes negotiation-preserved bytes exactly once to the runtime input owner.
 void test_context_replays_preserved_startup_input_once()
 {
   terminal::Context& context = ava::core::Application::instance().terminal_context();
   std::string const preserved = std::string("typed") + static_cast<char>(0xc3) + static_cast<char>(0xa9);
-  std::string replayed;
-  for (std::size_t index = 0; index < 6; ++index)
-  {
-    auto const input = ava::tui::runtime_input::decode_terminal_input(context);
-    expect(input.has_value(), "every preserved startup character decodes to an input");
-    if (input)
-      replayed += input->text;
-  }
-
-  expect(replayed == preserved, "runtime input re-encodes canonical wide startup characters to their original UTF-8 text");
+  ava::tui::runtime_input::queue_buffered_keyboard_input();
+  expect(ava::tui::runtime_input::startup_input_queue_size() == 6, "every preserved startup character is queued as one input");
+  expect(read_input_text() == preserved, "runtime input re-encodes canonical wide startup characters to their original UTF-8 text");
   wchar_t wch = 0;
   expect(!context.try_get_buffered_keyboard_input(&wch), "Context exposes each negotiation-preserved character exactly once");
   expect(!context.try_get_buffered_keyboard_input(nullptr), "a null Context output pointer consumes no buffered keyboard input");
@@ -221,16 +234,32 @@ void test_context_replays_preserved_startup_input_once()
 void test_runtime_replays_utf8_split_between_negotiation_and_descriptor()
 {
   constexpr std::size_t raw_read_size = 4096;
-  terminal::Context& context = ava::core::Application::instance().terminal_context();
-  auto const padding_size = raw_read_size - std::string_view("\x1b[?1u\x1b[?1;2c").size() - 1;
+  auto const padding_size = raw_read_size - kKittyReplies.size() - 1;
+  ava::tui::runtime_input::queue_buffered_keyboard_input();
+  expect(ava::tui::runtime_input::startup_input_queue_size() == padding_size + 1, "all buffered input is queued, regardless of the capacity for probe input");
   for (std::size_t index = 0; index < padding_size; ++index)
   {
-    auto const input_event = ava::tui::runtime_input::decode_terminal_input(context);
-    expect(input_event && input_event->text == "x", "startup padding remains ordered before the split UTF-8 character");
+    auto const polled = ava::tui::runtime_input::read_curses_input();
+    expect(polled.kind == ava::tui::runtime_input::InputPollKind::Input && polled.input.text == "x",
+           "startup padding remains ordered before the split UTF-8 character");
   }
-  auto const unicode = ava::tui::runtime_input::decode_terminal_input(context);
-  expect(unicode && unicode->event.key == ava::tui::terminal::Key::Character && unicode->text == "\xc3\xa9",
+  auto const unicode = ava::tui::runtime_input::read_curses_input();
+  expect(unicode.kind == ava::tui::runtime_input::InputPollKind::Input && unicode.input.event.key == ava::tui::terminal::Key::Character &&
+             unicode.input.text == "\xc3\xa9",
          "runtime input combines a UTF-8 sequence split between negotiation storage and the descriptor");
+}
+
+// Verify that a bracketed paste of which only the first part was read during negotiation is queued as a single paste,
+// and that the input that follows the paste is left for ncurses to read.
+void test_paste_split_between_negotiation_and_descriptor()
+{
+  using namespace ava::tui::runtime_input;
+  queue_buffered_keyboard_input();
+  expect(startup_input_queue_size() == 1, "a partially buffered paste is queued as one input");
+  auto const paste = read_curses_input();
+  expect(paste.kind == InputPollKind::Input && paste.input.bracketed_paste && paste.input.text == split_paste_text(),
+         "a paste that is split between negotiation storage and the descriptor remains complete");
+  expect(read_input_text() == "z", "input that follows the paste is read normally");
 }
 
 // Verify malformed UTF-8 can never be decoded into Escape, a surrogate, or an out-of-range scalar.
@@ -259,6 +288,26 @@ void test_handoff_preserves_only_unconsumed_input()
   context.leave_terminal_for_handoff();
   context.restore_terminal_after_handoff();
   expect(take_buffered_input(context) == "bc", "handoff restart retains unconsumed characters without replaying the consumed prefix");
+}
+
+// Verify that input that is typed during a handoff is read after the input that was already queued before the handoff.
+void test_handoff_input_follows_queued_input()
+{
+  using namespace ava::tui::runtime_input;
+  FILE* input = process_terminal_test_input();
+  terminal::Context& context = ava::core::Application::instance().terminal_context();
+
+  queue_buffered_keyboard_input();
+  auto const first = read_curses_input();
+  expect(first.kind == InputPollKind::Input && first.input.text == "a", "handoff fixture reads its first queued input");
+
+  context.leave_terminal_for_handoff();
+  reset_terminal_input_file(input);
+  prepare_input(input, "de" + std::string(kKittyReplies));
+  context.restore_terminal_after_handoff();
+  queue_buffered_keyboard_input();
+
+  expect(read_input_text() == "bcde", "input from before the handoff precedes input that was typed during the handoff");
 }
 
 // Verify that explicit repeated shutdown emits each required restoration sequence only once.
@@ -335,10 +384,15 @@ void prepare_terminal_keyboard_input_mode_test_case(std::string_view test_case, 
     std::string const bytes = malformed_utf8_input() + std::string(kKittyReplies);
     expect(std::fwrite(bytes.data(), 1, bytes.size(), input) == bytes.size(), "malformed UTF-8 startup fixture must be written completely");
   }
-  else if (test_case == "handoff_input")
+  else if (test_case == "handoff_input" || test_case == "handoff_queue_order")
   {
     std::string const bytes = std::string(kHandoffInput) + std::string(kKittyReplies);
     expect(std::fwrite(bytes.data(), 1, bytes.size(), input) == bytes.size(), "handoff startup fixture must be written completely");
+  }
+  else if (test_case == "split_paste_replay")
+  {
+    std::string const bytes = std::string(kKittyReplies) + "\x1b[200~" + split_paste_text() + "\x1b[201~z";
+    expect(std::fwrite(bytes.data(), 1, bytes.size(), input) == bytes.size(), "split paste startup fixture must be written completely");
   }
   else if (test_case == "split_utf8_replay")
   {
@@ -376,6 +430,10 @@ void run_terminal_keyboard_input_mode_test_case(std::string_view test_case)
     test_invalid_utf8_replays_as_replacement_characters();
   else if (test_case == "handoff_input")
     test_handoff_preserves_only_unconsumed_input();
+  else if (test_case == "handoff_queue_order")
+    test_handoff_input_follows_queued_input();
+  else if (test_case == "split_paste_replay")
+    test_paste_split_between_negotiation_and_descriptor();
   else if (test_case == "idempotent_stop")
     test_stop_is_idempotent();
   else if (test_case == "destructor_stop")

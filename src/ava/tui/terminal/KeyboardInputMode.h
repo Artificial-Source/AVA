@@ -14,8 +14,9 @@ class Context;
 
 // Negotiates enhanced keyboard reporting for one terminal Context and restores every mode it may have requested.
 //
-// Construction is inert. Call start once before normal ncurses input processing; Context then replays try_get_wch() through
-// the runtime input loop so bytes unrelated to negotiation are not lost. This object and its Context must have nested lifetimes.
+// Construction is inert. Call start once before normal ncurses input processing. The bytes that start read but that are unrelated to
+// the negotiation must then be taken with try_get_wch before ncurses reads any input, so that they are not lost or reordered.
+// This object and its Context must have nested lifetimes.
 class KeyboardInputMode final
 {
  private:
@@ -56,6 +57,9 @@ class KeyboardInputMode final
   // Invalid or still-truncated UTF-8 consumes one byte as U+FFFD, ensuring malformed input cannot alias a control character.
   // Returns false without consuming input when `value_out` is null or no buffered input remains.
   bool try_get_wch(utils::Badge<Context>, wint_t* value_out);
+
+  // Return true iff there are bytes that were retained during negotiation and not yet moved out by try_get_wch.
+  bool has_buffered_input() const { return buffered_input_offset_ < buffered_input_.size(); }
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 };

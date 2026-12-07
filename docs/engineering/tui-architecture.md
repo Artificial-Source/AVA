@@ -218,8 +218,8 @@ subagent coordinator before `run` starts. Then `run` repeats:
    expired it only looks at the first running timer.
 2. **Wait.** Sleep until terminal input is ready, a signal arrives, a producer notifies, or the
    first running timer expires.
-   Terminal input is never left behind above the descriptor (in ncurses' own queue, in the
-   keyboard negotiation buffer or in the startup replay queue) when the loop gets here:
+   Terminal input is never left behind above the descriptor (in ncurses' own queue or in
+   the startup replay queue) when the loop gets here:
    the last input service read until it found no input, or the terminal-input-pending Event was
    notified, which makes this wait return at once. `expire` returns that deadline and records it,
    so that a timer that another thread starts, to expire before it, wakes the TUI thread. A deadline in the past, of a timer that was started during this
@@ -363,7 +363,7 @@ does not imply bounded queue storage.
 | Mermaid TUI presentation | 128 retained records and 4 MiB of accepted output; at most 32 pending backend requests. Candidate scanning can temporarily examine the full transcript, so retained-record limits are not peak-allocation limits. |
 | Startup input replay | 64 decoded events. A paste has at most 1 MiB of text, stored in both the full event and its key-event view. The internal enqueue helper has no independent byte cap; production decoding supplies the size limit. |
 | Paste and escape decoding | 1 MiB of retained paste text and 16 KiB per escape sequence. A truncated paste tail retains only a flag and a closing-marker position, and is discarded through normal polling. |
-| Native input and keyboard negotiation | A raw read is at most 4096 bytes. Startup keyboard negotiation has two 50-ms collection phases but no total byte cap, unchanged from the baseline. ncurses and the kernel own their own buffers. |
+| Native input and keyboard negotiation | A raw read is at most 4096 bytes. Startup keyboard negotiation has two 50-ms collection phases but no total byte cap, unchanged from the baseline. Everything that it read besides the replies is decoded into the startup replay queue before any other input is read; the 64-event capacity of that queue does not apply to it. ncurses and the kernel own their own buffers. |
 | One input turn | At most 32 decoded or discarded results. Escape/paste continuation can perform multiple native reads within one result. |
 
 The limits live in [input decoding](../../src/ava/tui/runtime_input.cpp),

@@ -203,6 +203,9 @@ app::ExitCode TuiFrontEnd::run()
     // There is no new query after a suspend/resume and a reply that arrives too late is ignored,
     // so that the automatically selected theme cannot change once it is on screen.
     TerminalBackgroundDetectionGuard terminal_background_detection;
+    // Initializing the terminal, above, possibly read input that the user typed. Queue that before anything else reads input,
+    // but after the construction of terminal_background_detection, which clears that queue.
+    runtime_input::queue_buffered_keyboard_input();
     maybe_probe_terminal_background_appearance(terminal_context);
 
     // Register the remaining events before the first wait: the terminal input fd, the arrival of a terminal signal or a terminal

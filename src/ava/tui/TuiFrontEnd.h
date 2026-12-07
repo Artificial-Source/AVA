@@ -92,7 +92,7 @@ class TuiFrontEnd : public frontend::FrontEnd,
   // Registered here for the same reason: the application gives the wakeup to the coordinator before run() starts.
   utils::threading::EventLoop::Event const subagents_event_;
   // The Event that makes run() service the terminal input although its descriptor need not be readable:
-  // input can wait above the descriptor (in ncurses, in the keyboard negotiation buffer or in the startup replay queue).
+  // input can wait above the descriptor (in ncurses or in the startup replay queue).
   // Registered here so that it is valid for every owner that can request it, including those of tests that never call run().
   utils::threading::EventLoop::Event const terminal_input_pending_event_;
   // The Event that makes run() process the TuiEventClients registered with event_clients_registry_;

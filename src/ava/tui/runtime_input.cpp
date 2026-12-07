@@ -27,7 +27,7 @@ namespace {
 constexpr std::size_t kMaxBracketedPasteBytes = 1024 * 1024;
 // Limit escape/control accumulation before malformed terminal input grows without bound.
 constexpr std::size_t kMaxEscapeSequenceBytes = 16 * 1024;
-// Preserve only this many startup events before leaving later input for normal polling.
+// While probing the terminal at startup, preserve only this many events before leaving later input for normal polling.
 constexpr std::size_t kStartupInputQueueCap = 64;
 
 // The decoder's session state is shared by startup probing and normal polling.
@@ -36,15 +36,8 @@ constexpr std::size_t kStartupInputQueueCap = 64;
 class InputReplay final
 {
  public:
-  // TUI startup: preserve an owned event in arrival order, without exceeding
-  // the replay capacity. False leaves a full queue unchanged.
-  [[nodiscard]] bool enqueue(RuntimeInput input)
-  {
-    if (startup_.size() >= kStartupInputQueueCap)
-      return false;
-    startup_.push_back(std::move(input));
-    return true;
-  }
+  // TUI thread: preserve an owned event in arrival order.
+  void enqueue(RuntimeInput input) { startup_.push_back(std::move(input)); }
   // TUI polling: transfer the oldest saved event before reading newer native
   // input. No value means the caller may continue with the terminal decoder.
   [[nodiscard]] std::optional<RuntimeInput> take_startup()
@@ -105,7 +98,7 @@ class InputReplay final
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
-  // Startup probing appends at most 64 owned events; ordinary polling removes them.
+  // Owned events that were read during keyboard negotiation, or while probing the terminal at startup; ordinary polling removes them.
   std::deque<RuntimeInput> startup_;
   // TUI-only paste ownership, set at its start and cleared by its full closing
   // marker or a terminal-session boundary. Prompt cleanup preserves it.
@@ -168,12 +161,30 @@ RuntimeInput space_input()
                       .resize = false};
 }
 
+// Where to read the characters from that follow the first character of an input.
+enum class SequenceSource
+{
+  terminal,                  // The terminal.
+  keyboard_buffer_first      // What the Context buffered during keyboard negotiation and, once that is empty, the terminal.
+};
+
+// Return the next character that the Context buffered during keyboard negotiation.
+//
+// Returns nullopt if there is none, or if source is SequenceSource::terminal; then the character must be read from the terminal.
+std::optional<wchar_t> try_read_buffered_character(terminal::Context& terminal_context, SequenceSource source)
+{
+  wchar_t character;
+  if (source == SequenceSource::keyboard_buffer_first && terminal_context.try_get_buffered_keyboard_input(&character))
+    return character;
+  return std::nullopt;
+}
+
 // TUI thread with a live Context, after consuming ESC: accumulate and encode the
 // sequence body up to the byte cap. The caller scopes the per-read timeout; this
 // function owns returned bytes and stops on completion, timeout/read failure,
 // unencodable input or a special key other than Backspace. It does not replay a
 // character already consumed when a size/encoding check ends assembly.
-std::string read_escape_sequence_body(terminal::Context& terminal_context)
+std::string read_escape_sequence_body(terminal::Context& terminal_context, SequenceSource source)
 {
   std::string consumed;
   consumed.reserve(32);
@@ -181,7 +192,9 @@ std::string read_escape_sequence_body(terminal::Context& terminal_context)
   // stays available for the next input-budget item rather than joining this one.
   while (consumed.size() < kMaxEscapeSequenceBytes)
   {
-    auto const character = terminal_context.read_escape_sequence_character();
+    auto character = try_read_buffered_character(terminal_context, source);
+    if (!character)
+      character = terminal_context.read_escape_sequence_character();
     if (!character)
       break;
     auto const encoded = encode_wide_character(*character);
@@ -199,7 +212,7 @@ std::string read_escape_sequence_body(terminal::Context& terminal_context)
 // The temporary 1 s timeout applies to each read, not to the complete paste; restore
 // the previous timeout before returning. If the marker has not arrived, later polls
 // discard the tail instead of dispatching its characters as ordinary keys.
-RuntimeInput read_bracketed_paste(terminal::Context& terminal_context)
+RuntimeInput read_bracketed_paste(terminal::Context& terminal_context, SequenceSource source)
 {
   auto& replay = input_replay();
   replay.begin_paste();
@@ -208,7 +221,9 @@ RuntimeInput read_bracketed_paste(terminal::Context& terminal_context)
     terminal::ScopedTimeout scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(1000));
     while (pasted.size() < kMaxBracketedPasteBytes)
     {
-      auto const character = terminal_context.read_plain_wide_character();
+      auto character = try_read_buffered_character(terminal_context, source);
+      if (!character)
+        character = terminal_context.read_plain_wide_character();
       if (!character)
         break;
       if (replay.observe_paste_character(*character))
@@ -219,7 +234,7 @@ RuntimeInput read_bracketed_paste(terminal::Context& terminal_context)
         // after ESC. Paste-end ends the paste; an armed OSC 11 reply is handled and
         // discarded without joining the paste payload; all other escape content is
         // preserved under ordinary paste normalization and the byte cap.
-        auto const consumed = read_escape_sequence_body(terminal_context);
+        auto const consumed = read_escape_sequence_body(terminal_context, source);
         bool ended = false;
         for (unsigned char byte : consumed)
           ended = replay.observe_paste_character(byte) || ended;
@@ -248,12 +263,12 @@ RuntimeInput read_bracketed_paste(terminal::Context& terminal_context)
 // per-read escape timeout and restore the caller's setting. No continuation means
 // a standalone Escape; a consumed unrecognized/protocol sequence yields Unknown,
 // while paste-start assembles one paste event. Returned text owns its bytes.
-std::optional<RuntimeInput> read_escape_sequence_input(terminal::Context& terminal_context)
+std::optional<RuntimeInput> read_escape_sequence_input(terminal::Context& terminal_context, SequenceSource source)
 {
   std::string consumed;
   {
     terminal::ScopedTimeout scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(config::default_terminal_escape_delay_ms));
-    consumed = read_escape_sequence_body(terminal_context);
+    consumed = read_escape_sequence_body(terminal_context, source);
   }
 
   if (consumed.empty())
@@ -263,7 +278,7 @@ std::optional<RuntimeInput> read_escape_sequence_input(terminal::Context& termin
   if (terminal_background_response_handle(consumed))
     return unknown_input();
   if (consumed == "[200~")
-    return read_bracketed_paste(terminal_context);
+    return read_bracketed_paste(terminal_context, source);
   auto event = terminal_escape_sequence_event(consumed);
   if (event.key != Key::Unknown)
     return event_input(std::move(event));
@@ -339,19 +354,23 @@ std::size_t startup_input_queue_size()
 // the passed value is not saved; callers must check capacity before reading more input.
 bool enqueue_startup_input(RuntimeInput input)
 {
-  return input_replay().enqueue(std::move(input));
+  if (input_replay().startup_size() >= kStartupInputQueueCap)
+    return false;
+  input_replay().enqueue(std::move(input));
+  return true;
 }
 
+namespace {
+
+// TUI thread with a live Context: decode the input that starts with key, reading the rest of an escape sequence or paste from source.
+//
+// If key was read as a plain character, then value must be that character.
 // Escape/paste continuation temporarily replaces the current timeout with its own.
-std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context)
+RuntimeInput decode_input_starting_with(terminal::Context& terminal_context, Key key, wchar_t value, SequenceSource source)
 {
-  wchar_t value = 0;
-  auto key = terminal_context.read_curses_key(value);
-  if (!key)
-    return std::nullopt;
   // A cap or timeout ends the retained prefix, not the terminal's paste. Spend
   // one input-budget item per tail character; never turn it into prompt keys.
-  if (input_replay().discard_tail(*key, value))
+  if (input_replay().discard_tail(key, value))
     return unknown_input();
   if (key == Key::WideCharacter)
   {
@@ -362,7 +381,7 @@ std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_co
   }
   if (key == Key::Escape)
   {
-    if (auto escape_input = read_escape_sequence_input(terminal_context))
+    if (auto escape_input = read_escape_sequence_input(terminal_context, source))
       return *escape_input;
     return key_input(Key::Escape);
   }
@@ -385,7 +404,18 @@ std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_co
     return event_input(terminal_ncurses_mouse_event(*mouse_event));
   }
 
-  return key_input(*key);
+  return key_input(key);
+}
+
+} // namespace
+
+std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context)
+{
+  wchar_t value = 0;
+  auto const key = terminal_context.read_curses_key(value);
+  if (!key)
+    return std::nullopt;
+  return decode_input_starting_with(terminal_context, *key, value, SequenceSource::terminal);
 }
 
 // TUI decoding paths use this pure borrowed-value check to suppress unsupported
@@ -394,6 +424,21 @@ std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_co
 bool empty_curses_input(RuntimeInput const& input)
 {
   return !input.resize && input.event.key == Key::Unknown && input.text.empty() && !input.bracketed_paste;
+}
+
+// Only the first character of each input must come from the buffer: that way this never waits for new input,
+// while an input of which only the first part is buffered remains in one piece.
+void queue_buffered_keyboard_input()
+{
+  auto& terminal_context = core::Application::instance().terminal_context();
+  wchar_t character;
+  while (terminal_context.try_get_buffered_keyboard_input(&character))
+  {
+    RuntimeInput input =
+        decode_input_starting_with(terminal_context, terminal::Context::character_key(character), character, SequenceSource::keyboard_buffer_first);
+    if (!empty_curses_input(input))
+      input_replay().enqueue(std::move(input));
+  }
 }
 
 // TUI input stage: consume replay or try one initial native read without sleeping.

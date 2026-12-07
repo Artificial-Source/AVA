@@ -19,6 +19,15 @@ namespace ava::tui::runtime_input {
 // Reject paste, control keys, ASCII controls and invalid UTF-8 byte shapes; this does
 // not check full Unicode scalar validity. Returned bytes own their storage; no terminal read occurs.
 [[nodiscard]] std::optional<std::string> printable_jump_target(RuntimeInput const& input);
+// Decode the input that the terminal Context buffered while it negotiated the keyboard protocol, and append it to the startup
+// queue that read_curses_input reads first.
+//
+// Call this on the TUI thread after each such negotiation, that is, after the terminal Context was initialized and after
+// Context::restore_terminal_after_handoff, and before any other input is read. Because all buffered input must be taken,
+// the capacity of the startup queue doesn't apply here.
+// This is cheap when nothing was buffered. An escape sequence or paste that is buffered only partially is completed
+// from the terminal, using the normal timeouts for that.
+void queue_buffered_keyboard_input();
 // TUI thread with an initialized Application terminal: take startup replay first,
 // otherwise decode without waiting for an initial key. Restore the previous timeout
 // before returning. Escape/paste assembly may still wait after the first byte; poll
@@ -32,15 +41,16 @@ void clear_startup_input_queue();
 // TUI thread at actual terminal-session entry/exit: clear both startup replay
 // and incomplete-paste tracking. Never use this when opening or closing a prompt.
 void reset_input_decoder();
-// TUI thread: inspect preserved startup events without consuming them; capacity is
-// 64 and no producer thread may read or mutate this unsynchronized queue.
+// TUI thread: inspect preserved startup events without consuming them. This can exceed the
+// capacity of enqueue_startup_input (64) after queue_buffered_keyboard_input.
+// No producer thread may read or mutate this unsynchronized queue.
 [[nodiscard]] std::size_t startup_input_queue_size();
 // TUI thread after decoding an actionable startup event: move it into FIFO replay
 // for later normal reads. False means capacity is full and the passed event was not saved.
 [[nodiscard]] bool enqueue_startup_input(RuntimeInput input);
 // Decode one item from terminal_context, the live initialized Context of the TUI thread.
 //
-// Reads through the Context's canonical replay/native reader using its current timeout,
+// Reads through the Context's native reader using its current timeout,
 // bypassing this module's startup queue. Only a native ERR returns std::nullopt: no input
 // arrived before the timeout, or the bytes could not be decoded. Unsupported input still
 // returns a value (see empty_curses_input), so callers cannot mistake it for drained input.
