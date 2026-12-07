@@ -55,7 +55,7 @@ void reset_input_decoder();
 // arrived before the timeout, or the bytes could not be decoded. Unsupported input still
 // returns a value (see empty_curses_input), so callers cannot mistake it for drained input.
 // Escape/paste may consume additional reads; the returned event owns all of its text.
-[[nodiscard]] std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context);
+[[nodiscard]] std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context, terminal::BasicWindow& focussed_window);
 // TUI startup probe with an initialized terminal: preserve complete events while
 // consuming protocol replies until the requested duration elapses or 64 events are
 // queued. Check the deadline between decodes; a decode already started can overrun it.

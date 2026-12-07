@@ -3,6 +3,7 @@
 #include "Border.h"
 #include "ComplexChar.h"
 #include "Dimension.h"
+#include "Key.h"
 #include "Margin.h"
 #include "Position.h"
 
@@ -515,10 +516,20 @@ class BasicWindow
       attr_set(original_rendition);
   }
 
+  // Read native input using the current timeout. nullopt means native ERR (empty/timeout/read failure);
+  // Key::Unknown means an unsupported key was consumed. Keep draining after Unknown before waiting on the descriptor.
+  // When the key came from a plain character (Key::WideCharacter and the control-character mappings such as Key::Escape),
+  // wch_out holds that character. For keys decoded from an ncurses key code it is left unchanged.
+  std::optional<Key> read_curses_key(wchar_t& wch_out);
+
 #ifdef CWDEBUG
   // We have a custom print_members.
   AVA_PRINT_ON_MEMBERS
 #endif
+
+ private:
+  // Private because it returns internal ncurses codes.
+  int get_wch(wint_t* value_out);
 };
 
 } // namespace ava::tui::terminal

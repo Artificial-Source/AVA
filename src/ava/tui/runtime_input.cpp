@@ -409,10 +409,10 @@ RuntimeInput decode_input_starting_with(terminal::Context& terminal_context, Key
 
 } // namespace
 
-std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context)
+std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context, terminal::BasicWindow& focussed_window)
 {
   wchar_t value = 0;
-  auto const key = terminal_context.read_curses_key(value);
+  auto const key = focussed_window.read_curses_key(value);
   if (!key)
     return std::nullopt;
   return decode_input_starting_with(terminal_context, *key, value, SequenceSource::terminal);
@@ -435,7 +435,7 @@ void queue_buffered_keyboard_input()
   while (terminal_context.try_get_buffered_keyboard_input(&character))
   {
     RuntimeInput input =
-        decode_input_starting_with(terminal_context, terminal::Context::character_key(character), character, SequenceSource::keyboard_buffer_first);
+        decode_input_starting_with(terminal_context, terminal::character_key(character), character, SequenceSource::keyboard_buffer_first);
     if (!empty_curses_input(input))
       input_replay().enqueue(std::move(input));
   }
@@ -453,7 +453,7 @@ InputPollResult read_curses_input()
   // Only the initial native read is nonblocking. The decoder temporarily applies
   // its existing escape/paste continuation timeouts once a sequence has started.
   terminal::ScopedTimeout scoped_timeout = terminal_context.timeout(std::chrono::milliseconds(0));
-  std::optional<RuntimeInput> input = decode_terminal_input(terminal_context);
+  std::optional<RuntimeInput> input = decode_terminal_input(terminal_context, terminal_context.stdscr());
   if (!input)
     return {.kind = InputPollKind::Empty};
   if (empty_curses_input(*input))
@@ -483,7 +483,7 @@ void drain_startup_probe_input(std::chrono::milliseconds deadline)
     std::optional<RuntimeInput> input;
     {
       terminal::ScopedTimeout scoped_timeout = terminal_context.timeout(remaining);
-      input = decode_terminal_input(terminal_context);
+      input = decode_terminal_input(terminal_context, terminal_context.stdscr());
     }
     // Nothing arrived before the timeout, or only input that is not worth saving; the deadline check above decides whether to read again.
     if (!input || empty_curses_input(*input))

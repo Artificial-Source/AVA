@@ -21,6 +21,7 @@ target_sources(ava_terminal
     "GraphemeRun.cxx"
     "GraphemeSpan.cxx"
     "HorizontalLayout.cxx"
+    "Key.cxx"
     "KeyboardInputMode.cxx"
     "LayoutItem.cxx"
     "MouseEvent.cxx"

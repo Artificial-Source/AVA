@@ -84,7 +84,7 @@ void test_mouse_event_decoding()
     std::rewind(input);
     auto const report_label = " (report " + std::to_string(index) + ")";
     wchar_t wch = 0;
-    auto const key = context.read_curses_key(wch);
+    auto const key = context.stdscr().read_curses_key(wch);
     expect(key == terminal::Key::Mouse, "ncurses must recognize each SGR mouse report" + report_label);
     if (key != terminal::Key::Mouse)
       return;
@@ -98,7 +98,7 @@ void test_mouse_event_decoding()
     expect(event->event() == actions[index], "mouse action must distinguish press, release, and motion" + report_label);
     expect(static_cast<uint8_t>(event->modifiers()) == (index == 0 ? 7 : 0), "Shift, Alt, and Ctrl modifiers must combine independently" + report_label);
     // A text marker terminates native mouse look-ahead without relying on the fixture's EOF behavior.
-    auto const fence_key = context.read_curses_key(wch);
+    auto const fence_key = context.stdscr().read_curses_key(wch);
     expect(fence_key == terminal::Key::WideCharacter && wch == L'x', "mouse decoding must leave the text fence intact" + report_label);
     if (fence_key != terminal::Key::WideCharacter || wch != L'x')
       return;
