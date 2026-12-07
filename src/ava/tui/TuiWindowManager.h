@@ -78,7 +78,7 @@ class TuiWindowManager
   TuiWindowBase* window_at(terminal::Position pos) const;
 
   // Return the window that has the focus, or nullptr if there is none.
-  TuiWindowBase* focused() const { return focused_; }
+  TuiWindowBase* focused_window() const { return focused_window_; }
 
   // Route `event` to a window: keyboard events to the focused window; wheel events to the visible overlay, or else to
   // the wheel target; other mouse events to the visible overlay, or else to the window under the pointer.
@@ -124,7 +124,7 @@ class TuiWindowManager
   TuiWindowBase* active_modal() const;
   // Return true iff `window` is shown, not squeezed out of its column and not a suspended modal overlay.
   bool is_visible(TuiWindowBase const& window) const;
-  // Recompute focused_ and visible_overlay_ after a change of the set of shown windows, or of the overlay's rectangle;
+  // Recompute focused_window_ and visible_overlay_ after a change of the set of shown windows, or of the overlay's rectangle;
   // notify windows that gained or lost the focus and mark windows that were exposed.
   void update_focus_and_overlay();
   // Mark every visible non-overlay window that intersects `area` as needing touch and stage.
@@ -136,7 +136,7 @@ class TuiWindowManager
   std::vector<Column> columns_;                         // The columns, indexed by the value returned by add_column.
   TuiWindowBase* default_focus_{nullptr};               // Has the focus when no modal is shown.
   TuiWindowBase* wheel_target_{nullptr};                // Receives wheel events when no overlay is visible.
-  TuiWindowBase* focused_{nullptr};                     // The window that was last told it has the focus.
+  TuiWindowBase* focused_window_{nullptr};              // The window that was last told it has the focus.
   TuiWindowBase* visible_overlay_{nullptr};             // The overlay that is currently visible, if any.
   terminal::Rectangle visible_overlay_rectangle_;       // The outer rectangle of visible_overlay_ when it was last checked.
   std::optional<bool> cursor_visible_;                  // The last cursor visibility set by paint_frame.

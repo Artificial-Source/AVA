@@ -129,22 +129,23 @@ void test_focus_follows_modal_priority()
   FakeWindow settings("settings", log, manager, TuiWindowPlacement::Overlay, {{2, 10}, {10, 60}}, 10);
   composer.show();
   manager.set_default_focus(composer);
-  expect(manager.focused() == &composer && log == Log{"composer.focus"}, "the shown default focus must get the focus: got " + join(log));
+  expect(manager.focused_window() == &composer && log == Log{"composer.focus"}, "the shown default focus must get the focus: got " + join(log));
 
   log.clear();
   settings.show();
-  expect(manager.focused() == &settings && log == Log{"composer.unfocus", "settings.focus"},
+  expect(manager.focused_window() == &settings && log == Log{"composer.unfocus", "settings.focus"},
          "a shown modal overlay must take the focus from the default focus: got " + join(log));
 
   log.clear();
   prompt.show();
-  expect(manager.focused() == &prompt && log == Log{"settings.unfocus", "prompt.focus"}, "a higher-priority modal must take the focus: got " + join(log));
+  expect(manager.focused_window() == &prompt && log == Log{"settings.unfocus", "prompt.focus"},
+         "a higher-priority modal must take the focus: got " + join(log));
   expect(manager.window_at({5, 20}) == nullptr, "an overlay must be suspended (not hit-tested) while a higher-priority tiled modal has the focus");
 
   log.clear();
   prompt.hide();
   settings.hide();
-  expect(manager.focused() == &composer && log == Log{"prompt.unfocus", "settings.focus", "settings.unfocus", "composer.focus"},
+  expect(manager.focused_window() == &composer && log == Log{"prompt.unfocus", "settings.focus", "settings.unfocus", "composer.focus"},
          "hiding the modals must return the focus step by step to the default focus: got " + join(log));
 }
 

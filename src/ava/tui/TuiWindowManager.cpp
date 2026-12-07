@@ -76,8 +76,8 @@ void TuiWindowManager::remove(TuiWindowBase& window)
   if (wheel_target_ == &window)
     wheel_target_ = nullptr;
   // `window` is being destroyed: it can not be told that it lost the focus anymore.
-  if (focused_ == &window)
-    focused_ = nullptr;
+  if (focused_window_ == &window)
+    focused_window_ = nullptr;
   update_focus_and_overlay();
   // The other windows of its column might move into its place.
   if (window.shown_ && window.column_)
@@ -246,9 +246,9 @@ void TuiWindowManager::update_focus_and_overlay()
   }
 
   TuiWindowBase* const focus = modal ? modal : (default_focus_ && default_focus_->shown_ ? default_focus_ : nullptr);
-  if (focus != focused_)
+  if (focus != focused_window_)
   {
-    TuiWindowBase* const previous = std::exchange(focused_, focus);
+    TuiWindowBase* const previous = std::exchange(focused_window_, focus);
     if (previous)
       previous->focus_changed(false);
     if (focus)
@@ -314,7 +314,7 @@ TuiInputOutcome TuiWindowManager::dispatch(InputEvent const& event)
           target = window_at(*pos);
       break;
     default:
-      return focused_ ? focused_->handle_key(event) : TuiInputOutcome::Pass;
+      return focused_window_ ? focused_window_->handle_key(event) : TuiInputOutcome::Pass;
   }
   if (!target)
     return TuiInputOutcome::Pass;
@@ -357,12 +357,12 @@ void TuiWindowManager::stage_frame()
   };
   std::vector<TuiWindowBase*> staging_order;
   for (TuiWindowBase* window : windows_)
-    if (window != focused_ && is_visible(*window))
+    if (window != focused_window_ && is_visible(*window))
       staging_order.push_back(window);
-  if (focused_ && is_visible(*focused_))
+  if (focused_window_ && is_visible(*focused_window_))
   {
-    focused_->needs_stage_ = true;
-    staging_order.push_back(focused_);
+    focused_window_->needs_stage_ = true;
+    staging_order.push_back(focused_window_);
   }
   for (auto window = staging_order.begin(); window != staging_order.end(); ++window)
   {
@@ -389,7 +389,7 @@ bool TuiWindowManager::paint_frame()
   // is shown after it, so that it is never seen moving over the screen while ncurses draws.
   terminal::Context& terminal_context = core::Application::instance().terminal_context();
   // A cursor_visibility of 0 configures a TUI without a visible cursor.
-  bool const cursor_visible = config::cursor_visibility != 0 && focused_ && focused_->shows_cursor();
+  bool const cursor_visible = config::cursor_visibility != 0 && focused_window_ && focused_window_->shows_cursor();
   bool const visibility_changes = cursor_visible_ != cursor_visible;
   cursor_visible_ = cursor_visible;
   if (visibility_changes && !cursor_visible)

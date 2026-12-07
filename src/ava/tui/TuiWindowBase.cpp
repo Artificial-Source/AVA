@@ -25,7 +25,7 @@ void TuiWindowBase::outer_rectangle_changed(terminal::Rectangle outer_rectangle)
 
 bool TuiWindowBase::has_focus() const
 {
-  return manager_.focused() == this;
+  return manager_.focused_window() == this;
 }
 
 void TuiWindowBase::mark_content_dirty()
