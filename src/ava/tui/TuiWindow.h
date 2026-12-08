@@ -25,6 +25,9 @@ class TuiWindow : public TuiWindowBase, public terminal::Window
   // Use this instead of terminal::Window::relocate, so that the manager knows where this window is.
   void place(terminal::Position outer_top_left);
 
+  // Return the writable area.
+  terminal::BasicWindow& input_window() override final { return *this; }
+
  private:
   // Stage the outer window when its border was (re)drawn, then the writable area;
   // the terminal cursor is left at the cursor of the writable area iff this window has the focus.

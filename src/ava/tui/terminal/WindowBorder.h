@@ -29,6 +29,7 @@ class WindowBorder
   BasicWindow outer_window_;            // The margin-inclusive parent, or an empty wrapper when the margin is empty.
   Border border_;                       // The immutable (except for the lhs color) border and margin configuration.
   bool need_border_stage_ = false;      // True iff the outer window (with the border) must be staged before the writable area.
+  bool placed_ = false;                 // True iff the outer window was created.
 
  protected:
   // Construct a Window of `size` at screen position `pos`, using the immutable margin and styling in `border`.
@@ -64,7 +65,7 @@ class WindowBorder
   void set_height(uint32_t window_height, Position window_bottom_left);
 
   // Return true iff the outer window exists: always true for the size-and-position constructor, otherwise after the first set_height.
-  bool is_placed() const { return outer_window_.is_initialized(); }
+  bool is_placed() const { return placed_; }
 
   // Update the color of the left-hand-side of the border, and redraw the border.
   void change_lhs_border_color_pair(ColorPair lhs_border_color_pair);

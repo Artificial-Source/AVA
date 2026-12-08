@@ -326,6 +326,9 @@ class RuntimeRenderer final
     // Register a shown screen window with `manager`, drawing the frames of `renderer`.
     ScreenWindow(TuiWindowManager& manager, RuntimeRenderer& renderer);
 
+    // Return stdscr.
+    terminal::BasicWindow& input_window() override;
+
     // The drawn frame contains message bodies.
     AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 

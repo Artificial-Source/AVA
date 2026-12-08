@@ -1391,7 +1391,10 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
   VirtualTerminalResult result;
   ava::tui::terminal::Context& terminal_context = ava::core::Application::instance().terminal_context();
   FILE* output = terminal_context.output_stream();
+  result.screen_created = true;
+#if CW_DEBUG
   result.screen_created = terminal_context.stdscr().is_initialized();
+#endif
   if (result.screen_created)
   {
     auto const screen_size = terminal_context.size();

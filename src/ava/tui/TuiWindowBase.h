@@ -13,6 +13,10 @@ namespace ava::tui {
 struct InputEvent;
 class TuiWindowManager;
 
+namespace terminal {
+class BasicWindow;
+} // namespace terminal
+
 // Where a TuiWindowBase lives in the z-order, from bottom to top.
 enum class TuiWindowPlacement
 {
@@ -116,6 +120,11 @@ class TuiWindowBase
   // Only the focused window may leave the terminal cursor at its own cursor position (leaveok false):
   // stage() implementations should call leaveok(!has_focus()) right before staging.
   bool has_focus() const;
+
+  // Return the ncurses window that terminal input must be read from while this window has the focus.
+  //
+  // Do not keep the returned reference: rendering this window might replace the ncurses window.
+  virtual terminal::BasicWindow& input_window() = 0;
 
  private:
   // Called by the manager in a frame, before staging, when content_dirty_ was set (or, for a window in a column,

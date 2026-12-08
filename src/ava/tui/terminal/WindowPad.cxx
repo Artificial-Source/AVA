@@ -12,6 +12,7 @@ void WindowPad::build_pad()
 {
   // Construct the ncurses pad and write the grapheme clusters to it.
   build();
+  pad_.keypad(true);
   pad_.set_background(outer_window_.get_background(), false);
 }
 
@@ -21,9 +22,8 @@ void WindowPad::stage_from_pad_row(uint32_t pad_row)
 
   // pad_row must be a valid row, or point to one beyond the last content row.
   ASSERT(pad_row <= content_rows_);
-
-  if (!pad_.is_initialized())
-    build_pad();
+  // Call build_pad before calling stage.
+  ASSERT(pad_.is_initialized());
 
   Margin const margin{border_.margin()};
   Position const pos = outer_window_.getbegyx() + margin;

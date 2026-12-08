@@ -1256,10 +1256,12 @@ struct BasicWindow::Handle
 };
 
 BasicWindow::BasicWindow(Dimension size, Position pos) : impl_(std::make_unique<Handle>(size, pos))
+                                                         COMMA_DEBUG_ONLY(initialized_{true})
 {
 }
 
 BasicWindow::BasicWindow(std::unique_ptr<Handle> impl) : impl_(std::move(impl))
+                                                         COMMA_DEBUG_ONLY(initialized_{true})
 {
 }
 
@@ -1268,20 +1270,39 @@ BasicWindow::BasicWindow() = default;
 void BasicWindow::initialize(Dimension size, Position pos)
 {
   // Only call this function on a default constructed BasicWindow. Only call it once.
-  ASSERT(!impl_);
+  ASSERT(!is_initialized());
   impl_ = std::make_unique<Handle>(size, pos);
+#if CW_DEBUG
+  initialized_ = true;
+#endif
 }
 
 void BasicWindow::init_as_stdscr()
 {
   // Only call this function once and only on a default constructed BasicWindow. This should only be called from Context().
-  ASSERT(!impl_);
+  ASSERT(!is_initialized());
   impl_ = std::make_unique<Handle>();
+#if CW_DEBUG
+  initialized_ = true;
+#endif
 }
 
 BasicWindow::~BasicWindow() = default;
-BasicWindow::BasicWindow(BasicWindow&&) noexcept = default;
-BasicWindow& BasicWindow::operator=(BasicWindow&&) noexcept = default;
+
+// The moved-from window no longer has an ncurses window.
+BasicWindow::BasicWindow(BasicWindow&& other) noexcept : impl_(std::move(other.impl_))
+                                                         COMMA_DEBUG_ONLY(initialized_(std::exchange(other.initialized_, false)))
+{
+}
+
+BasicWindow& BasicWindow::operator=(BasicWindow&& other) noexcept
+{
+  impl_ = std::move(other.impl_);
+#if CW_DEBUG
+  initialized_ = std::exchange(other.initialized_, false);
+#endif
+  return *this;
+}
 
 //static
 BasicWindow BasicWindow::newpad(Dimension size)

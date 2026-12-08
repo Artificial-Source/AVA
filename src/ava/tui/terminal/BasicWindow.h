@@ -86,6 +86,9 @@ class BasicWindow
 #else
   std::unique_ptr<Handle> impl_;
 #endif
+#if CW_DEBUG
+  bool initialized_{false};     // True if impl_ points to a Handle and wasn't reset again because it is 1x1 placeholder window.
+#endif
 
  private:
   // These are called before ncurses is initialized by the constructor of Context.
@@ -106,7 +109,13 @@ class BasicWindow
   // Call initialize(size, pos) to finish construction of a default constructed BasicWindow.
   void initialize(Dimension size, Position pos);        // newwin
 
-  bool is_initialized() const { return impl_.get(); }
+#if CW_DEBUG
+  // Return true iff this BasicWindow has an ncurses window (that isn't just a placeholder). Only for use in ASSERTs.
+  bool is_initialized() const { return initialized_; }
+
+  // This can be called after creating a placeholder BasicWindow, so it won't count as "initialized".
+  void reset_initialized() { initialized_ = false; }
+#endif
 
   // Construct a new off-screen pad with dimension `size`; pads require explicit pad refresh rectangles.
   static BasicWindow newpad(Dimension size); // newpad

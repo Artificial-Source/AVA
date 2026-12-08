@@ -8,6 +8,8 @@ TuiWindow::TuiWindow(TuiWindowManager& manager, TuiWindowPlacement placement, st
     : TuiWindowBase(manager, placement, modal_priority), terminal::Window(size, pos, rendition, border)
 {
   outer_rectangle_changed({pos, size});
+  // The writable area of a window with a margin is a derived window, which does not have this set: see input_window.
+  terminal::InnerWindow::keypad(true);
 }
 
 void TuiWindow::place(terminal::Position outer_top_left)

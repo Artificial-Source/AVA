@@ -4,6 +4,8 @@
 #include "ava/tui/TuiWindowBase.h"
 #include "ava/tui/TuiWindowManager.h"
 #include "ava/tui/terminal.h"
+#include "ava/tui/terminal/Context.h"
+#include "ava/core/Application.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -46,6 +48,9 @@ class FakeWindow final : public TuiWindowBase
   {
     outer_rectangle_changed(outer_rectangle);
   }
+
+  // A fake window has no ncurses window of its own; the manager does not read input.
+  ava::tui::terminal::BasicWindow& input_window() override { return ava::core::Application::instance().terminal_context().stdscr(); }
 
   // The height that the content of this window needs when it is stacked in a column and does not fill it.
   uint32_t content_height = 1;

@@ -30,14 +30,13 @@ class WindowPad : public WindowBorder, public Pad
 
   // Regenerate the grapheme surface from the current content and let the height of the window follow from it,
   // up to config::max_composer_viewport_height viewport rows. The first call creates the outer window.
-  //
-  // Call build_pad afterwards (or let the next stage do that, the first time) to update the ncurses pad itself.
   void generate(bool has_cursor, bool blank_line_between_block_rows)
   {
     generate_surface(has_cursor, blank_line_between_block_rows);
     // generate_surface adjusts the height based on width and content.
     // Pass that on to the WindowBorder / outer_window_.
     set_height(preferred_window_height());
+    build_pad();
   }
 
   // Return the margin-inclusive outer window; it exists after the first set_height (see is_placed).

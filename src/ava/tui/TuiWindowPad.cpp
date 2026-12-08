@@ -7,6 +7,13 @@ TuiWindowPad::TuiWindowPad(TuiWindowManager& manager, TuiWindowPlacement placeme
                            terminal::Position window_bottom_left, terminal::Rendition rendition, terminal::Border border)
     : TuiWindowBase(manager, placement, modal_priority), terminal::WindowPad(window_width, window_bottom_left, rendition, border)
 {
+  // This window can get the focus, and hence have its input_window() read from, before its first frame.
+  // Use a placeholder until regenerate builds the real pad.
+  pad_ = terminal::BasicWindow::newpad({1, 1});
+  pad_.keypad(true);
+#if CW_DEBUG
+  pad_.reset_initialized();
+#endif
 }
 
 void TuiWindowPad::place(uint32_t window_height, terminal::Position window_bottom_left)
@@ -56,9 +63,7 @@ void TuiWindowPad::sync_outer_rectangle()
 
 void TuiWindowPad::stage()
 {
-  // The pad is (re)built by build_pad, which forgets leaveok: set it every time.
-  if (!pad_.is_initialized())
-    build_pad();
+  // The focus can change without the pad being rebuilt.
   pad_.leaveok(!has_focus());
   // WindowPad::stage stages the outer window first when need_border_stage_ is set.
   terminal::WindowPad::stage();
@@ -68,8 +73,7 @@ void TuiWindowPad::touch()
 {
   outer_window_.touchwin();
   need_border_stage_ = true;
-  if (pad_.is_initialized())
-    pad_.touchwin();
+  pad_.touchwin();
 }
 
 } // namespace ava::tui

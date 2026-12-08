@@ -25,6 +25,10 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
   // Show the part of the pad selected by `scroll_position` from the next frame on; only stages, nothing is rendered.
   void scroll_to(terminal::ScrollPosition scroll_position);
 
+  // Returns the inner window: ncurses refreshes the window that it reads from if that changed (except when it is a pad).
+  // Therefore using the outer window to read from would overwrite the pad on the screen.
+  terminal::BasicWindow& input_window() override final { return pad_; }
+
  protected:
   // Regenerate the grapheme surface and the pad from the current content, and place the window.
   // `has_cursor` and `blank_line_between_block_rows` are passed to generate_surface.

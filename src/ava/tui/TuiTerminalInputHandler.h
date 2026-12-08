@@ -24,6 +24,7 @@ class RuntimePromptCoordinator;
 // which the session still owns and passes in with every event.
 // While the terminal input fd is blocked (TuiEventBlockManager::block_fd) it still reads the input, so that the
 // descriptor is drained, but holds it back until the last block is released; then it dispatches that input first.
+// It also holds input back while no window has the focus (TuiWindowManager::focused_window).
 class TuiTerminalInputHandler
 {
  private:
@@ -33,8 +34,8 @@ class TuiTerminalInputHandler
   // TUI-thread latch for an error reported on the terminal input fd; it never resets.
   bool terminal_error_ = false;
 
-  // TUI thread: decoded input that was read while the terminal input fd was blocked, in the order of arrival.
-  // Dispatched before any newly read input once the fd is no longer blocked.
+  // TUI thread: decoded input that was read while the terminal input fd was blocked, or while no window had the focus,
+  // in the order of arrival. Dispatched before any newly read input once neither is the case anymore.
   std::deque<runtime_input::RuntimeInput> held_input_;
 
  public:

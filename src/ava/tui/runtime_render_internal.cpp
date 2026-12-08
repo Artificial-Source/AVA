@@ -164,6 +164,11 @@ RuntimeRenderer::ScreenWindow::ScreenWindow(TuiWindowManager& manager, RuntimeRe
   show();
 }
 
+terminal::BasicWindow& RuntimeRenderer::ScreenWindow::input_window()
+{
+  return core::Application::instance().terminal_context().stdscr();
+}
+
 void RuntimeRenderer::ScreenWindow::render()
 {
   drawn_ = renderer_.draw_frame_cells();

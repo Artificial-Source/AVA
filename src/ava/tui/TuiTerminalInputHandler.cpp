@@ -60,7 +60,10 @@ bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session
     // idle input dispatcher. Hold it back until the run is settled.
     if (active_run_controller.active() && !active_run_controller.accepts_input())
       active_run_controller.hold_input_until_settled();
-    bool const blocked = event_block_manager.queue_fd_blocked();
+    // Determine the window for each input again: dispatching input can change the focus.
+    TuiWindowBase* focused_window = window_manager.focused_window();
+    // Without a window that has the focus the input is held back too, until there is one.
+    bool const blocked = event_block_manager.queue_fd_blocked() || !focused_window;
     // Input that was held back precedes any input that is still to be read.
     if (!blocked && !held_input_.empty())
     {
@@ -69,17 +72,16 @@ bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session
       held_input_.pop_front();
       continue;
     }
-    // For now all input is read from stdscr. Determine the window for each input again: dispatching input can change the focus.
-    TuiWindowBase* focused_window = window_manager.focused_window();
-    if (!focused_window)
+    runtime_input::InputPollResult polled;
+    if (AI_LIKELY(focused_window))
+      polled = runtime_input::read_curses_input(focused_window->input_window());
+    else
     {
-      Dout(dc::warning, "No TuiWindow[Pad] exists that has input focus?!");
-      // Read input from stdscr and discard it.
-      auto polled = runtime_input::read_curses_input(terminal_context.stdscr());
-      continue;
+      // Read input from stdscr and hold it.
+      polled = runtime_input::read_curses_input(core::Application::instance().terminal_context().stdscr());
+      // Do not print the input itself: it is what the user typed or pasted.
+      Dout(dc::warning(polled.kind == runtime_input::InputPollKind::Input), "Read terminal input while no TuiWindow[Pad] has the input focus?!");
     }
-    terminal::BasicWindow& input_window = focused_window->input_window();
-    auto polled = runtime_input::read_curses_input(input_window);
     if (polled.kind == runtime_input::InputPollKind::Empty)
     {
       // A quarantine ends only when no input is left at all: not while input is held back, which must still be
