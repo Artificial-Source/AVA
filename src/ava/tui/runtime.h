@@ -140,6 +140,8 @@ struct TuiActiveRunQueues
   // disengaged result leaves ordinary active-run queue behavior unchanged.
   std::function<std::optional<std::vector<std::string>>(std::string const&)> run_nonblocking_command;
   std::function<ava::core::VoidResult(bool)> finish;
+  // Returns false once the run no longer takes queued messages, because it is ending; it then remains false.
+  std::function<bool()> accepts_messages;
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 };

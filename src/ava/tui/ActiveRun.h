@@ -93,12 +93,12 @@ class ActiveRun final
   [[nodiscard]] std::optional<ActiveRunOutcome> complete();
   // TUI thread: an operation exists from launch through cleanup after worker join.
   [[nodiscard]] bool active() const { return operation_.has_value(); }
-  // TUI thread: permit decoding until the worker publishes its final result.
+  // TUI thread: permit decoding until the run no longer takes queued messages, or the worker publishes its final result.
   // Closing keys must still be decoded; handle_modal_input discards them so the
-  // watched fd cannot stay readable. A final result is processed before more input:
+  // watched fd cannot stay readable. The end of the run is processed before more input:
   // the input handler then calls hold_input_until_settled.
   [[nodiscard]] bool accepts_input() const;
-  // TUI thread, with an operation whose final result was published (!accepts_input()): block the dispatching of
+  // TUI thread, with an operation that is ending (!accepts_input()): block the dispatching of
   // terminal input until this operation is retired, because that input belongs to the idle input dispatcher.
   //
   // May be called repeatedly; the operation keeps holding a single block.

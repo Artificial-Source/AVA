@@ -751,19 +751,19 @@ int main(int argc, char** argv)
     return 2;
   }
   int const request_count =
-      scenario == "http-error"                 ? 3
-      : scenario == "branch-summary"           ? 12
-      : scenario == "text-three"               ? 3
-      : scenario == "text-three-delayed-first" ? 3
-      : scenario == "text-three-delayed-third" ? 4
-      : scenario == "compact-follow-up"        ? 6
-      : scenario == "streaming-scroll"         ? 2
-      : scenario == "end-to-end-workflow"      ? 6
-      : scenario == "parallel-read-search"     ? 4
-      : scenario == "read-tool-twice"          ? 4
-      : scenario == "read-tool-thrice"         ? 6
-      : scenario == "subagents-dialog"       ? 4
-      : scenario == "bash-permission-tool"     ? 4
+      scenario == "http-error"                  ? 3
+      : scenario == "branch-summary"            ? 12
+      : scenario == "text-three"                ? 3
+      : scenario == "text-three-delayed-first"  ? 3
+      : scenario == "text-three-delayed-second" ? 3
+      : scenario == "compact-follow-up"         ? 6
+      : scenario == "streaming-scroll"          ? 2
+      : scenario == "end-to-end-workflow"       ? 6
+      : scenario == "parallel-read-search"      ? 4
+      : scenario == "read-tool-twice"           ? 4
+      : scenario == "read-tool-thrice"          ? 6
+      : scenario == "subagents-dialog"          ? 4
+      : scenario == "bash-permission-tool"      ? 4
       : (scenario == "read-tool" || scenario == "read-missing-tool" || scenario == "grep-tool" || scenario == "write-tool" || scenario == "bash-timeout-tree" ||
          scenario == "question-tool" || scenario == "question-tool-multi" || scenario == "skill-tool" || scenario == "websearch-tool" ||
          scenario == "webfetch-tool" || scenario == "mcp-tool" || scenario == "terminal-tool" || scenario == "compact" || scenario == "compact-delayed")
@@ -845,12 +845,12 @@ int main(int argc, char** argv)
       if (!wait_for_process_gate(*process_gates, 0, "subagents-dialog release gate failed"))
         return 1;
     }
-    auto const gate_this_request = scenario == "compact-follow-up"          ? request_index == 1 || request_index == 3
-                                   : scenario == "compact-delayed"          ? request_index == 1
-                                   : scenario == "text-three-delayed-third" ? request_index == 2
-                                   : scenario == "text-three-delayed-first" ? request_index == 0
-                                   : scenario == "text-delayed"             ? request_index == 0
-                                                                            : false;
+    auto const gate_this_request = scenario == "compact-follow-up"           ? request_index == 1 || request_index == 3
+                                   : scenario == "compact-delayed"           ? request_index == 1
+                                   : scenario == "text-three-delayed-second" ? request_index == 1
+                                   : scenario == "text-three-delayed-first"  ? request_index == 0
+                                   : scenario == "text-delayed"              ? request_index == 0
+                                                                             : false;
     if (gate_this_request)
     {
       if (!process_gates)

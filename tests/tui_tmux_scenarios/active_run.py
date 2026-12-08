@@ -30,13 +30,27 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     root = ctx.root
     active_workspace = ctx.active_workspace
 
+    def wait_for_idle_composer(session: str, label: str) -> None:
+        """Wait for the empty idle composer of ``session``, without the active-run hint.
+
+        A completed assistant transcript can be painted before ActiveRun retires.
+        Enter during that interval follows active-run policy: it queues a prompt
+        as follow-up, and rejects slash commands as between-turn work.
+        """
+
+        wait_for_screen_state(
+            tmux_exe,
+            session,
+            lambda screen: re.search(r"(?m)^│  Type a message\.\.\.", screen) is not None
+            and re.search(r"(?m)^│  Esc stop(?:\s|·|$)", screen) is None,
+            f"{label} idle composer",
+        )
+
     def submit_compact(session: str, label: str) -> None:
         """Type ``/compact`` and run it through the two-step slash-palette Enter.
 
-        A completed assistant transcript can be painted before ActiveRun retires.
-        Enter during that interval follows active-run policy, which rejects slash
-        commands as between-turn work and leaves the palette unchanged. Wait for
-        the empty idle composer without the active-run hint before typing.
+        Wait for the idle composer before typing, because an active run rejects
+        ``/compact`` and leaves the palette unchanged.
 
         ``/compact`` has an ``[instructions]`` hint, so its slash palette stays
         open on the exact command text. The first Enter only selects the command
@@ -47,13 +61,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
         """
 
         draft = r"(?m)^│  /compact(?:\s|$)"
-        wait_for_screen_state(
-            tmux_exe,
-            session,
-            lambda screen: re.search(r"(?m)^│  Type a message\.\.\.", screen) is not None
-            and re.search(r"(?m)^│  Esc stop(?:\s|·|$)", screen) is None,
-            f"{label} idle composer",
-        )
+        wait_for_idle_composer(session, label)
         send_literal(tmux_exe, session, "/compact")
         wait_for(tmux_exe, session, r"\[instructions\]", f"{label} palette open")
         wait_for(tmux_exe, session, draft, f"{label} draft")
@@ -219,14 +227,22 @@ def scenario_active_run(ctx: SmokeContext) -> None:
         "".join(f"ACTIVE-OLD-LINE-{line:02d}\n" for line in range(1, 31)), encoding="utf-8"
     )
     active_session = ctx.session_name("active")
-    active_provider = ctx.start_fake_provider("active", delay_ms=0, scenario="text-three-delayed-third")
+    active_provider = ctx.start_fake_provider("active", delay_ms=0, scenario="text-three-delayed-second")
     active_request_log = active_provider.request_log
-    active_env_prefix = ctx.fake_provider_command(
-        active_provider,
+    # The title request of a new session is sent concurrently with the next prompt:
+    # turn it off, so that the index of each provider request is known.
+    active_env_prefix = ctx.pane_command(
         home=ctx.active_home,
         config=ctx.active_config,
         state=ctx.active_state,
         data=ctx.active_data,
+        extra={
+            "COLORFGBG": "",
+            "NO_COLOR": "1",
+            "MOONSHOT_API_KEY": "test-key",
+            "MOONSHOT_BASE_URL": f"http://127.0.0.1:{active_provider.port}",
+            "AVA_SESSION_TITLES": "off",
+        },
     )
 
     def wait_for_tmux_clipboard_transport(path, label: str) -> bytes:
@@ -296,6 +312,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, active_session, "Enter")
     _wait_for_normal_turn_request_count(active_provider, 1, "idle F5 assistant seed provider request")
     wait_for(tmux_exe, active_session, r"headless active prompt complete", "idle F5 assistant seed completion", timeout=14.0)
+    wait_for_idle_composer(active_session, "idle F5 assistant seed")
 
     send_literal(tmux_exe, active_session, "F5-IDLE-DRAFT-KEEP")
     idle_f5_output = root / "idle-f5-pane-output.bin"
@@ -309,6 +326,8 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, active_session, "C-c")
 
     send_literal(tmux_exe, active_session, "F6-IDLE-STASH-RESTORE")
+    # Without this wait the frame before the draft was painted looks like the draft was already stashed.
+    wait_for(tmux_exe, active_session, r"F6-IDLE-STASH-RESTORE", "idle F6 draft")
     send_literal(tmux_exe, active_session, "\x1b[17~")
     idle_stashed = wait_for_screen_state(
         tmux_exe,
@@ -329,7 +348,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     send_literal(tmux_exe, active_session, "tmux active first prompt")
     wait_for(tmux_exe, active_session, r"tmux active first prompt", "active-run first prompt draft")
     send_keys(tmux_exe, active_session, "Enter")
-    active_provider.wait_for_request(2, "active-run first provider request")
+    active_provider.wait_for_request(1, "active-run first provider request")
     active_empty_hint = wait_for(tmux_exe, active_session, r"Esc stop.*type a follow-up", "F3 active empty contextual hint")
     active_dimensions = tmux(tmux_exe, "display-message", "-p", "-t", active_session, "#{pane_width},#{pane_height}").stdout.strip()
     if active_dimensions != "110,28":
@@ -575,8 +594,8 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     if "tmux active follow-up" not in queued_follow_up:
         raise RuntimeError(f"active-run Alt+Enter did not render the queued follow-up text\nscreen:\n{queued_follow_up}")
     save_evidence(root, "active-run-follow-up-queued", queued_follow_up)
-    active_provider.release_request(2)
-    active_provider.wait_for_request(3, "active-run queued follow-up provider request", timeout=14.0)
+    active_provider.release_request(1)
+    active_provider.wait_for_request(2, "active-run queued follow-up provider request", timeout=14.0)
     active_log = active_request_log.read_text(encoding="utf-8")
     if (
         "tmux idle F5 assistant seed" not in active_log

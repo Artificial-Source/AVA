@@ -191,7 +191,12 @@ ava::core::VoidResult InteractiveRunQueue::skip_active_steering(std::string_view
 std::optional<InteractiveQueuedMessage> InteractiveRunQueue::take_next_follow_up()
 {
   std::lock_guard lock(mutex_);
-  if (!active_ || follow_up_messages_.empty())
+  if (follow_up_messages_.empty())
+  {
+    // Do this while holding the same lock: a message that is accepted hereafter would be lost.
+    active_ = false;
+  }
+  if (!active_)
     return std::nullopt;
   auto next = std::move(follow_up_messages_.front());
   follow_up_messages_.pop_front();
@@ -253,6 +258,12 @@ ava::core::VoidResult InteractiveRunQueue::finish(bool canceled)
     follow_up_messages_.pop_front();
   }
   return {};
+}
+
+bool InteractiveRunQueue::accepts_messages() const
+{
+  std::lock_guard lock(mutex_);
+  return active_;
 }
 
 ava::core::VoidResult InteractiveRunQueue::queue_message_locked(std::deque<InteractiveQueuedMessage>& queue, std::string message, std::string_view event_name)

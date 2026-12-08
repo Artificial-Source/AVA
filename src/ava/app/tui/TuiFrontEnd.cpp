@@ -433,6 +433,13 @@ core::VoidResult TuiFrontEnd::finish_active_run_queue(std::shared_ptr<ActiveRunQ
   return state->queue->finish(canceled);
 }
 
+// Query the state-captured queue; no current Session state is consulted.
+//static
+bool TuiFrontEnd::active_run_queue_accepts_messages(std::shared_ptr<ActiveRunQueueState> const& state)
+{
+  return state->queue->accepts_messages();
+}
+
 // Build callbacks around one shared state object so every callback retains exact run authority.
 tui::TuiActiveRunQueues TuiFrontEnd::create_active_run_queues(event::EventEnvelopeSink event_sink) const
 {
@@ -448,7 +455,8 @@ tui::TuiActiveRunQueues TuiFrontEnd::create_active_run_queues(event::EventEnvelo
           .mark_follow_up_started = std::bind_front(&TuiFrontEnd::mark_follow_up_started, state),
           .restore_latest = std::bind_front(&TuiFrontEnd::restore_latest, state),
           .run_nonblocking_command = std::bind_front(&TuiFrontEnd::run_nonblocking_command, state),
-          .finish = std::bind_front(&TuiFrontEnd::finish_active_run_queue, state)};
+          .finish = std::bind_front(&TuiFrontEnd::finish_active_run_queue, state),
+          .accepts_messages = std::bind_front(&TuiFrontEnd::active_run_queue_accepts_messages, state)};
 }
 
 // Present through the endpoint retained for this invocation and convert its typed reply.

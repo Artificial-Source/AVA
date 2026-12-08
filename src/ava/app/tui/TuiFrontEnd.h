@@ -65,6 +65,8 @@ class TuiFrontEnd : public tui::TuiFrontEnd
   static std::optional<std::vector<std::string>> run_nonblocking_command(std::shared_ptr<ActiveRunQueueState> const& state, std::string const& submitted);
   // Settle and deactivate the exact retained queue with the caller's cancellation outcome.
   static core::VoidResult finish_active_run_queue(std::shared_ptr<ActiveRunQueueState> const& state, bool canceled);
+  // Return true while the exact retained queue still accepts messages.
+  static bool active_run_queue_accepts_messages(std::shared_ptr<ActiveRunQueueState> const& state);
   // Present one plugin request through state-captured endpoint authority and convert its reply.
   static core::Result<plugin::PluginUiAction> present_plugin_ui(std::shared_ptr<PluginUiEndpointState> const& state, PluginUiPresentationRequest const& request,
                                                                 plugin::CancelCallback cancel_requested);

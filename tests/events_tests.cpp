@@ -624,6 +624,29 @@ void test_interactive_run_queue_runs_follow_up_lifecycle()
          "interactive run queue retargets active correlation when a follow-up starts");
 }
 
+void test_interactive_run_queue_closes_when_no_follow_up_is_left()
+{
+  std::vector<ava::event::EventEnvelope> events;
+  ava::app::InteractiveRunQueue queue("session_queue", "request_active", [&events](ava::event::EventEnvelope const& envelope) {
+    events.push_back(envelope);
+    return ava::core::VoidResult{};
+  });
+
+  auto queued = queue.queue_follow_up("in time");
+  auto next = queue.take_next_follow_up();
+  bool const open_after_follow_up = queue.accepts_messages();
+  auto none = queue.take_next_follow_up();
+  auto late_follow_up = queue.queue_follow_up("too late");
+  auto late_steering = queue.queue_steering("too late");
+  auto finished = queue.finish(false);
+
+  expect(queued.has_value() && next && open_after_follow_up, "interactive run queue stays open while a follow-up is taken from it");
+  expect(!none && !queue.accepts_messages() && !late_follow_up.has_value() && !late_steering.has_value(),
+         "interactive run queue rejects messages as soon as the run found no follow-up left");
+  expect(finished.has_value() && events.size() == 1 && events.front().name == "follow_up_queued",
+         "interactive run queue never accepts a message only to skip it when the run completes");
+}
+
 void test_interactive_tui_stops_follow_ups_at_session_transition()
 {
   std::vector<ava::event::EventEnvelope> events;
@@ -797,6 +820,7 @@ void run_app_event_bus_tests()
   test_lifecycle_event_serialization_and_payload_mapping();
   test_interactive_run_queue_emits_steer_queued_and_applied_events();
   test_interactive_run_queue_runs_follow_up_lifecycle();
+  test_interactive_run_queue_closes_when_no_follow_up_is_left();
   test_interactive_tui_stops_follow_ups_at_session_transition();
   test_interactive_run_queue_skips_pending_messages_on_finish();
   test_interactive_run_queue_restores_latest_pending_message();

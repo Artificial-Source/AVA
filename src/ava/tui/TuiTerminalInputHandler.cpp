@@ -56,7 +56,7 @@ bool TuiTerminalInputHandler::service_input_batch(TuiSessionStopRequest& session
   // the user can no longer see the effect of.
   for (std::size_t count = 0; count < kInputBatchLimit && !session.is_stopping(); ++count)
   {
-    // The active run published its final result, but was not settled yet: the input that follows belongs to the
+    // The active run is ending, or published its final result, but was not settled yet: the input that follows belongs to the
     // idle input dispatcher. Hold it back until the run is settled.
     if (active_run_controller.active() && !active_run_controller.accepts_input())
       active_run_controller.hold_input_until_settled();

@@ -455,7 +455,11 @@ bool ActiveRun::handle_modal_input(runtime_input::RuntimeInput const& input)
 
 bool ActiveRun::accepts_input() const
 {
-  return active() && operation_->inbox && !operation_->inbox->result_ready();
+  if (!active() || !operation_->inbox || operation_->inbox->result_ready())
+    return false;
+  // Once the worker found no more follow-ups it only wraps up the run: it publishes its result without asking the user anything.
+  auto const& queues = operation_->active_queues;
+  return !queues || !queues->accepts_messages || queues->accepts_messages();
 }
 
 // block_fd() increments the fd block count before the move assignment releases a block that is already held,

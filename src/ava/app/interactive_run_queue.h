@@ -47,10 +47,16 @@ class InteractiveRunQueue
   [[nodiscard]] ava::core::VoidResult queue_follow_up(std::string message);
   [[nodiscard]] ava::core::Result<std::vector<std::string>> take_steering_messages();
   [[nodiscard]] ava::core::VoidResult skip_active_steering(std::string_view reason);
+  // Remove and return the oldest queued follow-up.
+  //
+  // Returns std::nullopt if there is none. The run ends in that case, therefore the queue then no longer accepts messages:
+  // nothing would take them out of the queue anymore.
   [[nodiscard]] std::optional<InteractiveQueuedMessage> take_next_follow_up();
   [[nodiscard]] ava::core::VoidResult mark_follow_up_started(InteractiveQueuedMessage const& message);
   [[nodiscard]] ava::core::Result<InteractiveRestoredMessage> restore_latest();
   [[nodiscard]] ava::core::VoidResult finish(bool canceled);
+  // Return true until the run ended (see take_next_follow_up and finish); after that it remains false.
+  [[nodiscard]] bool accepts_messages() const;
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 
