@@ -920,6 +920,61 @@ bool test_active_run_preserves_plugin_modal_during_host_prompt()
   return passed;
 }
 
+// Return true iff one of the rows of `window` contains the ASCII text `text`.
+bool window_contains(ava::tui::terminal::BasicWindow const& window, std::string_view text)
+{
+  ava::tui::terminal::Dimension const size = window.getmaxyx();
+  ava::tui::terminal::ComplexChar cell;
+  for (std::uint32_t row = 0; row < size.height(); ++row)
+  {
+    std::string line;
+    for (std::uint32_t column = 0; column < size.width(); ++column)
+    {
+      wchar_t const character = window.in_wch({row, column}, cell) ? cell.cell_character().data()[0] : L'?';
+      line += character < 128 ? static_cast<char>(character) : '?';
+    }
+    if (line.find(text) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
+// Protect the screen window of RuntimeRenderer: it is the focused window, draws into its own ncurses window instead of
+// stdscr, and covers the whole terminal, also after the terminal shrank or grew.
+bool test_screen_window_follows_terminal_size()
+{
+  constexpr std::string_view marker = "SCREEN-WINDOW-MARKER";
+  auto& terminal_context = ava::core::Application::instance().terminal_context();
+  static_cast<void>(ava::tui::terminal::Context::resizeterm(24, 120));
+  tui_test_support::TuiFrontEndFixture frontend;
+  EventLoopFixture event_loop(frontend.tui_timeout_handler());
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
+  ava::tui::Composer composer;
+  composer.replace_draft(std::string(marker), 0);
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, composer);
+  ava::tui::TuiWindowBase* const screen_window = ava::core::Application::tui_frontend().window_manager().focused_window();
+  if (!ava::tests::require(screen_window != nullptr, "the screen window has the focus"))
+    return false;
+
+  bool passed = true;
+  for (auto const [rows, cols] : {std::pair<std::uint32_t, std::uint32_t>{24, 120}, {20, 100}, {30, 140}})
+  {
+    std::string const size = std::to_string(rows) + "x" + std::to_string(cols);
+    if (rows != terminal_context.rows() || cols != terminal_context.cols())
+      static_cast<void>(ava::tui::terminal::Context::resizeterm(static_cast<int>(rows), static_cast<int>(cols)));
+    bool const painted = renderer.paint_for_handoff();
+    ava::tui::terminal::BasicWindow const& window = screen_window->input_window();
+    ava::tui::terminal::Rectangle const terminal_rectangle{{0, 0}, {rows, cols}};
+    bool const covers_terminal = screen_window->outer_rectangle() == terminal_rectangle && window.getbegyx() == ava::tui::terminal::Position{0, 0} &&
+                                 window.getmaxyx() == terminal_rectangle.size();
+    expect(painted && covers_terminal, "the screen window covers the whole " + size + " terminal");
+    expect(window_contains(window, marker) && !window_contains(terminal_context.stdscr(), marker),
+           "the screen window draws the composer into its own window, not into stdscr, at " + size);
+    passed = passed && painted && covers_terminal;
+  }
+  return passed;
+}
+
 // Completing either host prompt must wake the loop before a deferred plugin or spinner waits for an unrelated timer.
 bool test_prompt_completion_wakes_deferred_plugin(bool permission)
 {
@@ -2118,6 +2173,10 @@ void run_tui_composer_rendering_terminal_test_case(std::string_view test_case)
     expect(test_message_boundary_navigation_on_empty_or_fitting_transcript_is_harmless(),
            "message-prev/message-next on empty or fitting transcripts stay at offset 0 with truthful retained-user/live-tail status and leave the composer "
            "draft untouched");
+  }
+  else if (test_case == "screen_window")
+  {
+    expect(test_screen_window_follows_terminal_size(), "the screen window draws into its own window that covers the whole terminal");
   }
   else if (test_case == "settings_archive_and_color_pairs")
   {

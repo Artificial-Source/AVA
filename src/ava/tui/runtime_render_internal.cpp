@@ -158,41 +158,24 @@ RuntimeRenderer::~RuntimeRenderer()
   core::Application::tui_frontend().window_manager().set_request_frame(nullptr);
 }
 
+// The background is set by the first render (draw_screen_cells), when the theme is known.
 RuntimeRenderer::ScreenWindow::ScreenWindow(TuiWindowManager& manager, RuntimeRenderer& renderer)
-    : TuiWindowBase(manager, TuiWindowPlacement::Tiled), renderer_(renderer)
+    : TuiWindow(manager, TuiWindowPlacement::Tiled, std::nullopt,
+                {core::Application::instance().terminal_context().rows(), core::Application::instance().terminal_context().cols()}, {0, 0},
+                terminal::Rendition{terminal::ColorPair{}}),
+      renderer_(renderer)
 {
   show();
 }
 
-terminal::BasicWindow& RuntimeRenderer::ScreenWindow::input_window()
-{
-  return core::Application::instance().terminal_context().stdscr();
-}
-
-void RuntimeRenderer::ScreenWindow::stage_cursor()
-{
-  terminal::Context::setsyx(core::Application::instance().terminal_context().stdscr().getyx());
-}
-
 void RuntimeRenderer::ScreenWindow::render()
 {
-  drawn_ = renderer_.draw_frame_cells();
+  drawn_ = renderer_.draw_frame_cells(*this);
   cursor_visible_ = drawn_->cursor_visible;
-  terminal::Context& terminal_context = core::Application::instance().terminal_context();
-  outer_rectangle_changed({{0, 0}, {terminal_context.rows(), terminal_context.cols()}});
-}
-
-void RuntimeRenderer::ScreenWindow::stage()
-{
-  terminal::BasicWindow& window = core::Application::instance().terminal_context().stdscr();
-  // Do not call leaveok(false) on stdscr: staging a window may not set the position of the terminal cursor.
-  ASSERT(window.is_leaveok());
-  window.stage();
-}
-
-void RuntimeRenderer::ScreenWindow::touch()
-{
-  core::Application::instance().terminal_context().stdscr().touchwin();
+  //FIXME: this window is never resized or recreated: it only covers the whole terminal after a resize because
+  // resizeterm resizes every ncurses window that extends to the bottom and right edge of the screen, along with stdscr.
+  // Remove this as soon as ScreenWindow is no more.
+  outer_rectangle_changed({getbegyx(), getmaxyx()});
 }
 
 bool RuntimeRenderer::ScreenWindow::write_direct_output()
@@ -498,7 +481,7 @@ bool RuntimeRenderer::paint_frame(bool freeze_transcript_layout)
   return succeeded;
 }
 
-detail::DrawnScreen RuntimeRenderer::draw_frame_cells()
+detail::DrawnScreen RuntimeRenderer::draw_frame_cells(terminal::BasicWindow& window)
 {
   bool const freeze_transcript_layout = freeze_transcript_layout_;
   auto const& snapshot = presentation_.screen();
@@ -562,8 +545,8 @@ detail::DrawnScreen RuntimeRenderer::draw_frame_cells()
                                       : freeze_detached_viewport ? TranscriptSelectionProjection::Frozen
                                                                  : TranscriptSelectionProjection::Live;
     transcript_.publish_selection(transcript_layout_cache_, selection_projection);
-    return detail::draw_screen_cells(snapshot, completion_cache_, snapshot.file_references_generation, transcript_layout_cache_, snapshot.transcript_generation,
-                                     screen_row_cache_, freeze_detached_viewport, freeze_modal_transcript_layout);
+    return detail::draw_screen_cells(window, snapshot, completion_cache_, snapshot.file_references_generation, transcript_layout_cache_,
+                                     snapshot.transcript_generation, screen_row_cache_, freeze_detached_viewport, freeze_modal_transcript_layout);
   }
 }
 

@@ -493,7 +493,7 @@ set(AVA_TERMINAL_COLOR_CASES srgb_round_trip osc4_protocol mutable_palette xterm
 set(AVA_TUI_TERMINAL_VIRTUAL_SMOKE_CASES baseline no_color screen tmux kitty wezterm)
 set(AVA_TUI_COMPOSER_RENDERING_CASES
   search_tail changed_session session_transition atomic_search message_navigation
-  message_navigation_empty settings_archive_and_color_pairs paste_security prompt_completion_wakeup_permission prompt_completion_wakeup_question)
+  message_navigation_empty settings_archive_and_color_pairs screen_window paste_security prompt_completion_wakeup_permission prompt_completion_wakeup_question)
 # These isolated cases exercise callable copying and final-owner destruction under contention.
 set(AVA_TUI_PROMPT_CALLBACK_CASES
   prompt_audit_replacement prompt_audit_copy prompt_question_copy

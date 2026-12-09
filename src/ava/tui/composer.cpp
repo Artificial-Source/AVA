@@ -381,16 +381,18 @@ void apply_sgr_codes(std::vector<int> const& codes, TerminalStyle& style)
   }
 }
 
-void add_text_chunk(std::string_view text, TerminalStyle style)
+// Write `text` in `style` at the cursor of `window`.
+void add_text_chunk(terminal::BasicWindow& window, std::string_view text, TerminalStyle style)
 {
   if (text.empty())
     return;
-  auto& window = core::Application::instance().terminal_context().stdscr();
   window.attr_set(rendition_for(style));
   window.addstr(text.data(), static_cast<int>(std::min<std::size_t>(text.size(), std::numeric_limits<int>::max())));
 }
 
-void draw_styled_line(std::string_view line, bool clear_to_end = true)
+// Write `line`, which may contain SGR and OSC sequences, at the cursor of `window`; clear the rest of the row if `clear_to_end` is set.
+// The SGR sequences select the rendition, the OSC sequences are skipped.
+void draw_styled_line(terminal::BasicWindow& window, std::string_view line, bool clear_to_end = true)
 {
   TerminalStyle style{.attributes = {}, .color = NcursesColorRole::Text, .background = BackgroundRole::Screen};
   std::vector<int> codes;
@@ -410,7 +412,7 @@ void draw_styled_line(std::string_view line, bool clear_to_end = true)
         index = osc_start + 1;
         continue;
       }
-      add_text_chunk(line.substr(chunk_start, osc_start - chunk_start), style);
+      add_text_chunk(window, line.substr(chunk_start, osc_start - chunk_start), style);
       chunk_start = index;
       continue;
     }
@@ -425,7 +427,7 @@ void draw_styled_line(std::string_view line, bool clear_to_end = true)
       ++index;
       continue;
     }
-    add_text_chunk(line.substr(chunk_start, index - chunk_start), style);
+    add_text_chunk(window, line.substr(chunk_start, index - chunk_start), style);
     if (parse_sgr_codes(line.substr(index + 2, end - index - 2), codes))
     {
       apply_sgr_codes(codes, style);
@@ -433,8 +435,7 @@ void draw_styled_line(std::string_view line, bool clear_to_end = true)
     index = end + 1;
     chunk_start = index;
   }
-  add_text_chunk(line.substr(chunk_start), style);
-  auto& window = core::Application::instance().terminal_context().stdscr();
+  add_text_chunk(window, line.substr(chunk_start), style);
   window.attr_set(rendition_for(TerminalStyle{}));
   if (clear_to_end)
     window.clrtoeol();
@@ -2375,14 +2376,14 @@ void detail::clear_composer_terminal_graphics(terminal::Context& terminal_contex
   terminal_context.flush_raw();
 }
 
-detail::DrawnScreen detail::draw_screen_cells(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
-                                              TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation, ScreenRowCache const& screen_cache,
-                                              bool freeze_transcript_layout, bool allow_frozen_width_mismatch)
+detail::DrawnScreen detail::draw_screen_cells(terminal::BasicWindow& window, ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache,
+                                              std::size_t source_revision, TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation,
+                                              ScreenRowCache const& screen_cache, bool freeze_transcript_layout, bool allow_frozen_width_mismatch)
 {
   auto& terminal_context = core::Application::instance().terminal_context();
-  auto& window = terminal_context.stdscr();
-  auto const terminal_rows = terminal_context.rows();
-  auto const terminal_cols = terminal_context.cols();
+  auto const window_size = window.getmaxyx();
+  auto const window_rows = window_size.height();
+  auto const window_cols = window_size.width();
   DrawnScreen drawn;
   drawn.width = std::max<std::size_t>(detail::kMinWidth, snapshot.width);
   drawn.height = std::max<std::size_t>(detail::kMinHeight, snapshot.height);
@@ -2410,19 +2411,19 @@ detail::DrawnScreen detail::draw_screen_cells(ComposerSnapshot const& snapshot, 
 
   for (auto const index : changed_rows)
   {
-    if (index > static_cast<std::size_t>(terminal_rows > 0 ? terminal_rows - 1 : 0))
+    if (index > static_cast<std::size_t>(window_rows > 0 ? window_rows - 1 : 0))
       break;
     window.move({static_cast<uint32_t>(index), 0});
     auto const surface_line = index < drawn.surfaces.size() ? drawn.surfaces[index] : detail::screen_surface_line("", drawn.width);
     if (line_contains_osc_sequence(surface_line))
       drawn.osc_overlay_lines.emplace_back(index, surface_line);
-    draw_styled_line(surface_line, false);
+    draw_styled_line(window, surface_line, false);
   }
 
   auto cursor = input_cursor_placement(snapshot, lines.size(), canvas.content_width);
   cursor.column += canvas.left;
-  drawn.cursor_row = std::min<std::size_t>(cursor.row, terminal_rows > 0 ? terminal_rows - 1 : 0);
-  drawn.cursor_column = std::min<std::size_t>(cursor.column, terminal_cols > 0 ? terminal_cols - 1 : 0);
+  drawn.cursor_row = std::min<std::size_t>(cursor.row, window_rows > 0 ? window_rows - 1 : 0);
+  drawn.cursor_column = std::min<std::size_t>(cursor.column, window_cols > 0 ? window_cols - 1 : 0);
   if (drawn.cursor_visible)
     window.move({static_cast<uint32_t>(drawn.cursor_row), static_cast<uint32_t>(drawn.cursor_column)});
   drawn.graphics = std::move(frame.graphics);

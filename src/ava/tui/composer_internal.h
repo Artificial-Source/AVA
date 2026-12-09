@@ -19,6 +19,10 @@ namespace ava::tui {
 using ava::app::sanitize_terminal_text;
 class TuiFrontEnd;
 
+namespace terminal {
+class BasicWindow;
+} // namespace terminal
+
 namespace detail {
 
 inline constexpr std::size_t kMinWidth = 20;
@@ -557,14 +561,17 @@ inline void refresh_transcript_layout_cache(TranscriptLayoutCache& cache, std::v
 [[nodiscard]] std::optional<std::size_t> path_completion_palette_selection_for_screen_position_cached(ComposerSnapshot const& snapshot, std::size_t row,
                                                                                                       std::size_t column, CompletionMatchCache& cache,
                                                                                                       std::size_t source_revision);
-// Draw the rows of the screen of `snapshot` that changed since `screen_cache` was last committed into stdscr, and move the
-// stdscr cursor to the input cursor if that is visible. Nothing is staged and nothing is sent to the terminal.
+// Draw the rows of the screen of `snapshot` that changed since `screen_cache` was last committed into `window`, and move the
+// cursor of `window` to the input cursor if that is visible. Nothing is staged and nothing is sent to the terminal.
+//
+// `window` must start at the top-left of the screen and cover the screen of `snapshot`: rows and the cursor outside of it are clipped.
 //
 // The other parameters are as for render_composer_frame_cached. Pass the result to write_screen_direct_output after the
 // next doupdate.
-[[nodiscard]] DrawnScreen draw_screen_cells(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
-                                            TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation, ScreenRowCache const& screen_cache,
-                                            bool freeze_transcript_layout = false, bool allow_frozen_width_mismatch = false);
+[[nodiscard]] DrawnScreen draw_screen_cells(terminal::BasicWindow& window, ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache,
+                                            std::size_t source_revision, TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation,
+                                            ScreenRowCache const& screen_cache, bool freeze_transcript_layout = false,
+                                            bool allow_frozen_width_mismatch = false);
 // Write the output of `drawn` that ncurses can not draw (OSC sequences and terminal graphics) directly to the terminal,
 // flush it, and commit `drawn` to `screen_cache`. Call this after the doupdate that followed draw_screen_cells.
 //

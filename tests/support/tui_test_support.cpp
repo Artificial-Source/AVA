@@ -6,6 +6,7 @@
 #include "ava/app/runtime_reasoning.h"
 #include "ava/app/tui/TuiFrontEnd.h"
 #include "ava/agent/todo.h"
+#include "ava/tui/terminal/Context.h"
 #include "ava/config/model_config.h"
 #include "ava/core/Application.h"
 #include "ava/core/ids.h"
@@ -662,8 +663,8 @@ std::vector<std::string> plain_lines(std::vector<std::string> lines)
 bool draw_into_stdscr(ava::tui::ComposerSnapshot const& snapshot, ava::tui::detail::CompletionMatchCache& completion_cache,
                       ava::tui::detail::TranscriptLayoutCache& transcript_cache, ava::tui::detail::ScreenRowCache& screen_cache)
 {
-  auto drawn = ava::tui::detail::draw_screen_cells(snapshot, completion_cache, snapshot.file_references_generation, transcript_cache,
-                                                   snapshot.transcript_generation, screen_cache);
+  auto drawn = ava::tui::detail::draw_screen_cells(ava::core::Application::instance().terminal_context().stdscr(), snapshot, completion_cache,
+                                                   snapshot.file_references_generation, transcript_cache, snapshot.transcript_generation, screen_cache);
   return ava::tui::detail::write_screen_direct_output(std::move(drawn), screen_cache);
 }
 

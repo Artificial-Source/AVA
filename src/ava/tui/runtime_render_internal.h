@@ -6,7 +6,7 @@
 #include "ava/tui/TranscriptScrollbar.h"
 #include "ava/tui/TranscriptView.h"
 #include "ava/tui/TuiTimer.h"
-#include "ava/tui/TuiWindowBase.h"
+#include "ava/tui/TuiWindow.h"
 #include "ava/tui/composer_internal.h"
 
 #include <chrono>
@@ -318,33 +318,26 @@ class RuntimeRenderer final
   // ScreenWindow
   //
   // The whole terminal as one window of TuiFrontEnd::window_manager_, while the regions of the screen are not windows of their own yet.
-  // render() draws the rows of the full frame that changed into stdscr (see draw_frame_cells); write_direct_output()
+  // render() draws the rows of the full frame that changed into its writable area (see draw_frame_cells); write_direct_output()
   // writes its OSC sequences and terminal graphics after the doupdate, and commits the frame to screen_row_cache_.
-  class ScreenWindow final : public TuiWindowBase
+  class ScreenWindow final : public TuiWindow
   {
    public:
-    // Register a shown screen window with `manager`, drawing the frames of `renderer`.
+    // Register a shown screen window with `manager`, as large as the terminal, drawing the frames of `renderer`.
+    //
+    // The terminal must have been initialized: this creates an ncurses window.
     ScreenWindow(TuiWindowManager& manager, RuntimeRenderer& renderer);
-
-    // Return stdscr.
-    terminal::BasicWindow& input_window() override;
 
     // The drawn frame contains message bodies.
     AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
    private:
-    // Draw the changed rows of the next frame into stdscr; the window covers the whole terminal.
+    // Draw the changed rows of the next frame into the writable area.
     void render() override;
-    // Stage stdscr, leaving the terminal cursor at the input cursor iff that is visible and this window has the focus.
-    void stage() override;
-    // Touch stdscr.
-    void touch() override;
     // True iff the last frame has a visible input cursor.
     bool shows_cursor() const override { return cursor_visible_; }
     // Write the direct output of the last rendered frame, if not written yet.
     bool write_direct_output() override;
-    // Place cursor.
-    void stage_cursor() override;
 
     RuntimeRenderer& renderer_;                         // The renderer whose frames this window draws.
     std::optional<detail::DrawnScreen> drawn_;          // The last rendered frame, until its direct output was written.
@@ -352,8 +345,8 @@ class RuntimeRenderer final
   };
 
   // TUI thread, from ScreenWindow::render: update geometry, sidebar, and output count; choose live or frozen layout
-  // (see freeze_transcript_layout_); prepare selection highlights; then draw the changed rows of the full frame into stdscr.
-  [[nodiscard]] detail::DrawnScreen draw_frame_cells();
+  // (see freeze_transcript_layout_); prepare selection highlights; then draw the changed rows of the full frame into `window`.
+  [[nodiscard]] detail::DrawnScreen draw_frame_cells(terminal::BasicWindow& window);
   // TUI thread: paint a frame through TuiFrontEnd::window_manager_ with the given transcript freezing, and record the result.
   // A failed paint calls stop_after_paint_failure. Returns true iff the paint succeeded.
   bool paint_frame(bool freeze_transcript_layout);
