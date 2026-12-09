@@ -27,14 +27,14 @@ struct InputEvent;
 // focus if that is shown.
 //
 // Columns: tiled windows can be stacked in a column (see add_column), bottom to top; for example the composer, a docked
-// prompt and the transcript. The windows of a column share its width. Each frame the column is laid out bottom-up:
-// every shown window gets a TuiStackSlot with the rows that are left above the windows below it, and the top-most shown
-// window gets all of them. A window that is left without rows is squeezed out: not rendered, staged or hit-tested.
+// prompt and the transcript. The windows of a column share its width and are stacked without gaps from the bottom of
+// its area. A column is only laid out when its area changed, a window was added to or removed from it, or one of its
+// windows was shown or hidden. layout_column then decides the height of every window; each shown window that only moved
+// is moved (TuiWindowBase::move_to) and each shown window whose size changed is resized (TuiWindowBase::resize_to).
+// A window that gets no rows is squeezed out: not rendered, staged or hit-tested.
 //
 // A frame (paint_frame) consists of three phases:
-// 1. lay out every column, bottom-up: render() a window whose content is dirty or whose width changed, then
-//    move_to_slot() a window that does not fit its slot otherwise; and render() every other visible window whose content
-//    is dirty;
+// 1. lay out the columns that need it (see above), then render() every visible window whose content is dirty;
 // 2. touch() and stage() every visible window that needs it, in z-order. Staging a window overwrites the virtual screen
 //    in its area, therefore every window staged after it in the same frame that overlaps it is touched too;
 // 3. if the focused window wants a visible terminal cursor, put the cursor of the virtual screen at the cursor of its
@@ -105,6 +105,7 @@ class TuiWindowManager
   {
     terminal::Rectangle area;                   // The screen area of the column; nothing is laid out while it is empty.
     std::vector<TuiWindowBase*> windows;        // The windows stacked in this column, bottom to top.
+    bool needs_layout{false};                   // The column must be laid out in the next frame.
 
     AVA_DEBUG_PRINT_MEMBERS_ON
   };
@@ -118,8 +119,11 @@ class TuiWindowManager
   void window_shown_or_hidden(TuiWindowBase& window);
   void window_rectangle_changed();
 
-  // Lay out `column` bottom-up (see phase 1 above).
-  void layout_column(Column& column);
+  // Return the height that every window of `column` gets, in the order of column.windows. Only the heights of the shown
+  // windows matter; those add up to at most the height of the area of the column. A shown window that gets 0 rows is squeezed out.
+  std::vector<uint32_t> layout_column(Column const& column) const;
+  // Lay out `column` (see layout_column) and move or resize its shown windows accordingly, bottom-up.
+  void apply_column_layout(Column& column);
 
   // Call request_frame_, unless a frame is being painted.
   void need_frame();

@@ -334,6 +334,8 @@ class RuntimeRenderer final
    private:
     // Draw the changed rows of the next frame into the writable area.
     void render() override;
+    // Replace the ncurses window by one that covers `outer_rectangle` (see TuiWindow::resize_to); all rows must be drawn again.
+    void resize_to(terminal::Rectangle outer_rectangle) override;
     // True iff the last frame has a visible input cursor.
     bool shows_cursor() const override { return cursor_visible_; }
     // Write the direct output of the last rendered frame, if not written yet.
@@ -347,6 +349,8 @@ class RuntimeRenderer final
   // TUI thread, from ScreenWindow::render: update geometry, sidebar, and output count; choose live or frozen layout
   // (see freeze_transcript_layout_); prepare selection highlights; then draw the changed rows of the full frame into `window`.
   [[nodiscard]] detail::DrawnScreen draw_frame_cells(terminal::BasicWindow& window);
+  // TUI thread: give the columns of TuiFrontEnd::window_manager_ their part of the terminal. Only requests a frame when that changed.
+  void lay_out_columns();
   // TUI thread: paint a frame through TuiFrontEnd::window_manager_ with the given transcript freezing, and record the result.
   // A failed paint calls stop_after_paint_failure. Returns true iff the paint succeeded.
   bool paint_frame(bool freeze_transcript_layout);
@@ -390,6 +394,8 @@ class RuntimeRenderer final
   bool pending_thaw_ = false;
   // Whether the frame that is being painted keeps a compatible frozen transcript layout; set by paint_frame.
   bool freeze_transcript_layout_ = false;
+  // The column of TuiFrontEnd::window_manager_ with screen_window_; currently the only column, which gets the whole terminal.
+  std::size_t const main_column_;
   // The window that draws the whole screen; registered with TuiFrontEnd::window_manager_, which requests its frames from frame_scheduler_.
   ScreenWindow screen_window_;
   // The scrollbar of the transcript; publishes into presentation_ and requests frames through screen_window_.

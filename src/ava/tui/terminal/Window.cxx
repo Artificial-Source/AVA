@@ -25,6 +25,27 @@ Window::~Window()
   InnerWindow::operator=(InnerWindow{});
 }
 
+void Window::recreate(Dimension size, Position outer_top_left)
+{
+  ComplexChar const outer_background = outer_window().get_background();
+  ComplexChar const inner_background = InnerWindow::get_background();
+  // ncurses requires a derived window to be deleted before its parent.
+  InnerWindow::operator=(InnerWindow{});
+  if (has_margin())
+  {
+    outer_window_ = BasicWindow(size, outer_top_left);
+    outer_window_.set_background(outer_background);
+    draw_border();
+    InnerWindow::operator=(outer_window_.derwin(border_.margin()));
+    set_background(inner_background, false);
+  }
+  else
+  {
+    InnerWindow::operator=(BasicWindow(size, outer_top_left));
+    set_background(inner_background);
+  }
+}
+
 BasicWindow const& Window::outer_window() const
 {
   return has_margin() ? outer_window_ : static_cast<InnerWindow const&>(*this);

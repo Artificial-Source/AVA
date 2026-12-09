@@ -1,5 +1,7 @@
 #include "sys.h"
 #include "TuiWindowPad.h"
+
+#include <utility>
 #include "debug.h"
 
 namespace ava::tui {
@@ -17,7 +19,7 @@ TuiWindowPad::TuiWindowPad(TuiWindowManager& manager, TuiWindowPlacement placeme
 #endif
 }
 
-void TuiWindowPad::place(uint32_t window_height, terminal::Position window_bottom_left)
+void TuiWindowPad::place(terminal::Position window_bottom_left, uint32_t window_height)
 {
   // A layout typically places every window each time: do nothing (in particular, do not erase the border) if nothing changed.
   terminal::Rectangle const new_rectangle{window_bottom_left - terminal::PositionOffset{window_height, 0}, {window_height, data_.window_width_}};
@@ -32,24 +34,39 @@ void TuiWindowPad::place(uint32_t window_height, terminal::Position window_botto
 
 void TuiWindowPad::regenerate(bool has_cursor, bool blank_line_between_block_rows)
 {
-  std::optional<TuiStackSlot> const& slot = stack_slot();
-  if (slot)
-    set_window_width({}, slot->width);
+  std::optional<terminal::Rectangle> const pending_rectangle = std::exchange(pending_rectangle_, std::nullopt);
+  if (pending_rectangle)
+    set_window_width({}, pending_rectangle->size().width());
   generate_surface(has_cursor, blank_line_between_block_rows);
-  if (slot)
-    place(slot->fill ? slot->available_height : std::min(preferred_window_height(), slot->available_height), slot->bottom_left);
-  else
-    place(preferred_window_height(), data_.window_bottom_left_);
+  if (pending_rectangle)
+  {
+    uint32_t const height = pending_rectangle->size().height();
+    place(pending_rectangle->top_left() + terminal::PositionOffset{height, 0}, height);
+  }
+  else if (!is_in_column())
+    place(data_.window_bottom_left_, preferred_window_height());
   build_pad();
   // This is a new ncurses pad, which does not have this set: see stage.
   pad_.leaveok(true);
 }
 
-void TuiWindowPad::move_to_slot()
+void TuiWindowPad::move_to(terminal::Position outer_top_left)
 {
-  // The manager only calls this for a window in a column.
-  TuiStackSlot const& slot = *stack_slot();
-  place(slot.fill ? slot.available_height : std::min(preferred_window_height(), slot.available_height), slot.bottom_left);
+  uint32_t const height = outer_rectangle().size().height();
+  place(outer_top_left + terminal::PositionOffset{height, 0}, height);
+}
+
+void TuiWindowPad::resize_to(terminal::Rectangle outer_rectangle)
+{
+  uint32_t const height = outer_rectangle.size().height();
+  if (is_placed() && outer_rectangle.size().width() == data_.window_width_)
+  {
+    place(outer_rectangle.top_left() + terminal::PositionOffset{height, 0}, height);
+    return;
+  }
+  // The width of the pad must follow the width of the window (see WindowPad::set_window_width).
+  pending_rectangle_ = outer_rectangle;
+  mark_content_dirty();
 }
 
 void TuiWindowPad::scroll_to(terminal::ScrollPosition scroll_position)

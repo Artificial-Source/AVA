@@ -45,16 +45,16 @@ void TuiWindow::stage_cursor()
   terminal::Context::setsyx(writable_area.getbegyx() + terminal::PositionOffset{cursor.row(), cursor.col()});
 }
 
-void TuiWindow::move_to_slot()
+// The content of a TuiWindow is drawn into its fixed-size ncurses window, so a new size means drawing everything again:
+// simply use new ncurses window(s).
+void TuiWindow::resize_to(terminal::Rectangle outer_rectangle)
 {
-  // The manager only calls this for a window in a column.
-  TuiStackSlot const& slot = *stack_slot();
-  uint32_t const height = outer_rectangle().size().height();
-  // The manager squeezes the window out if it does not fit; it can not be placed above the column.
-  if (height > slot.available_height)
-    return;
-  terminal::Position bottom_left = slot.bottom_left;
-  place(bottom_left - terminal::PositionOffset{height, 0});
+  terminal::Window::recreate(outer_rectangle.size(), outer_rectangle.top_left());
+  // The new writable area does not have the following set.
+  terminal::InnerWindow::keypad(true);          // See input_window.
+  terminal::InnerWindow::leaveok(true);         // See stage.
+  outer_rectangle_changed(outer_rectangle);
+  mark_content_dirty();
 }
 
 void TuiWindow::touch()

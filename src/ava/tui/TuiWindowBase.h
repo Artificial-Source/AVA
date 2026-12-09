@@ -28,19 +28,6 @@ enum class TuiWindowPlacement
   Overlay
 };
 
-// The room that a column of TuiWindowManager offers to one of its windows (see TuiWindowManager::add_column).
-struct TuiStackSlot
-{
-  terminal::Position bottom_left;       // The left-most column of the slot, and the row just below it.
-  terminal::columns_t width;            // The width that the window must have.
-  uint32_t available_height;            // The number of rows between the top of the column and bottom_left; at least one.
-  bool fill;                            // True iff the window must use all available_height rows: it is the top-most shown window.
-
-  friend bool operator==(TuiStackSlot const&, TuiStackSlot const&) = default;
-
-  AVA_DEBUG_PRINT_MEMBERS_ON
-};
-
 // TuiWindowBase
 //
 // Base class of every object that owns a region of the TUI screen and the ncurses window(s) that show it.
@@ -66,8 +53,7 @@ class TuiWindowBase
   bool needs_stage_{false};                     // stage() must be called in the next frame.
   bool needs_touch_{false};                     // touch() must be called before the next stage: the window was re-exposed.
   std::optional<std::size_t> column_;           // The index of the column of the manager that this window is stacked in, if any.
-  std::optional<TuiStackSlot> stack_slot_;      // The slot of the last layout of that column.
-  bool squeezed_out_{false};                    // True iff the last layout of that column had no rows left for this window.
+  bool squeezed_out_{false};                    // True iff the last layout of that column gave this window no rows.
 
   // The manager reads and clears the flags above and calls the private virtual functions below.
   friend class TuiWindowManager;
@@ -85,8 +71,8 @@ class TuiWindowBase
   // The caller must still mark the window for staging.
   void outer_rectangle_changed(terminal::Rectangle outer_rectangle);
 
-  // Return the slot that this window must fit in, or nothing if it is not stacked in a column.
-  std::optional<TuiStackSlot> const& stack_slot() const { return stack_slot_; }
+  // Return true iff this window is stacked in a column of the manager, which then decides its rectangle (see move_to and resize_to).
+  bool is_in_column() const { return column_.has_value(); }
 
  public:
   // Unregister from the manager.
@@ -127,21 +113,24 @@ class TuiWindowBase
   virtual void stage_cursor() = 0;
 
  private:
-  // Called by the manager in a frame, before staging, when content_dirty_ was set (or, for a window in a column,
-  // when the width of its slot changed): bring the ncurses window or pad up to date with the content of this object.
-  // This may change the size of the window, in which case it must call outer_rectangle_changed.
+  // Called by the manager in a frame, after laying out the columns and before staging, when content_dirty_ was set:
+  // bring the ncurses window or pad up to date with the content of this object.
   //
-  // A window in a column that determines its own height (like TuiWindowPad::regenerate) should place itself in
-  // stack_slot(): with its bottom-left corner at bottom_left, `width` wide, and a height of at most available_height rows;
-  // exactly available_height if `fill` is set. Otherwise the manager calls move_to_slot() after render().
+  // A window that is not in a column may change its size or position here, in which case it must call outer_rectangle_changed.
+  // A window in a column must keep the rectangle that the layout gave it (see resize_to).
   virtual void render() = 0;
 
-  // Called by the manager when the slot of this window in its column changed but its content and width did not, and
-  // after a render() that did not place the window in its slot: move and/or resize the window to fit stack_slot()
-  // (as described for render()) without regenerating its content. The default calls render().
+  // Called by the manager when the layout of the column of this window moved it to `outer_top_left`, without changing its size:
+  // move the window there, call outer_rectangle_changed and mark the window for staging. Nothing has to be rendered.
+  virtual void move_to(terminal::Position outer_top_left) = 0;
+
+  // Called by the manager when the layout of the column of this window gave it `outer_rectangle`, of another size than
+  // the window has (or when it was not placed yet): give the window that rectangle, call outer_rectangle_changed and
+  // mark the window for staging.
   //
-  // A window that can not get a height of at most available_height rows is squeezed out of the column for this frame.
-  virtual void move_to_slot() { render(); }
+  // A window whose content depends on its size calls mark_content_dirty instead, so that the manager calls render() in
+  // the same frame, after the layout. Such a window may also leave giving itself the rectangle to that render().
+  virtual void resize_to(terminal::Rectangle outer_rectangle) = 0;
 
   // Called by the manager in a frame, in z-order: copy the changed part of the ncurses window(s) to the virtual screen
   // (BasicWindow::stage or WindowPad::stage). Must not call doupdate.

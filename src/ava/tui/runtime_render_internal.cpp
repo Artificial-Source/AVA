@@ -140,15 +140,18 @@ RuntimeRenderer::RuntimeRenderer(std::function<void()> frame_due, RuntimePresent
       // Only the address of autoscroll_timer_ is stored here; it is constructed before anything can start it.
       transcript_(presentation, composer, autoscroll_timer_),
       frame_scheduler_(std::move(frame_due)),
+      main_column_(core::Application::tui_frontend().window_manager().add_column()),
       screen_window_(core::Application::tui_frontend().window_manager(), *this),
       scrollbar_(presentation, screen_window_),
       scrollbar_timer_([this]() { scrollbar_timed_out(); }),
       autoscroll_timer_([this]() { autoscroll_due(); })
 {
   TuiWindowManager& window_manager = core::Application::tui_frontend().window_manager();
+  window_manager.push_to_column(main_column_, screen_window_);
+  lay_out_columns();
   window_manager.set_default_focus(screen_window_);
-  // Showing and focusing the screen window must not request a frame; nothing is painted until something else requests one.
-  // Therefore only start scheduling frames now.
+  // Showing, laying out and focusing the screen window must not request a frame; nothing is painted until something else
+  // requests one. Therefore only start scheduling frames now.
   window_manager.set_request_frame([this]() { frame_scheduler_.request(FrameScheduler::Clock::now()); });
 }
 
@@ -172,10 +175,13 @@ void RuntimeRenderer::ScreenWindow::render()
 {
   drawn_ = renderer_.draw_frame_cells(*this);
   cursor_visible_ = drawn_->cursor_visible;
-  //FIXME: this window is never resized or recreated: it only covers the whole terminal after a resize because
-  // resizeterm resizes every ncurses window that extends to the bottom and right edge of the screen, along with stdscr.
-  // Remove this as soon as ScreenWindow is no more.
-  outer_rectangle_changed({getbegyx(), getmaxyx()});
+}
+
+void RuntimeRenderer::ScreenWindow::resize_to(terminal::Rectangle outer_rectangle)
+{
+  TuiWindow::resize_to(outer_rectangle);
+  // The new window is empty: the rows of the last frame are no longer on it.
+  renderer_.screen_row_cache_.valid = false;
 }
 
 bool RuntimeRenderer::ScreenWindow::write_direct_output()
@@ -464,11 +470,20 @@ bool RuntimeRenderer::paint_for_handoff()
 {
   if (frame_scheduler_.failed())
     return false;
+  // Before discarding the pending frame: this requests one if the terminal was resized.
+  lay_out_columns();
   // This paint replaces the pending frame, if any.
   screen_window_.mark_content_dirty();
   frame_scheduler_.discard_pending();
   pending_thaw_ = false;
   return paint_frame(false);
+}
+
+// Called before every paint, so that the columns follow the size of the terminal whatever caused the paint.
+void RuntimeRenderer::lay_out_columns()
+{
+  auto const [width, height] = terminal_size();
+  core::Application::tui_frontend().window_manager().set_column_area(main_column_, {{0, 0}, {static_cast<uint32_t>(height), static_cast<uint32_t>(width)}});
 }
 
 bool RuntimeRenderer::paint_frame(bool freeze_transcript_layout)
@@ -560,6 +575,8 @@ void RuntimeRenderer::paint_ready_frame()
 {
   if (frame_scheduler_.failed())
     return;
+  // Before taking the pending frame: the frame that a changed terminal size requests is then the pending one, instead of an extra one.
+  lay_out_columns();
   // An urgent render keeps its existing end-of-batch priority. Ordinary
   // requests become paintable by time, without another timer-dispatch turn.
   auto const due = pending_thaw_ ? frame_scheduler_.take_pending() : frame_scheduler_.take_due(std::chrono::steady_clock::now());

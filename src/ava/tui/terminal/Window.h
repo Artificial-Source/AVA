@@ -38,6 +38,15 @@ class Window : public InnerWindow, public WindowBorder
   // Destroy the derived writable-area handle before destroying its margin-inclusive parent.
   ~Window();
 
+ protected:
+  // Replace the ncurses window(s) by new ones with outer dimension `size` at screen position `outer_top_left`.
+  //
+  // This is not a resize: the content is lost. The new windows have the background of the old ones and the border is redrawn;
+  // the caller must draw the content again. The margin must leave at least one writable row and column of `size`.
+  // The new writable area has the ncurses defaults; for example keypad and leaveok must be set again if needed.
+  void recreate(Dimension size, Position outer_top_left);
+
+ public:
   // Accessors.
 
   BasicWindow const& outer_window() const;

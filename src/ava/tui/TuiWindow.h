@@ -9,8 +9,11 @@ namespace ava::tui {
 
 // TuiWindow
 //
-// Implements the ncurses side of TuiWindowBase (stage, touch, focus) for a terminal::Window.
+// Implements the ncurses side of TuiWindowBase (stage, touch, move_to, resize_to) for a terminal::Window.
 // Derived classes implement render(): drawing their content into the writable area (the inherited terminal::Window).
+//
+// The size of the window is fixed, unless it is stacked in a column: then a layout that changes its size replaces its
+// ncurses window(s) by new ones, and its content is rendered again.
 class TuiWindow : public TuiWindowBase, public terminal::Window
 {
  public:
@@ -33,12 +36,16 @@ class TuiWindow : public TuiWindowBase, public terminal::Window
 
  private:
   // Stage the outer window when its border was (re)drawn, then the writable area; this does not set the position of the terminal cursor.
-  void stage() override;
+  void stage() override final;
   // Touch the outer window and the writable area.
-  void touch() override;
-  // Move the window to the bottom of its stack slot. A TuiWindow keeps its size: its width must equal that of the slot,
-  // it can not be the window that fills the slot, and it is squeezed out when the slot is too low.
-  void move_to_slot() override;
+  void touch() override final;
+  // Move the window to `outer_top_left` (see place).
+  void move_to(terminal::Position outer_top_left) override final { place(outer_top_left); }
+
+ protected:
+  // Replace the ncurses window(s) by new ones that cover `outer_rectangle`, and mark the content dirty: everything must be drawn again.
+  // A derived class that keeps state about what it drew into the old window must override this, and call this function.
+  void resize_to(terminal::Rectangle outer_rectangle) override;
 
  public:
   AVA_DEBUG_PRINT_MEMBERS_ON
