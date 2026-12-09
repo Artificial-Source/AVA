@@ -70,6 +70,7 @@ void TuiWindowManager::remove(TuiWindowBase& window)
   if (window.column_)
   {
     std::erase(columns_[*window.column_].windows, &window);
+    // A window was removed from a column.
     columns_[*window.column_].needs_layout = true;
   }
   if (default_focus_ == &window)
@@ -109,6 +110,7 @@ void TuiWindowManager::set_column_area(std::size_t column, terminal::Rectangle a
   if (columns_[column].area == area)
     return;
   columns_[column].area = area;
+  // The height or width or a column changed.
   columns_[column].needs_layout = true;
   need_frame();
 }
@@ -125,6 +127,7 @@ void TuiWindowManager::push_to_column(std::size_t column, TuiWindowBase& window)
   ASSERT(!in_frame_);
   window.column_ = column;
   columns_[column].windows.push_back(&window);
+  // A window was added to a column.
   columns_[column].needs_layout = true;
   if (window.shown_)
     need_frame();
@@ -142,7 +145,10 @@ void TuiWindowManager::window_shown_or_hidden(TuiWindowBase& window)
   update_focus_and_overlay();
   // The other windows of a column make room for, or take the room of, a window of that column in the next layout.
   if (window.column_)
+  {
+    // A window was added to or removed from a column (by changing its visibility).
     columns_[*window.column_].needs_layout = true;
+  }
   need_frame();
 }
 
@@ -160,11 +166,14 @@ std::vector<uint32_t> TuiWindowManager::layout_column(Column const& column) cons
   //FIXME: this is a placeholder for an algorithm that takes into account how many rows each window wants: the top-most
   // shown window gets all rows, every other window gets none. That is only correct for a column with a single shown window.
   for (std::size_t i = column.windows.size(); i-- > 0;)
-    if (column.windows[i]->shown_)
+  {
+    TuiWindowBase* window = column.windows[i];
+    if (window->shown_)
     {
       heights[i] = column.area.size().height();
       break;
     }
+  }
   return heights;
 }
 
@@ -172,20 +181,24 @@ void TuiWindowManager::apply_column_layout(Column& column)
 {
   column.needs_layout = false;
   std::vector<uint32_t> const heights = layout_column(column);
+  terminal::columns_t const width = column.area.size().width();
   terminal::Position const top_left = column.area.top_left();
-  uint32_t bottom = top_left.row() + column.area.size().height();       // The row below the next window to place.
+  uint32_t top_left_row = top_left.row() + column.area.size().height();     // The top row of the window (below the next window to place).
   for (std::size_t i = 0; i < column.windows.size(); ++i)
   {
     TuiWindowBase& window = *column.windows[i];
     if (!window.shown_)
       continue;
     // Paranoia check: layout_column never gives the shown windows of a column more rows than the area of the column has.
-    ASSERT(heights[i] <= bottom - top_left.row());
+    ASSERT(heights[i] <= top_left_row - top_left.row());
     bool const was_squeezed_out = std::exchange(window.squeezed_out_, heights[i] == 0);
     if (window.squeezed_out_)
       continue;
-    bottom -= heights[i];
-    terminal::Rectangle const rectangle{{bottom, top_left.col()}, {heights[i], column.area.size().width()}};
+    // Advance top_left_row to the top row of window `i`.
+    top_left_row -= heights[i];
+    // Calculate the (new) size and position of window `i`.
+    terminal::Rectangle const rectangle{{top_left_row, top_left.col()}, {heights[i], width}};
+    // If it really changed, move and/or resize the window into place.
     if (window.outer_rectangle_.size() != rectangle.size())
       window.resize_to(rectangle);
     else if (window.outer_rectangle_.top_left() != rectangle.top_left())
