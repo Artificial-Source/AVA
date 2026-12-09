@@ -221,7 +221,7 @@ bool test_composer_draw_preserves_context_color_pair_allocations()
     }
   }
 
-  bool const drawn = ava::tui::draw_screen(snapshot);
+  bool const drawn = tui_test_support::draw_into_stdscr(snapshot);
   ava::tui::terminal::ComplexChar marker_cell;
   bool const marker_position_valid = marker_row < rendered.size() && marker_column < snapshot.width;
   if (marker_position_valid)

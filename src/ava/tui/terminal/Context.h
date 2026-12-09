@@ -118,6 +118,47 @@ class Context final
   // Return the next input value; blocks if there is no input.
   int get_wch() const;                                                  // get_wch
 
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+
+  // Save the current terminal modes as the "program" (in curses) modes. Returns true on success.
+  static bool def_prog_mode();                                          // def_prog_mode
+
+  // Save the current terminal modes as the "shell" (not in curses) modes. Returns true on success.
+  static bool def_shell_mode();                                         // def_shell_mode
+
+  // Restore the "program" (in curses) terminal modes. Returns true on success.
+  static bool reset_prog_mode();                                        // reset_prog_mode
+
+  // Restore the "shell" (not in curses) terminal modes. Returns true on success.
+  static bool reset_shell_mode();                                       // reset_shell_mode
+
+  // Restore the terminal modes that were saved by the last call to savetty. Returns true on success.
+  static bool resetty();                                                // resetty
+
+  // Save the current terminal modes, to be restored by resetty. Returns true on success.
+  static bool savetty();                                                // savetty
+
+  // Return the cursor position of the virtual screen, or nullopt if its leaveok option is set.
+  static std::optional<Position> getsyx();                              // getsyx
+
+  // Set the cursor position of the virtual screen to `pos`, which is where the next doupdate leaves the terminal cursor; nullopt sets its leaveok option.
+  // Call this after staging, because staging a window changes this too.
+  static void setsyx(Position pos);                                     // setsyx(y, x)
+
+  // Turn the cursor on the virtual screen off.
+  static void setsyx();                                                 // setsyx(-1, -1)
+
+  // Set terminal cursor visibility; `visibility` follows ncurses curs_set values.
+  static void curs_set(int visibility);                                 // curs_set
+
+  // Immediately move the terminal cursor from `old_pos`, or nullopt if that is unknown, to `new_pos`.
+  static void mvcur(std::optional<Position> old_pos, Position new_pos); // mvcur
+
+  // Sleep for `ms` milliseconds, with a maximum of 30 seconds.
+  static void napms(int ms);                                            // napms
+
+  // https://invisible-island.net/ncurses/man/curs_refresh.3x.html
+
   // Synchronize the virtual screen with the physical screen.
   static void doupdate();                                               // doupdate
 
@@ -125,7 +166,7 @@ class Context final
   //
   // Returns true on success, false for invalid dimensions or an ncurses failure.
   // Updates screen/window geometry and queues KEY_RESIZE; does not resize the physical terminal or repaint it.
-  static bool resizeterm(int rows, int cols);                            // resizeterm
+  static bool resizeterm(int rows, int cols);                           // resizeterm
 
   // Return whether the given rows and cols differ from the active ncurses screen's dimensions.
   //
@@ -194,7 +235,7 @@ class Context final
   {
     // Change native cursor visibility only on the registered TUI thread; marshal cursor changes there before calling this method.
     ASSERT(is_tui_thread());
-    BasicWindow::curs_set(visible ? 1 : 0);
+    Context::curs_set(visible ? 1 : 0);
     if (visible)
       cursor_state_.reapply(this);
   }

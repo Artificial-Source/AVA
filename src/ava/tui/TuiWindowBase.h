@@ -116,15 +116,15 @@ class TuiWindowBase
   terminal::Rectangle const& outer_rectangle() const { return outer_rectangle_; }
 
   // Return true iff this window currently has the focus (receives the keys).
-  //
-  // Only the focused window may leave the terminal cursor at its own cursor position (leaveok false):
-  // stage() implementations should call leaveok(!has_focus()) right before staging.
   bool has_focus() const;
 
   // Return the ncurses window that terminal input must be read from while this window has the focus.
   //
   // Do not keep the returned reference: rendering this window might replace the ncurses window.
   virtual terminal::BasicWindow& input_window() = 0;
+
+  // Position the cursor of input_window on the virtual screen. Called by TuiWindowManager::paint_frame.
+  virtual void stage_cursor() = 0;
 
  private:
   // Called by the manager in a frame, before staging, when content_dirty_ was set (or, for a window in a column,

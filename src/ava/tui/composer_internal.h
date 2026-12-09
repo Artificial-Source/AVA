@@ -570,11 +570,6 @@ inline void refresh_transcript_layout_cache(TranscriptLayoutCache& cache, std::v
 //
 // Returns false when writing to the terminal failed; `screen_cache` is then invalidated.
 [[nodiscard]] bool write_screen_direct_output(DrawnScreen&& drawn, ScreenRowCache& screen_cache);
-// Draw the screen of `snapshot` completely: draw_screen_cells, set the cursor visibility, stage stdscr, doupdate and
-// write_screen_direct_output. Returns false when writing to the terminal failed.
-[[nodiscard]] bool draw_screen_cached(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
-                                      TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation, ScreenRowCache& screen_cache,
-                                      bool freeze_transcript_layout = false, bool allow_frozen_width_mismatch = false);
 void clear_composer_terminal_graphics(terminal::Context& terminal_context) noexcept;
 
 [[nodiscard]] std::size_t composer_input_prefix_columns(bool first_line);

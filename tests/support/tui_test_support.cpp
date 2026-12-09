@@ -659,6 +659,22 @@ std::vector<std::string> plain_lines(std::vector<std::string> lines)
   return lines;
 }
 
+bool draw_into_stdscr(ava::tui::ComposerSnapshot const& snapshot, ava::tui::detail::CompletionMatchCache& completion_cache,
+                      ava::tui::detail::TranscriptLayoutCache& transcript_cache, ava::tui::detail::ScreenRowCache& screen_cache)
+{
+  auto drawn = ava::tui::detail::draw_screen_cells(snapshot, completion_cache, snapshot.file_references_generation, transcript_cache,
+                                                   snapshot.transcript_generation, screen_cache);
+  return ava::tui::detail::write_screen_direct_output(std::move(drawn), screen_cache);
+}
+
+bool draw_into_stdscr(ava::tui::ComposerSnapshot const& snapshot)
+{
+  ava::tui::detail::CompletionMatchCache completion_cache;
+  ava::tui::detail::TranscriptLayoutCache transcript_cache;
+  ava::tui::detail::ScreenRowCache screen_cache;
+  return draw_into_stdscr(snapshot, completion_cache, transcript_cache, screen_cache);
+}
+
 std::string join_plain_lines(std::vector<std::string> const& lines)
 {
   std::string text;

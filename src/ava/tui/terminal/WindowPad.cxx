@@ -12,6 +12,8 @@ void WindowPad::build_pad()
 {
   // Construct the ncurses pad and write the grapheme clusters to it.
   build();
+  // The new pad was not staged yet.
+  staged_pad_row_.reset();
   pad_.keypad(true);
   pad_.set_background(outer_window_.get_background(), false);
 }
@@ -53,6 +55,22 @@ void WindowPad::stage_from_pad_row(uint32_t pad_row)
   }
 
   pad_.pnoutrefresh({}, {pad_row, 0}, pos, viewport_size);
+  staged_pad_row_ = pad_row;
+}
+
+// The viewport is taken from the current outer window: the window is never moved or resized without being staged again.
+std::optional<Position> WindowPad::cursor_screen_position() const
+{
+  if (!staged_pad_row_)
+    return std::nullopt;
+  Position const viewport_top_left = outer_window_.getbegyx() + border_.margin();
+  Dimension const viewport_size = outer_window_.getmaxyx() - border_.margin();
+  Position const cursor = pad_.getyx();
+  // Unsigned arithmetic: a cursor above the shown part wraps around to a large row.
+  uint32_t const viewport_row = cursor.row() - *staged_pad_row_;
+  if (viewport_row >= viewport_size.height() || cursor.col() >= viewport_size.width())
+    return std::nullopt;
+  return Position{viewport_top_left.row() + viewport_row, viewport_top_left.col() + cursor.col()};
 }
 
 void WindowPad::stage()

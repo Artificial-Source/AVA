@@ -11,6 +11,7 @@
 #include <clocale>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <limits>
 #include <poll.h>
 #include <unistd.h>
@@ -229,6 +230,166 @@ int Context::get_wch() const
   // use BasicWindow::read_curses_key under a ScopedTimeout for fallible reads.
   ASSERT(res != ERR);
   return static_cast<int>(wch);
+}
+
+//static
+bool Context::def_prog_mode()
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // def_prog_mode saves the current terminal modes as the "program" (in curses) state for use by reset_prog_mode.
+  return ::def_prog_mode() != ERR;
+}
+
+//static
+bool Context::def_shell_mode()
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // def_shell_mode saves the current terminal modes as the "shell" (not in curses) state for use by reset_shell_mode.
+  return ::def_shell_mode() != ERR;
+}
+
+//static
+bool Context::reset_prog_mode()
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // reset_prog_mode restores the terminal to the "program" (in curses) state. The first doupdate after an endwin does this automatically.
+  return ::reset_prog_mode() != ERR;
+}
+
+//static
+bool Context::reset_shell_mode()
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // reset_shell_mode restores the terminal to the "shell" (not in curses) state. This is done automatically by endwin.
+  return ::reset_shell_mode() != ERR;
+}
+
+//static
+bool Context::resetty()
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // resetty restores the terminal modes to what they were at the last call to savetty.
+  return ::resetty() != ERR;
+}
+
+//static
+bool Context::savetty()
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // savetty saves the current terminal modes in a buffer.
+  return ::savetty() != ERR;
+}
+
+//static
+std::optional<Position> Context::getsyx()
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // getsyx stores the coordinates of the virtual screen (newscr) cursor in y and x, or -1 in both if the leaveok option of newscr is set.
+  // It is a macro that private_convert.h undefines.
+  if (::is_leaveok(::newscr))
+    return std::nullopt;
+  int y = ::getcury(::newscr);
+  int x = ::getcurx(::newscr);
+  // getcury/getcurx only return negative values for an invalid window; call getsyx after Context::initialize.
+  ASSERT(y >= 0 && x >= 0);
+  return Position(static_cast<uint32_t>(y), static_cast<uint32_t>(x));
+}
+
+//static
+void Context::setsyx(Position pos)
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // curses setsyx sets the virtual screen (newscr) cursor location to (y, x). setsyx(-1, -1) is equivalent to leaveok(newscr, TRUE).
+  // Since we're using NCURSES_NOMACROS - we don't have this macro, there repeat it here.
+  DEBUG_ONLY(int res =)
+  ::leaveok(::newscr, FALSE);
+  // Can this even fail?
+  ASSERT(res == OK);
+  DEBUG_ONLY(res =)
+  ::wmove(::newscr, pos.row(), pos.col());
+  // wmove returns ERR when pos is outside the virtual screen; pass a Position inside the screen.
+  ASSERT(res == OK);
+}
+
+//static
+void Context::setsyx()
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+  DEBUG_ONLY(int res =) ::leaveok(::newscr, TRUE);
+  // Can this even fail?
+  ASSERT(res == OK);
+}
+
+//static
+void Context::curs_set(int visibility)
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // curs_set changes the terminal cursor visibility and returns the previous visibility setting when supported.
+  int res = ::curs_set(visibility);
+
+  // curs_set returns ERR when the terminal does not support the requested cursor visibility; check the cursor-visibility capability before requesting a change.
+  if (res == ERR)
+  {
+    Dout(dc::warning, "Call to `curs_set(" << visibility << ")` failed. Failing back to curs_set(1).");
+    ::curs_set(1);
+  }
+}
+
+//static
+void Context::mvcur(std::optional<Position> old_pos, Position new_pos)
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // mvcur provides low-level cursor motion. It takes effect immediately, rather than at the next refresh.
+  // An old position of (-1, -1) tells ncurses that the old location is unknown.
+  int const old_row = old_pos ? static_cast<int>(old_pos->row()) : -1;
+  int const old_col = old_pos ? static_cast<int>(old_pos->col()) : -1;
+  [[maybe_unused]] int res = ::mvcur(old_row, old_col, new_pos.row(), new_pos.col());
+  // mvcur returns ERR when new_pos is outside the screen; pass a Position inside the screen.
+  ASSERT(res != ERR);
+}
+
+//static
+void Context::napms(int ms)
+{
+  // Only the TUI thread is allowed to call this method.
+  ASSERT(is_tui_thread());
+  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
+  //
+  // napms sleeps for ms milliseconds. ncurses caps ms at 30,000 (thirty seconds). napms always succeeds.
+  ::napms(ms);
 }
 
 // Convert `color` to a terminal color index.

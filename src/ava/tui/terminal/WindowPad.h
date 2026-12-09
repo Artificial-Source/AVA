@@ -6,6 +6,8 @@
 #include "ava/tui/config.h"
 #include "utils/Badge.h"
 
+#include <optional>
+
 namespace ava::tui {
 class TuiWindowPad;
 } // namespace ava::tui
@@ -24,6 +26,8 @@ class WindowPad : public WindowBorder, public Pad
   // The following, as well as Pad::has_cursor_, is only valid after calling generate or generate_surface.
   bool last_line_is_full_{false};       // Set to true iff `has_cursor` was true and the bottom line has a width equal to the grapheme surface.
   ScrollPosition scroll_position_{ScrollPosition::begin};       // The part of the pad that stage() shows.
+  std::optional<uint32_t> staged_pad_row_;                      // The pad row that the last stage() showed in the top row of the
+                                                                // viewport; reset when the pad is (re)built.
 
  public:
   WindowPad(columns_t window_width, Position window_bottom_left, Rendition rendition, Border border);
@@ -60,11 +64,19 @@ class WindowPad : public WindowBorder, public Pad
     stage();
   }
 
+  // Return the screen position of the cursor of the pad, as shown by the last stage().
+  //
+  // Returns nothing if the pad was not staged since it was last built, or if its cursor is outside of the part
+  // of the pad that was shown.
+  std::optional<Position> cursor_screen_position() const;
+
+#if 0   // This application shouldn't call prefresh: all `stage`-ing and subsequent separate `doupdate` must be done by the frame_timer_.
   void prefresh(ScrollPosition scroll_position = ScrollPosition::begin)
   {
     stage(scroll_position);
     Context::doupdate();
   }
+#endif
 
  protected:
   // Regenerate the grapheme surface from the current content, fitted to the viewport width, without changing the height

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdarg>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -902,16 +903,6 @@ struct BasicWindow::Handle
     //
     // mvwinnwstr moves to the requested position and extracts at most n wide characters from that cell.
     return ::mvwinnwstr(handle_, pos.row(), pos.col(), str, n);
-  }
-
-  static int curs_set(int visibility)
-  {
-    // Only the TUI thread is allowed to call this method.
-    ASSERT(is_tui_thread());
-    // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
-    //
-    // curs_set changes the terminal cursor visibility and returns the previous visibility setting when supported.
-    return ::curs_set(visibility);
   }
 
   [[gnu::format(printf, 2, 0)]]
@@ -1958,18 +1949,6 @@ void BasicWindow::inwstr(Position pos, wchar_t* str, int n) const
   [[maybe_unused]] int res = impl_->inwstr(pos, str, n);
   // mvwinnwstr returns ERR when pos is outside the window; pass a Position inside the window.
   ASSERT(res != ERR);
-}
-
-//static
-void BasicWindow::curs_set(int visibility)
-{
-  [[maybe_unused]] int res = Handle::curs_set(visibility);
-  // curs_set returns ERR when the terminal does not support the requested cursor visibility; check the cursor-visibility capability before requesting a change.
-  if (res == ERR)
-  {
-    Dout(dc::warning, "Call to `curs_set(" << visibility << ")` failed. Failing back to curs_set(1).");
-    Handle::curs_set(1);
-  }
 }
 
 void BasicWindow::printw(char const* fmt, ...)

@@ -20,6 +20,9 @@ struct TestWindowPad : public ava::tui::terminal::WindowPad
   using ava::tui::terminal::WindowPad::WindowPad;
   using WindowBorder::is_placed;
   using WindowBorder::set_height;
+
+  // Return the ncurses pad, for example to move its cursor.
+  ava::tui::terminal::BasicWindow& pad() { return pad_; }
 };
 
 void reset_output_file(FILE* file);

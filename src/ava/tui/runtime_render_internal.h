@@ -343,6 +343,8 @@ class RuntimeRenderer final
     bool shows_cursor() const override { return cursor_visible_; }
     // Write the direct output of the last rendered frame, if not written yet.
     bool write_direct_output() override;
+    // Place cursor.
+    void stage_cursor() override;
 
     RuntimeRenderer& renderer_;                         // The renderer whose frames this window draws.
     std::optional<detail::DrawnScreen> drawn_;          // The last rendered frame, until its direct output was written.

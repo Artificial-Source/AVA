@@ -35,11 +35,11 @@ struct InputEvent;
 // 1. lay out every column, bottom-up: render() a window whose content is dirty or whose width changed, then
 //    move_to_slot() a window that does not fit its slot otherwise; and render() every other visible window whose content
 //    is dirty;
-// 2. touch() and stage() every visible window that needs it, in z-order, and always the focused window last:
-//    ncurses takes the terminal cursor position from the last staged window. Staging a window overwrites the virtual
-//    screen in its area, therefore every window staged after it in the same frame that overlaps it is touched too;
-// 3. doupdate, make the terminal cursor visible iff the focused window wants that, and let every visible window write
-//    the output that ncurses can not draw (write_direct_output), in z-order.
+// 2. touch() and stage() every visible window that needs it, in z-order. Staging a window overwrites the virtual screen
+//    in its area, therefore every window staged after it in the same frame that overlaps it is touched too;
+// 3. if the focused window wants a visible terminal cursor, put the cursor of the virtual screen at the cursor of its
+//    input_window(); doupdate, make the terminal cursor visible iff the focused window wants that, and let every visible
+//    window write the output that ncurses can not draw (write_direct_output), in z-order.
 //
 // Not copyable or movable: windows keep a reference to their manager. Used by the TUI thread only.
 class TuiWindowManager

@@ -256,8 +256,7 @@ void TuiWindowManager::update_focus_and_overlay()
     if (focus)
     {
       focus->focus_changed(true);
-      // The terminal cursor is placed by staging the focused window (see stage_frame).
-      focus->needs_stage_ = true;
+      // The terminal cursor must move to the window that got the focus (see paint_frame).
       need_frame();
     }
   }
@@ -338,8 +337,8 @@ void TuiWindowManager::stage_frame()
       window->needs_stage_ = true;
     }
 
-  // Phase 2: stage in z-order. The focused window is staged last, even if nothing changed in it, because ncurses takes the
-  // position of the terminal cursor (and whether to leave it alone) from the last window that was staged.
+  // Phase 2: stage in z-order.
+
   // Returns true iff `window` was staged.
   auto stage = [](TuiWindowBase& window) {
     // A window that was not placed yet (for example a TuiWindowPad before its first render) has nothing to stage; keep its flags.
@@ -359,13 +358,8 @@ void TuiWindowManager::stage_frame()
   };
   std::vector<TuiWindowBase*> staging_order;
   for (TuiWindowBase* window : windows_)
-    if (window != focused_window_ && is_visible(*window))
+    if (is_visible(*window))
       staging_order.push_back(window);
-  if (focused_window_ && is_visible(*focused_window_))
-  {
-    focused_window_->needs_stage_ = true;
-    staging_order.push_back(focused_window_);
-  }
   for (auto window = staging_order.begin(); window != staging_order.end(); ++window)
   {
     if (!stage(**window))
@@ -396,6 +390,12 @@ bool TuiWindowManager::paint_frame()
   cursor_visible_ = cursor_visible;
   if (visibility_changes && !cursor_visible)
     terminal_context.set_cursor_visible(false);
+  // No window sets the cursor of the virtual screen while it is staged (they all have leaveok set),
+  // so put it at the cursor of the window with the keyboard focus now.
+  if (AI_LIKELY(cursor_visible))
+    focused_window_->stage_cursor();
+  else
+    terminal::Context::setsyx();
   terminal_context.doupdate();
   if (visibility_changes && cursor_visible)
     terminal_context.set_cursor_visible(true);

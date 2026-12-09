@@ -5,6 +5,7 @@
 #include "ava/agent/mode.h"
 #include "ava/tui/TuiSessionStopRequest.h"
 #include "ava/tui/composer.h"
+#include "ava/tui/composer_internal.h"
 #include "ava/tui/runtime.h"
 #include "ava/config/model_config.h"
 #include "ava/session/Stats.h"
@@ -194,6 +195,16 @@ struct ScopedTerminalCapabilityProfile
   ScopedEnvVar wt_session;
   ScopedEnvVar tmux_hyperlinks;
 };
+
+// Draw the rows of `snapshot` that changed since `screen_cache` was last committed into stdscr, using `completion_cache` and
+// `transcript_cache`, then write the direct output of that frame and commit it to `screen_cache`.
+//
+// The terminal is not updated (stdscr is not even staged): test the result by reading back the cells of stdscr.
+// Returns false when writing the direct output failed.
+[[nodiscard]] bool draw_into_stdscr(ava::tui::ComposerSnapshot const& snapshot, ava::tui::detail::CompletionMatchCache& completion_cache,
+                                    ava::tui::detail::TranscriptLayoutCache& transcript_cache, ava::tui::detail::ScreenRowCache& screen_cache);
+// Draw every row of `snapshot` into stdscr, as above, starting with empty caches.
+[[nodiscard]] bool draw_into_stdscr(ava::tui::ComposerSnapshot const& snapshot);
 
 std::vector<ava::tui::SlashCommandItem> const& standard_slash_commands();
 ava::tui::SlashCommandItem const* find_slash_command_item(std::vector<ava::tui::SlashCommandItem> const& items, std::string_view command);

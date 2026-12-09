@@ -8,6 +8,8 @@
 #include "terminal/TextSpan.h"
 #include "terminal/Window.h"
 #include "terminal/WindowPad.h"
+#include "ava/tui/TuiWindow.h"
+#include "ava/tui/TuiWindowManager.h"
 #include "ava/tui/config.h"
 #include "ava/tui/runtime_input_internal.h"
 #include "ava/core/Application.h"
@@ -324,6 +326,65 @@ void test_input_is_read_from_given_window()
 
 } // namespace
 
+// A TuiWindow without content.
+class EmptyTuiWindow final : public ava::tui::TuiWindow
+{
+ public:
+  using ava::tui::TuiWindow::TuiWindow;
+
+  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+
+ private:
+  void render() override { }
+};
+
+// Verify that TuiWindow::stage_cursor puts the cursor of the virtual screen at the cursor of the writable area,
+// which is inside the margin.
+void test_tui_window_stage_cursor()
+{
+  ava::tui::TuiWindowManager manager(nullptr);
+  terminal::Margin const margin{.top = 1, .bottom = 2, .left = 3, .right = 1};
+  EmptyTuiWindow window(manager, ava::tui::TuiWindowPlacement::Tiled, std::nullopt, {8, 12}, {2, 4}, terminal::Rendition{{}}, {margin, terminal::ColorPair{}});
+  window.move({1, 2});
+  window.stage_cursor();
+  std::optional<terminal::Position> const cursor = terminal::Context::getsyx();
+  expect(cursor && *cursor == terminal::Position(2 + 1 + 1, 4 + 3 + 2), "stage_cursor must put the cursor at the cursor of the writable area");
+  terminal::Context::setsyx();
+}
+
+// Verify that WindowPad::cursor_screen_position takes the part of the pad that was shown by the last stage into account,
+// and that it returns nothing before the first stage, for a cursor outside of that part, and after the pad was rebuilt.
+void test_window_pad_cursor_screen_position()
+{
+  terminal::Margin const margin{.top = 1, .bottom = 1, .left = 2, .right = 1};
+  TestWindowPad window_pad(13, {20, 3}, terminal::Rendition{{}}, terminal::Border{margin, terminal::ColorPair{}});
+  for (int line = 0; line < 10; ++line)
+  {
+    auto paragraph = terminal::Paragraph::create({.minimum_width = 1});
+    paragraph->append(terminal::TextSpan::create(u8"xxxx"));
+    window_pad.append(std::move(paragraph));
+  }
+  window_pad.generate(false, false);
+  // A viewport of 4 rows of the 10 content rows, starting at screen position (20 - 6 + 1, 3 + 2) = (15, 5).
+  window_pad.set_height(6);
+  expect(!window_pad.cursor_screen_position(), "a pad that was not staged must not have a cursor position on the screen");
+
+  window_pad.stage(terminal::ScrollPosition::begin);
+  window_pad.pad().move({2, 3});
+  std::optional<terminal::Position> position = window_pad.cursor_screen_position();
+  expect(position && *position == terminal::Position(15 + 2, 5 + 3), "the cursor must be relative to the top row of the shown part of the pad");
+
+  // Showing the end shows pad rows 6 to 9.
+  window_pad.stage(terminal::ScrollPosition::end);
+  expect(!window_pad.cursor_screen_position(), "a cursor above the shown part of the pad must not have a position on the screen");
+  window_pad.pad().move({7, 3});
+  position = window_pad.cursor_screen_position();
+  expect(position && *position == terminal::Position(15 + 1, 5 + 3), "the cursor must be relative to the top row of the scrolled pad");
+
+  window_pad.generate(false, false);
+  expect(!window_pad.cursor_screen_position(), "a rebuilt pad that was not staged again must not have a cursor position on the screen");
+}
+
 // Configure the terminal before the Application initializes the Context used by window tests.
 void prepare_terminal_window_tests(FILE*, FILE*)
 {
@@ -339,6 +400,8 @@ void run_terminal_window_tests()
   test_window_relocate_moves_writable_area();
   test_window_pad_set_height_keeps_bottom_left();
   test_window_pad_preferred_height_makes_room_for_cursor();
+  test_tui_window_stage_cursor();
+  test_window_pad_cursor_screen_position();
   test_context_resizeterm();
   test_escape_sequence_character_reads();
   test_input_is_read_from_given_window();

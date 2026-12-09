@@ -169,6 +169,11 @@ terminal::BasicWindow& RuntimeRenderer::ScreenWindow::input_window()
   return core::Application::instance().terminal_context().stdscr();
 }
 
+void RuntimeRenderer::ScreenWindow::stage_cursor()
+{
+  terminal::Context::setsyx(core::Application::instance().terminal_context().stdscr().getyx());
+}
+
 void RuntimeRenderer::ScreenWindow::render()
 {
   drawn_ = renderer_.draw_frame_cells();
@@ -180,7 +185,8 @@ void RuntimeRenderer::ScreenWindow::render()
 void RuntimeRenderer::ScreenWindow::stage()
 {
   terminal::BasicWindow& window = core::Application::instance().terminal_context().stdscr();
-  window.leaveok(!(cursor_visible_ && has_focus()));
+  // Do not call leaveok(false) on stdscr: staging a window may not set the position of the terminal cursor.
+  ASSERT(window.is_leaveok());
   window.stage();
 }
 

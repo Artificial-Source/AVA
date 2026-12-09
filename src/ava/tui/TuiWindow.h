@@ -28,9 +28,11 @@ class TuiWindow : public TuiWindowBase, public terminal::Window
   // Return the writable area.
   terminal::BasicWindow& input_window() override final { return *this; }
 
+  // Implement virtual function of TuiWindowBase.
+  void stage_cursor() override final;
+
  private:
-  // Stage the outer window when its border was (re)drawn, then the writable area;
-  // the terminal cursor is left at the cursor of the writable area iff this window has the focus.
+  // Stage the outer window when its border was (re)drawn, then the writable area; this does not set the position of the terminal cursor.
   void stage() override;
   // Touch the outer window and the writable area.
   void touch() override;

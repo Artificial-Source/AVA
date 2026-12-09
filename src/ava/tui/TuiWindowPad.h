@@ -29,6 +29,9 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
   // Therefore using the outer window to read from would overwrite the pad on the screen.
   terminal::BasicWindow& input_window() override final { return pad_; }
 
+  // Implement virtual function of TuiWindowBase.
+  void stage_cursor() override final;
+
  protected:
   // Regenerate the grapheme surface and the pad from the current content, and place the window.
   // `has_cursor` and `blank_line_between_block_rows` are passed to generate_surface.
@@ -42,8 +45,7 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
   void sync_outer_rectangle();
 
  private:
-  // Stage the outer window when its border was (re)drawn, then the visible part of the pad (building the pad if needed);
-  // the terminal cursor is left at the cursor of the pad iff this window has the focus and that cursor is in view.
+  // Stage the outer window when its border was (re)drawn, then the visible part of the pad; this does not set the position of the terminal cursor.
   void stage() override;
   // Touch the outer window and the pad.
   void touch() override;

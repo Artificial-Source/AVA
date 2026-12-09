@@ -1,5 +1,6 @@
 #include "sys.h"
 #include "TuiWindowPad.h"
+#include "debug.h"
 
 namespace ava::tui {
 
@@ -40,6 +41,8 @@ void TuiWindowPad::regenerate(bool has_cursor, bool blank_line_between_block_row
   else
     place(preferred_window_height(), data_.window_bottom_left_);
   build_pad();
+  // This is a new ncurses pad, which does not have this set: see stage.
+  pad_.leaveok(true);
 }
 
 void TuiWindowPad::move_to_slot()
@@ -63,10 +66,23 @@ void TuiWindowPad::sync_outer_rectangle()
 
 void TuiWindowPad::stage()
 {
-  // The focus can change without the pad being rebuilt.
-  pad_.leaveok(!has_focus());
+  // Call regenerate (not WindowPad::generate) to build the pad, and do not call leaveok(false) on it:
+  // staging a window may not set the position of the terminal cursor.
+  ASSERT(pad_.is_leaveok());
+  // Do not call leaveok(false) on the outer window of a TuiWindowPad: staging a window may not set the position of the terminal cursor.
+  ASSERT(outer_window_.is_leaveok());
   // WindowPad::stage stages the outer window first when need_border_stage_ is set.
   terminal::WindowPad::stage();
+}
+
+// The cursor of a pad is a position in the pad, which has no screen position of its own: the last stage decided which
+// part of the pad is shown. When the cursor is outside of that part, ncurses is told to leave the terminal cursor alone.
+void TuiWindowPad::stage_cursor()
+{
+  if (std::optional<terminal::Position> const cursor = cursor_screen_position())
+    terminal::Context::setsyx(*cursor);
+  else
+    terminal::Context::setsyx();
 }
 
 void TuiWindowPad::touch()

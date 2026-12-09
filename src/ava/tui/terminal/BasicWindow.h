@@ -436,11 +436,6 @@ class BasicWindow
   // Move to `pos` and extract at most `n` wide characters into `str`.
   void inwstr(Position pos, wchar_t* str, int n) const;                 // mvwinnwstr
 
-  // https://invisible-island.net/ncurses/man/curs_kernel.3x.html
-
-  // Set terminal cursor visibility; `visibility` follows ncurses curs_set values.
-  static void curs_set(int visibility);                                 // curs_set
-
   // https://invisible-island.net/ncurses/man/curs_printw.3x.html
 
   [[gnu::format(printf, 2, 3)]]

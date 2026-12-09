@@ -47,8 +47,8 @@ namespace {
 // Toggle visibility to reassert the physical cursor even when ncurses already considers it visible.
 void force_terminal_cursor_visible() noexcept
 {
-  ava::tui::terminal::BasicWindow::curs_set(0);
-  ava::tui::terminal::BasicWindow::curs_set(1);
+  ava::tui::terminal::Context::curs_set(0);
+  ava::tui::terminal::Context::curs_set(1);
 }
 
 void test_tui_terminal_image_support()
@@ -1416,7 +1416,7 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
                                    .input_cursor = ime_sensitive_input.size()};
     auto const canvas = ava::tui::composer_canvas_layout(snapshot);
     auto const expected_column = canvas.left + ava::tui::detail::input_cursor_column(snapshot, canvas.content_width);
-    result.base_drawn = ava::tui::draw_screen(snapshot);
+    result.base_drawn = tui_test_support::draw_into_stdscr(snapshot);
     // Check the terminal-default background on the isolated dark baseline screen.
     if (!profile.no_color && profile.name == "xterm baseline" && terminal_context.has_colors())
     {
@@ -1441,9 +1441,9 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
                                                           .placeholder = "Search profiles",
                                                           .empty_text = "No profiles",
                                                           .footer_hint = "Esc closes"};
-    result.modal_drawn = ava::tui::draw_screen(modal_snapshot);
+    result.modal_drawn = tui_test_support::draw_into_stdscr(modal_snapshot);
 
-    auto const restored_drawn = ava::tui::draw_screen(snapshot);
+    auto const restored_drawn = tui_test_support::draw_into_stdscr(snapshot);
     auto const cursor = terminal_context.stdscr().getyx();
     result.cursor_restored_after_modal = restored_drawn && cursor.col() == expected_column - 1 && cursor.row() < terminal_context.rows();
 
@@ -1458,11 +1458,8 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
       ava::tui::detail::CompletionMatchCache completion_cache;
       ava::tui::detail::TranscriptLayoutCache transcript_cache;
       ava::tui::detail::ScreenRowCache screen_cache;
-      if (!ava::tui::detail::draw_screen_cached(cached_snapshot, completion_cache, cached_snapshot.file_references_generation, transcript_cache,
-                                                cached_snapshot.transcript_generation, screen_cache))
-      {
+      if (!tui_test_support::draw_into_stdscr(cached_snapshot, completion_cache, transcript_cache, screen_cache))
         return false;
-      }
 
       auto const initial_surfaces = screen_cache.surfaces;
       auto const upper = std::ranges::find_if(initial_surfaces, [](std::string const& line) { return line.find("UPPER-CACHE-ROW") != std::string::npos; });
@@ -1476,11 +1473,8 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
         return false;
 
       cached_snapshot.input.replace(0, std::string_view("UPPER-CACHE-ROW").size(), "EDITD-CACHE-ROW");
-      if (!ava::tui::detail::draw_screen_cached(cached_snapshot, completion_cache, cached_snapshot.file_references_generation, transcript_cache,
-                                                cached_snapshot.transcript_generation, screen_cache))
-      {
+      if (!tui_test_support::draw_into_stdscr(cached_snapshot, completion_cache, transcript_cache, screen_cache))
         return false;
-      }
       auto const changed_rows = ava::tui::detail::changed_screen_rows(initial_surfaces, screen_cache.surfaces, {}, false);
       auto const retained_lower_screen_row = ncurses_screen_row(lower_row);
       return changed_rows == std::vector<std::size_t>{upper_row} && retained_lower_screen_row &&
@@ -1509,9 +1503,7 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
         if (std::fflush(output) != 0 || std::fseek(output, 0, SEEK_END) != 0)
           return std::nullopt;
         auto const before = std::ftell(output);
-        if (before < 0 ||
-            !ava::tui::detail::draw_screen_cached(graphic_snapshot, completion_cache, graphic_snapshot.file_references_generation, transcript_cache,
-                                                  graphic_snapshot.transcript_generation, screen_cache) ||
+        if (before < 0 || !tui_test_support::draw_into_stdscr(graphic_snapshot, completion_cache, transcript_cache, screen_cache) ||
             std::fflush(output) != 0)
         {
           return std::nullopt;
@@ -1950,7 +1942,7 @@ void test_osc11_handler_arming_and_virtual_probe()
                                                      .width = 80,
                                                      .height = 14,
                                                      .input_cursor = queued->text.size()};
-    expect(ava::tui::draw_screen(snapshot), "first rendered frame after OSC 11 detection draws successfully");
+    expect(tui_test_support::draw_into_stdscr(snapshot), "first rendered frame after OSC 11 detection draws successfully");
     auto& terminal_context = ava::core::Application::instance().terminal_context();
     if (terminal_context.has_colors())
     {

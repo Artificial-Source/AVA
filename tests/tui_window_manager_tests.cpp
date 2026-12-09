@@ -51,6 +51,8 @@ class FakeWindow final : public TuiWindowBase
 
   // A fake window has no ncurses window of its own; the manager does not read input.
   ava::tui::terminal::BasicWindow& input_window() override { return ava::core::Application::instance().terminal_context().stdscr(); }
+  // A fake window has no cursor; only paint_frame places the cursor, and these tests use stage_frame.
+  void stage_cursor() override { }
 
   // The height that the content of this window needs when it is stacked in a column and does not fill it.
   uint32_t content_height = 1;
@@ -180,7 +182,7 @@ void test_frame_requests()
 }
 
 // Verify the phases of a frame: first render dirty windows, then stage in z-order (registration order within a layer),
-// with the focused window staged last. Also verify that a window that was not placed yet is not staged.
+// whichever window has the focus. Also verify that a window that was not placed yet is not staged.
 void test_frame_renders_then_stages_in_z_order()
 {
   Log log;
@@ -195,8 +197,8 @@ void test_frame_renders_then_stages_in_z_order()
   unplaced.show();
   manager.set_default_focus(composer);
   manager.stage_frame();
-  expect(log == Log{"composer.focus", "transcript.touch", "transcript.stage", "dock.touch", "dock.stage", "composer.touch", "composer.stage"},
-         "the first frame must touch and stage every shown, placed window, the focused one last: got " + join(log));
+  expect(log == Log{"composer.focus", "transcript.touch", "transcript.stage", "composer.touch", "composer.stage", "dock.touch", "dock.stage"},
+         "the first frame must touch and stage every shown, placed window in z-order: got " + join(log));
 
   log.clear();
   dock.mark_needs_stage();
@@ -204,8 +206,8 @@ void test_frame_renders_then_stages_in_z_order()
   transcript.mark_content_dirty();
   unplaced.mark_content_dirty();
   manager.stage_frame();
-  expect(log == Log{"transcript.render", "composer.render", "unplaced.render", "transcript.stage", "dock.stage", "composer.stage"},
-         "a frame must render dirty windows before staging in z-order with the focused window last: got " + join(log));
+  expect(log == Log{"transcript.render", "composer.render", "unplaced.render", "transcript.stage", "composer.stage", "dock.stage"},
+         "a frame must render dirty windows before staging in z-order: got " + join(log));
 }
 
 // Verify that windows below the visible overlay keep being rendered and staged, with the overlay staged (and touched if
@@ -241,21 +243,20 @@ void test_overlay_stays_on_top_and_reexposes()
     log.clear();
     composer.mark_needs_stage();
     manager.stage_frame();
-    expect(log == Log{"composer.stage", "modal.stage"}, "staging a window that does not overlap the overlay must not touch it: got " + join(log));
+    expect(log == Log{"composer.stage"}, "staging a window that does not overlap the overlay must not touch or stage the overlay: got " + join(log));
 
     log.clear();
     modal.hide();
     manager.stage_frame();
-    expect(log == Log{"modal.unfocus", "composer.focus", "transcript.touch", "transcript.stage", "composer.stage"},
-           "hiding the overlay must touch and stage what it overlapped: got " + join(log));
+    expect(log == Log{"modal.unfocus", "composer.focus", "transcript.touch", "transcript.stage"},
+           "hiding the overlay must touch and stage what it overlapped, and nothing else: got " + join(log));
 
     modal.show();
     manager.stage_frame();
     log.clear();
   }
   manager.stage_frame();
-  expect(log == Log{"composer.focus", "transcript.touch", "transcript.stage", "composer.stage"},
-         "destroying a visible overlay must re-expose what it covered: got " + join(log));
+  expect(log == Log{"composer.focus", "transcript.touch", "transcript.stage"}, "destroying a visible overlay must re-expose what it covered: got " + join(log));
 }
 
 // Return true iff `window` has outer rectangle `rectangle`.
@@ -286,8 +287,8 @@ void test_column_layout()
   manager.set_default_focus(composer);
   manager.set_column_area(column, {{0, 0}, {24, 80}});
   manager.stage_frame();
-  expect(log == Log{"composer.focus", "composer.render", "dock.render", "transcript.render", "dock.touch", "dock.stage", "transcript.touch", "transcript.stage",
-                    "composer.touch", "composer.stage"},
+  expect(log == Log{"composer.focus", "composer.render", "dock.render", "transcript.render", "composer.touch", "composer.stage", "dock.touch", "dock.stage",
+                    "transcript.touch", "transcript.stage"},
          "the first layout must render every window bottom-up: got " + join(log));
   expect(is_at(composer, {{20, 0}, {4, 80}}) && is_at(dock, {{17, 0}, {3, 80}}) && is_at(transcript, {{0, 0}, {17, 80}}),
          "the windows must be stacked bottom-up, the top-most taking the remaining rows");
@@ -296,20 +297,20 @@ void test_column_layout()
   composer.content_height = 6;
   composer.mark_content_dirty();
   manager.stage_frame();
-  expect(log == Log{"composer.render", "dock.move", "transcript.move", "dock.stage", "transcript.stage", "composer.stage"},
+  expect(log == Log{"composer.render", "dock.move", "transcript.move", "composer.stage", "dock.stage", "transcript.stage"},
          "a growing window must move the windows above it without rendering them: got " + join(log));
   expect(is_at(dock, {{15, 0}, {3, 80}}) && is_at(transcript, {{0, 0}, {15, 80}}), "the windows above a growing window must move up");
 
   log.clear();
   dock.hide();
   manager.stage_frame();
-  expect(log == Log{"transcript.move", "transcript.stage", "composer.stage"} && is_at(transcript, {{0, 0}, {18, 80}}),
+  expect(log == Log{"transcript.move", "transcript.stage"} && is_at(transcript, {{0, 0}, {18, 80}}),
          "the top-most window must take the rows of a hidden window: got " + join(log));
 
   log.clear();
   manager.set_column_area(column, {{0, 0}, {24, 60}});
   manager.stage_frame();
-  expect(log == Log{"composer.render", "transcript.render", "transcript.stage", "composer.stage"},
+  expect(log == Log{"composer.render", "transcript.render", "composer.stage", "transcript.stage"},
          "a column that changes width must render its windows: got " + join(log));
 
   log.clear();
@@ -322,7 +323,7 @@ void test_column_layout()
   log.clear();
   manager.set_column_area(column, {{0, 0}, {24, 60}});
   manager.stage_frame();
-  expect(log == Log{"composer.move", "transcript.touch", "transcript.stage", "composer.stage"} && is_at(composer, {{18, 0}, {6, 60}}) &&
+  expect(log == Log{"composer.move", "composer.stage", "transcript.touch", "transcript.stage"} && is_at(composer, {{18, 0}, {6, 60}}) &&
              is_at(transcript, {{0, 0}, {18, 60}}),
          "a squeezed window must regain its height, and a squeezed-out window must come back touched: got " + join(log));
 }

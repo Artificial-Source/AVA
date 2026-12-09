@@ -2506,28 +2506,4 @@ bool detail::write_screen_direct_output(DrawnScreen&& drawn, ScreenRowCache& scr
   return true;
 }
 
-bool detail::draw_screen_cached(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
-                                TranscriptLayoutCache& transcript_cache, std::size_t transcript_generation, ScreenRowCache& screen_cache,
-                                bool freeze_transcript_layout, bool allow_frozen_width_mismatch)
-{
-  auto& terminal_context = core::Application::instance().terminal_context();
-  auto& window = terminal_context.stdscr();
-  auto drawn = draw_screen_cells(snapshot, completion_cache, source_revision, transcript_cache, transcript_generation, screen_cache, freeze_transcript_layout,
-                                 allow_frozen_width_mismatch);
-  terminal_context.set_cursor_visible(drawn.cursor_visible);
-  window.leaveok(!drawn.cursor_visible);
-  window.stage();
-  terminal_context.doupdate();
-  return write_screen_direct_output(std::move(drawn), screen_cache);
-}
-
-bool draw_screen(ComposerSnapshot const& snapshot)
-{
-  detail::CompletionMatchCache completion_cache;
-  detail::TranscriptLayoutCache transcript_cache;
-  detail::ScreenRowCache screen_cache;
-  return detail::draw_screen_cached(snapshot, completion_cache, snapshot.file_references_generation, transcript_cache, snapshot.transcript_generation,
-                                    screen_cache);
-}
-
 }  // namespace ava::tui
