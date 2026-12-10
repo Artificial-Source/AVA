@@ -674,7 +674,7 @@ struct ComposerCanvasLayout
 {
   std::size_t content_width = 0;
   std::size_t left = 0;
-  bool rail_visible = false;
+  bool side_rail_visible = false;
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 };

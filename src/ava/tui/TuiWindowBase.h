@@ -20,7 +20,7 @@ class BasicWindow;
 // Where a TuiWindowBase lives in the z-order, from bottom to top.
 enum class TuiWindowPlacement
 {
-  // Part of the tiled layout (transcript, docked strips, docked prompts, composer, sidebar rail); tiled windows do not overlap
+  // Part of the tiled layout (transcript, docked strips, docked prompts, composer, side rail); tiled windows do not overlap
   // each other. A full-screen window (for example the sidebar drawer) is tiled too: the layout hides the other tiled windows
   // while it is shown.
   Tiled,

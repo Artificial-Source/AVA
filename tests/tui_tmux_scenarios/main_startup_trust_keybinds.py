@@ -147,10 +147,10 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     if "\x1b[" in styled_initial:
         raise RuntimeError(f"NO_COLOR=1 TUI frame still captured ANSI style escapes\nscreen:\n{styled_initial}")
 
-    def wait_for_idle_composer_reflow(width: int, height: int, label: str, *, sidebar_expected: bool = False) -> tuple[str, list[str]]:
+    def wait_for_idle_composer_reflow(width: int, height: int, label: str, *, side_rail_expected: bool = False) -> tuple[str, list[str]]:
         input_row = height - 2
         footer_row = height - 1
-        canvas_left = 0 if sidebar_expected or width <= 120 else (width - 120) // 2
+        canvas_left = 0 if side_rail_expected or width <= 120 else (width - 120) // 2
         inset = " " * canvas_left
         settled = wait_for(
             tmux_exe,
@@ -175,50 +175,50 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
             raise RuntimeError(f"{label} retained the removed composer prompt glyph\nscreen:\n{settled}")
         return settled, settled_lines
 
-    def capture_idle_shell(width: int, height: int, name: str, sidebar_expected: bool) -> None:
+    def capture_idle_shell(width: int, height: int, name: str, side_rail_expected: bool) -> None:
         tmux(tmux_exe, "resize-window", "-t", session, "-x", str(width), "-y", str(height))
         # A width-only resize can be textually identical when the short-height
-        # layout intentionally hides the sidebar, so synchronize on tmux's
+        # layout intentionally hides the side rail, so synchronize on tmux's
         # authoritative dimensions and the settled composer rows below.
         dimensions = tmux(
             tmux_exe, "display-message", "-p", "-t", session, "#{window_width},#{window_height}"
         ).stdout.strip()
         if dimensions != f"{width},{height}":
             raise RuntimeError(f"{name} dimensions were {dimensions}, expected {width},{height}")
-        rail_divider = rf"(?m)^.{{{width - 39}}}│"
-        if sidebar_expected:
-            wait_for(tmux_exe, session, rail_divider, f"{name} automatic rail redraw")
+        side_rail_divider = rf"(?m)^.{{{width - 39}}}│"
+        if side_rail_expected:
+            wait_for(tmux_exe, session, side_rail_divider, f"{name} automatic side rail redraw")
         elif width == 160:
             # Exercise the delayed negative check only at the two meaningful
             # boundaries: just below the width threshold and above it with a
-            # height that suppresses the rail. The settled-frame assertions
+            # height that suppresses the side rail. The settled-frame assertions
             # below still verify every narrower layout immediately.
             assert_screen_absent_for(
                 tmux_exe,
                 session,
-                rail_divider,
-                f"{name} full-width redraw without automatic rail",
+                side_rail_divider,
+                f"{name} full-width redraw without automatic side rail",
             )
-        settled, settled_lines = wait_for_idle_composer_reflow(width, height, name, sidebar_expected=sidebar_expected)
+        settled, settled_lines = wait_for_idle_composer_reflow(width, height, name, side_rail_expected=side_rail_expected)
         if re.search(r"traceback|assert(?:ion)?|failure", settled, re.IGNORECASE):
             raise RuntimeError(f"{name} idle frame shows failure text\nscreen:\n{settled}")
-        canvas_left = 0 if sidebar_expected or width <= 120 else (width - 120) // 2
-        canvas_width = width - 39 if sidebar_expected else min(width, 120)
+        canvas_left = 0 if side_rail_expected or width <= 120 else (width - 120) // 2
+        canvas_width = width - 39 if side_rail_expected else min(width, 120)
         settled_footer = settled_lines[height - 1][canvas_left + 3 : canvas_left + canvas_width]
         settled_footer = settled_footer.strip()
         if not re.fullmatch(rf"GPT-5\.5 · agent none · ctx {ACTIVE_CONTEXT_TOKEN_COUNT_PATTERN}", settled_footer):
             raise RuntimeError(
                 f"{name} footer did not contain only the idle model, selected agent, and active context usage\nscreen:\n{settled}"
             )
-        if sidebar_expected:
+        if side_rail_expected:
             main_width = width - 39
             if any(len(line) <= main_width or line[main_width] != "│" for line in settled_lines):
-                raise RuntimeError(f"{name} did not keep one rail divider at main width {main_width}\nscreen:\n{settled}")
-            rail_lines = [line[main_width + 1 :] for line in settled_lines]
-            rail_text = "\n".join(rail_lines)
-            if not any(line.startswith("  Session") for line in rail_lines):
+                raise RuntimeError(f"{name} did not keep one side rail divider at main width {main_width}\nscreen:\n{settled}")
+            side_rail_lines = [line[main_width + 1 :] for line in settled_lines]
+            side_rail_text = "\n".join(side_rail_lines)
+            if not any(line.startswith("  Session") for line in side_rail_lines):
                 raise RuntimeError(f"{name} did not show the two-cell-inset Session title\nscreen:\n{settled}")
-            if "build · openai/GPT-5.5" not in rail_text:
+            if "build · openai/GPT-5.5" not in side_rail_text:
                 raise RuntimeError(f"{name} did not show compact mode/provider/model metadata\nscreen:\n{settled}")
             omitted = (
                 "AVA",
@@ -235,13 +235,13 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
                 "workspace ",
                 "version ",
             )
-            if any(value in rail_text for value in omitted):
-                raise RuntimeError(f"{name} automatic rail retained branding, placeholders, or raw metadata\nscreen:\n{settled}")
-            if any("│" in line for line in rail_lines):
-                raise RuntimeError(f"{name} automatic rail contained a duplicate divider\nscreen:\n{settled}")
+            if any(value in side_rail_text for value in omitted):
+                raise RuntimeError(f"{name} automatic side rail retained branding, placeholders, or raw metadata\nscreen:\n{settled}")
+            if any("│" in line for line in side_rail_lines):
+                raise RuntimeError(f"{name} automatic side rail contained a duplicate divider\nscreen:\n{settled}")
         elif "live session" in settled or "Activity" in settled or "  Session" in settled:
-            raise RuntimeError(f"{name} unexpectedly showed the automatic rail\nscreen:\n{settled}")
-        if width == 160 and not sidebar_expected:
+            raise RuntimeError(f"{name} unexpectedly showed the automatic side rail\nscreen:\n{settled}")
+        if width == 160 and not side_rail_expected:
             expected_prefix = " " * 20 + "│  "
             if not settled_lines[height - 2].startswith(expected_prefix) or not settled_lines[height - 1].startswith(expected_prefix):
                 raise RuntimeError(f"{name} did not retain the exact 20-column centered canvas inset\nscreen:\n{settled}")
@@ -252,12 +252,12 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
             raise RuntimeError(f"{name} saved frame contains unexpected C0 controls\nscreen:\n{settled}")
         save_evidence(root, name, settled)
 
-    capture_idle_shell(176, 48, "frontend-f1-roomy-idle-composer", sidebar_expected=True)
-    capture_idle_shell(160, 48, "frontend-f1-wide-idle-composer", sidebar_expected=False)
-    capture_idle_shell(120, 36, "frontend-f1-ordinary-idle-composer", sidebar_expected=False)
-    capture_idle_shell(80, 24, "frontend-f1-narrow-idle-composer", sidebar_expected=False)
-    capture_idle_shell(100, 12, "frontend-f1-short-idle-composer", sidebar_expected=False)
-    capture_idle_shell(160, 12, "frontend-f1-short-wide-auto-sidebar-hidden", sidebar_expected=False)
+    capture_idle_shell(176, 48, "frontend-f1-roomy-idle-composer", side_rail_expected=True)
+    capture_idle_shell(160, 48, "frontend-f1-wide-idle-composer", side_rail_expected=False)
+    capture_idle_shell(120, 36, "frontend-f1-ordinary-idle-composer", side_rail_expected=False)
+    capture_idle_shell(80, 24, "frontend-f1-narrow-idle-composer", side_rail_expected=False)
+    capture_idle_shell(100, 12, "frontend-f1-short-idle-composer", side_rail_expected=False)
+    capture_idle_shell(160, 12, "frontend-f1-short-wide-auto-sidebar-hidden", side_rail_expected=False)
 
     def open_sidebar_drawer(width: int, height: int, label: str) -> tuple[str, str]:
         previous = capture(tmux_exe, session)
@@ -322,7 +322,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, session, "Escape")
     short_wide_closed = wait_for_absent(tmux_exe, session, r"Session overview", "short-wide sidebar drawer closed")
     if "live session" in short_wide_closed or "Activity" in short_wide_closed:
-        raise RuntimeError(f"160x12 automatic sidebar appeared after drawer closed\nscreen:\n{short_wide_closed}")
+        raise RuntimeError(f"160x12 automatic side rail appeared after drawer closed\nscreen:\n{short_wide_closed}")
 
     restore_previous = capture(tmux_exe, session)
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "32")
@@ -334,7 +334,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         raise RuntimeError(f"startup baseline restore dimensions were {restored_dimensions}, expected 120,32")
     restored_startup, _ = wait_for_idle_composer_reflow(120, 32, "startup baseline restored")
     if "live session" in restored_startup or "Activity" in restored_startup or "  Session" in restored_startup:
-        raise RuntimeError(f"startup baseline restore unexpectedly showed the automatic rail\nscreen:\n{restored_startup}")
+        raise RuntimeError(f"startup baseline restore unexpectedly showed the automatic side rail\nscreen:\n{restored_startup}")
 
     send_literal(tmux_exe, session, "/copy")
     wait_for(tmux_exe, session, r"/copy", "empty copy command draft")

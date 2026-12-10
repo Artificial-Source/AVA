@@ -208,18 +208,19 @@ void run_tui_completion_tests()
   expect(dock_layout && ava::tui::slash_palette_selection_for_screen_position(dock_snapshot, dock_layout->first_item_row, 1) == 0 &&
              !ava::tui::slash_palette_selection_for_screen_position(dock_snapshot, dock_layout->first_item_row + dock_layout->item_count, 1),
          "F3 palette hit testing uses the rendered dock layout and rejects adjacent dock rows");
-  auto automatic_rail_dock_snapshot = dock_snapshot;
-  automatic_rail_dock_snapshot.width = 176;
-  automatic_rail_dock_snapshot.height = 36;
-  automatic_rail_dock_snapshot.sidebar = ava::tui::SidebarSnapshot{};
-  auto const automatic_rail_dock_layout = ava::tui::composer_palette_screen_layout(automatic_rail_dock_snapshot);
-  expect(automatic_rail_dock_layout && ava::tui::composer_main_width(automatic_rail_dock_snapshot) == 137 &&
-             ava::tui::slash_palette_selection_for_screen_position(automatic_rail_dock_snapshot, automatic_rail_dock_layout->first_item_row, 137) == 0 &&
-             !ava::tui::slash_palette_selection_for_screen_position(automatic_rail_dock_snapshot, automatic_rail_dock_layout->first_item_row, 0) &&
-             !ava::tui::slash_palette_selection_for_screen_position(automatic_rail_dock_snapshot, automatic_rail_dock_layout->first_item_row, 138) &&
-             !ava::tui::slash_palette_selection_for_screen_position(automatic_rail_dock_snapshot, automatic_rail_dock_layout->first_item_row, 160),
-         "F3 slash palette screen-position hit testing accepts the automatic-rail main pane and rejects column zero, divider, and sidebar while retaining dock "
-         "mapping");
+  auto automatic_side_rail_dock_snapshot = dock_snapshot;
+  automatic_side_rail_dock_snapshot.width = 176;
+  automatic_side_rail_dock_snapshot.height = 36;
+  automatic_side_rail_dock_snapshot.sidebar = ava::tui::SidebarSnapshot{};
+  auto const automatic_side_rail_dock_layout = ava::tui::composer_palette_screen_layout(automatic_side_rail_dock_snapshot);
+  expect(
+      automatic_side_rail_dock_layout && ava::tui::composer_main_width(automatic_side_rail_dock_snapshot) == 137 &&
+          ava::tui::slash_palette_selection_for_screen_position(automatic_side_rail_dock_snapshot, automatic_side_rail_dock_layout->first_item_row, 137) == 0 &&
+          !ava::tui::slash_palette_selection_for_screen_position(automatic_side_rail_dock_snapshot, automatic_side_rail_dock_layout->first_item_row, 0) &&
+          !ava::tui::slash_palette_selection_for_screen_position(automatic_side_rail_dock_snapshot, automatic_side_rail_dock_layout->first_item_row, 138) &&
+          !ava::tui::slash_palette_selection_for_screen_position(automatic_side_rail_dock_snapshot, automatic_side_rail_dock_layout->first_item_row, 160),
+      "F3 slash palette screen-position hit testing accepts the main pane next to the automatic side rail and rejects column zero "
+      "and the side rail (divider and content) while retaining dock mapping");
   auto centered_dock_snapshot = dock_snapshot;
   centered_dock_snapshot.width = 160;
   centered_dock_snapshot.height = 36;
@@ -469,19 +470,19 @@ void run_tui_completion_tests()
              clicked_reference && *clicked_reference == expected_reference_index &&
              !ava::tui::file_reference_palette_selection_for_screen_position(reference_snapshot, 1, 1),
          "tui file reference palette renders @ candidates and hit-tests visible rows to candidate indices");
-  auto automatic_rail_reference_snapshot = reference_snapshot;
-  automatic_rail_reference_snapshot.width = 176;
-  automatic_rail_reference_snapshot.height = 36;
-  automatic_rail_reference_snapshot.sidebar = ava::tui::SidebarSnapshot{};
-  auto const automatic_rail_reference_layout = ava::tui::composer_palette_screen_layout(automatic_rail_reference_snapshot);
-  expect(automatic_rail_reference_layout &&
-             ava::tui::file_reference_palette_selection_for_screen_position(automatic_rail_reference_snapshot, automatic_rail_reference_layout->first_item_row,
-                                                                            137) == 0 &&
-             !ava::tui::file_reference_palette_selection_for_screen_position(automatic_rail_reference_snapshot, automatic_rail_reference_layout->first_item_row,
-                                                                             138) &&
-             !ava::tui::file_reference_palette_selection_for_screen_position(automatic_rail_reference_snapshot, automatic_rail_reference_layout->first_item_row,
-                                                                             160),
-         "F3 @ palette screen-position hit testing rejects automatic-rail divider and sidebar columns");
+  auto automatic_side_rail_reference_snapshot = reference_snapshot;
+  automatic_side_rail_reference_snapshot.width = 176;
+  automatic_side_rail_reference_snapshot.height = 36;
+  automatic_side_rail_reference_snapshot.sidebar = ava::tui::SidebarSnapshot{};
+  auto const automatic_side_rail_reference_layout = ava::tui::composer_palette_screen_layout(automatic_side_rail_reference_snapshot);
+  expect(automatic_side_rail_reference_layout &&
+             ava::tui::file_reference_palette_selection_for_screen_position(automatic_side_rail_reference_snapshot,
+                                                                            automatic_side_rail_reference_layout->first_item_row, 137) == 0 &&
+             !ava::tui::file_reference_palette_selection_for_screen_position(automatic_side_rail_reference_snapshot,
+                                                                             automatic_side_rail_reference_layout->first_item_row, 138) &&
+             !ava::tui::file_reference_palette_selection_for_screen_position(automatic_side_rail_reference_snapshot,
+                                                                             automatic_side_rail_reference_layout->first_item_row, 160),
+         "F3 @ palette screen-position hit testing rejects the columns of the automatic side rail, divider included");
   auto centered_reference_snapshot = reference_snapshot;
   centered_reference_snapshot.width = 160;
   centered_reference_snapshot.height = 36;
@@ -621,17 +622,19 @@ void run_tui_completion_tests()
              clicked_path && *clicked_path == expected_path_index &&
              !ava::tui::path_completion_palette_selection_for_screen_position(normal_path_snapshot, 1, 1),
          "tui normal path completion palette renders backend-provided path candidates and hit-tests visible rows");
-  auto automatic_rail_path_snapshot = normal_path_snapshot;
-  automatic_rail_path_snapshot.width = 176;
-  automatic_rail_path_snapshot.height = 36;
-  automatic_rail_path_snapshot.sidebar = ava::tui::SidebarSnapshot{};
-  auto const automatic_rail_path_layout = ava::tui::composer_palette_screen_layout(automatic_rail_path_snapshot);
-  expect(
-      automatic_rail_path_layout &&
-          ava::tui::path_completion_palette_selection_for_screen_position(automatic_rail_path_snapshot, automatic_rail_path_layout->first_item_row, 137) == 0 &&
-          !ava::tui::path_completion_palette_selection_for_screen_position(automatic_rail_path_snapshot, automatic_rail_path_layout->first_item_row, 138) &&
-          !ava::tui::path_completion_palette_selection_for_screen_position(automatic_rail_path_snapshot, automatic_rail_path_layout->first_item_row, 160),
-      "F3 path palette screen-position hit testing rejects automatic-rail divider and sidebar columns");
+  auto automatic_side_rail_path_snapshot = normal_path_snapshot;
+  automatic_side_rail_path_snapshot.width = 176;
+  automatic_side_rail_path_snapshot.height = 36;
+  automatic_side_rail_path_snapshot.sidebar = ava::tui::SidebarSnapshot{};
+  auto const automatic_side_rail_path_layout = ava::tui::composer_palette_screen_layout(automatic_side_rail_path_snapshot);
+  expect(automatic_side_rail_path_layout &&
+             ava::tui::path_completion_palette_selection_for_screen_position(automatic_side_rail_path_snapshot, automatic_side_rail_path_layout->first_item_row,
+                                                                             137) == 0 &&
+             !ava::tui::path_completion_palette_selection_for_screen_position(automatic_side_rail_path_snapshot,
+                                                                              automatic_side_rail_path_layout->first_item_row, 138) &&
+             !ava::tui::path_completion_palette_selection_for_screen_position(automatic_side_rail_path_snapshot,
+                                                                              automatic_side_rail_path_layout->first_item_row, 160),
+         "F3 path palette screen-position hit testing rejects the columns of the automatic side rail, divider included");
   auto centered_path_snapshot = normal_path_snapshot;
   centered_path_snapshot.width = 160;
   centered_path_snapshot.height = 36;

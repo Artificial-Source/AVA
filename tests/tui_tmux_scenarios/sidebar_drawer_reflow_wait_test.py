@@ -190,8 +190,8 @@ class SidebarDrawerReflowWaitTests(unittest.TestCase):
             "missing footer row": _drawer_frame(footer="│  drawer content"),
             "column overflow": _drawer_frame(overflow=True),
             "control bytes": _drawer_frame(control=True),
-            "duplicate rail live session": _drawer_frame(live_session=True),
-            "duplicate rail activity": _drawer_frame(activity_rows=2),
+            "duplicate side rail live session": _drawer_frame(live_session=True),
+            "duplicate side rail activity": _drawer_frame(activity_rows=2),
         }
         for name, frame in invalid_frames.items():
             with self.subTest(invalid_frame=name):

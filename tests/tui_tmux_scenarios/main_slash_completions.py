@@ -55,9 +55,9 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
             raise RuntimeError(f"{label} contained ESC or unexpected C0 controls\nscreen:\n{screen}")
         main_width = f3_main_width(width, height)
         canvas_left = f3_canvas_left(width, height)
-        rail_visible = width >= 176 and height >= 16
-        if rail_visible and any(len(line) <= main_width or line[main_width] != "│" for line in lines):
-            raise RuntimeError(f"{label} did not retain the automatic-rail divider at main width {main_width}\nscreen:\n{screen}")
+        side_rail_visible = width >= 176 and height >= 16
+        if side_rail_visible and any(len(line) <= main_width or line[main_width] != "│" for line in lines):
+            raise RuntimeError(f"{label} did not retain the automatic side rail divider at main width {main_width}\nscreen:\n{screen}")
         input_line = lines[height - 2][canvas_left : canvas_left + main_width]
         footer = lines[height - 1][canvas_left : canvas_left + main_width]
         if not input_line.startswith("│  /") or not footer.startswith("│  "):
@@ -101,10 +101,10 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
                 and ("/help" in line or "Show commands" in line)
                 for line in lines[: height - 2]
             )
-            rail_ready = width < 176 or height < 16 or (
+            side_rail_ready = width < 176 or height < 16 or (
                 len(lines) == height and all(len(line) > main_width and line[main_width] == "│" for line in lines)
             )
-            if dimensions == f"{width},{height}" and input_ready and footer_ready and rail_ready and palette_ready == palette_visible:
+            if dimensions == f"{width},{height}" and input_ready and footer_ready and side_rail_ready and palette_ready == palette_visible:
                 return last
             time.sleep(0.05)
         raise RuntimeError(f"timed out waiting for {label} AVA composer reflow\nlast screen:\n{last}")
@@ -154,24 +154,24 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, "/")
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "176", "-y", "36")
-    palette = wait_for_f3_composer_reflow(176, 36, "wide automatic-rail slash palette", palette_visible=True)
+    palette = wait_for_f3_composer_reflow(176, 36, "wide slash palette next to the automatic side rail", palette_visible=True)
     assert_f3_frame(
         palette,
         176,
         36,
-        "wide automatic-rail slash palette",
+        "wide slash palette next to the automatic side rail",
         palette_visible=True,
         cursor_column=cursor_column_before_resize,
     )
-    sidebar_click_row = next((index + 1 for index, line in enumerate(palette.splitlines()) if "/help" in line or "Show commands" in line), None)
-    if sidebar_click_row is None:
-        raise RuntimeError(f"wide automatic-rail palette did not expose a candidate row\nscreen:\n{palette}")
-    send_literal(tmux_exe, session, f"\x1b[<0;150;{sidebar_click_row}M")
-    rejected_sidebar_click = capture(tmux_exe, session)
-    if "│  /" not in rejected_sidebar_click or "│  /help" in rejected_sidebar_click:
-        raise RuntimeError(f"automatic-rail sidebar click selected a main-pane slash candidate\nscreen:\n{rejected_sidebar_click}")
+    side_rail_click_row = next((index + 1 for index, line in enumerate(palette.splitlines()) if "/help" in line or "Show commands" in line), None)
+    if side_rail_click_row is None:
+        raise RuntimeError(f"wide slash palette next to the automatic side rail did not expose a candidate row\nscreen:\n{palette}")
+    send_literal(tmux_exe, session, f"\x1b[<0;150;{side_rail_click_row}M")
+    rejected_side_rail_click = capture(tmux_exe, session)
+    if "│  /" not in rejected_side_rail_click or "│  /help" in rejected_side_rail_click:
+        raise RuntimeError(f"click in the automatic side rail selected a main-pane slash candidate\nscreen:\n{rejected_side_rail_click}")
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "36")
-    wait_for_f3_composer_reflow(120, 36, "ordinary slash palette after rail click", palette_visible=True)
+    wait_for_f3_composer_reflow(120, 36, "ordinary slash palette after side rail click", palette_visible=True)
 
     # Seed a genuine ordinary provider turn in an isolated pane and wait for its
     # completion before submitting /images. This avoids accidentally exercising

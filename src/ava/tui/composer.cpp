@@ -459,10 +459,10 @@ constexpr auto kCanvasMaxWidth = std::size_t{120};
 // Plugin attribution must be able to show a maximum 128-byte canonical id on
 // one host-owned line at sufficiently wide terminal dimensions.
 constexpr auto kPluginUiCanvasMaxWidth = std::size_t{160};
-constexpr auto kSidebarWidth = std::size_t{38};
-constexpr auto kSidebarActionableMinTerminalWidth = std::size_t{144};
-constexpr auto kSidebarIdleMinTerminalWidth = std::size_t{176};
-constexpr auto kSidebarMinTerminalHeight = std::size_t{16};
+constexpr auto kSideRailWidth = std::size_t{38};
+constexpr auto kSideRailActionableMinTerminalWidth = std::size_t{144};
+constexpr auto kSideRailIdleMinTerminalWidth = std::size_t{176};
+constexpr auto kSideRailMinTerminalHeight = std::size_t{16};
 
 bool sidebar_drawer_active(ComposerSnapshot const& snapshot)
 {
@@ -547,31 +547,31 @@ std::string format_todo_counts_header(std::vector<agent::TodoItem> const& todos,
          std::to_string(pending) + " pending";
 }
 
-std::string format_todo_rail_line(agent::TodoItem const& item, std::size_t width)
+std::string format_todo_line(agent::TodoItem const& item, std::size_t width)
 {
   auto line = std::string(todo_status_sgr(item.status)) + todo_status_marker(item.status) + std::string(kSgrReset) + " #" + sanitize_terminal_text(item.id) +
               " " + sanitize_terminal_text(item.content);
   return detail::fit_line_preserving_sgr(std::move(line), width);
 }
 
-bool sidebar_visible(ComposerSnapshot const& snapshot, std::size_t width, std::size_t height)
+bool side_rail_visible(ComposerSnapshot const& snapshot, std::size_t width, std::size_t height)
 {
   if (!snapshot.sidebar || snapshot.sidebar_drawer_visible || snapshot.permission_prompt || snapshot.question_prompt || snapshot.command_output ||
-      snapshot.plugin_ui_modal || snapshot.select_list || snapshot.subagent_inspector || height < kSidebarMinTerminalHeight)
+      snapshot.plugin_ui_modal || snapshot.select_list || snapshot.subagent_inspector || height < kSideRailMinTerminalHeight)
   {
     return false;
   }
-  auto const minimum_width = sidebar_has_actionable_data(*snapshot.sidebar) ? kSidebarActionableMinTerminalWidth : kSidebarIdleMinTerminalWidth;
+  auto const minimum_width = sidebar_has_actionable_data(*snapshot.sidebar) ? kSideRailActionableMinTerminalWidth : kSideRailIdleMinTerminalWidth;
   return width >= minimum_width;
 }
 
 std::size_t main_width_for(ComposerSnapshot const& snapshot, std::size_t width)
 {
   auto const height = std::max<std::size_t>(detail::kMinHeight, snapshot.height);
-  if (!sidebar_visible(snapshot, width, height))
+  if (!side_rail_visible(snapshot, width, height))
     return width;
-  auto const sidebar_width = std::min<std::size_t>(kSidebarWidth, width / 3);
-  return width > sidebar_width + 1 ? width - sidebar_width - 1 : width;
+  auto const side_rail_width = std::min<std::size_t>(kSideRailWidth, width / 3);
+  return width > side_rail_width + 1 ? width - side_rail_width - 1 : width;
 }
 
 std::string status_marker(ToolTimelineStatus status)
@@ -606,7 +606,7 @@ std::string_view drawer_status_marker(ToolTimelineStatus status)
   return "[?]";
 }
 
-void push_sidebar_line(std::vector<std::string>& lines, std::string line, std::size_t width)
+void push_side_rail_line(std::vector<std::string>& lines, std::string line, std::size_t width)
 {
   lines.push_back(detail::fit_line_preserving_sgr("  " + std::move(line), width));
 }
@@ -778,7 +778,7 @@ ComposerFrame render_sidebar_drawer(ComposerSnapshot const& snapshot, std::size_
   return frame;
 }
 
-std::string normalized_sidebar_value(std::string_view value)
+std::string normalized_side_rail_value(std::string_view value)
 {
   auto const first = std::ranges::find_if_not(value, [](unsigned char character) { return std::isspace(character); });
   auto const last = std::ranges::find_if_not(value.rbegin(), value.rend(), [](unsigned char character) { return std::isspace(character); }).base();
@@ -789,20 +789,20 @@ std::string normalized_sidebar_value(std::string_view value)
   return normalized;
 }
 
-std::vector<std::string> render_sidebar(SidebarSnapshot const& sidebar, std::size_t width, std::size_t height)
+std::vector<std::string> render_side_rail(SidebarSnapshot const& sidebar, std::size_t width, std::size_t height)
 {
   TuiFrontEnd& frontend = core::Application::tui_frontend();
   std::vector<std::string> lines;
   lines.reserve(height);
 
   auto const known_value = [](std::string_view value) {
-    auto const normalized = normalized_sidebar_value(value);
+    auto const normalized = normalized_side_rail_value(value);
     return !normalized.empty() && normalized != "unknown";
   };
   auto begin_group = [&](std::string_view title) {
     if (!lines.empty())
-      push_sidebar_line(lines, "", width);
-    push_sidebar_line(lines, std::string(kSgrBold) + sanitize_terminal_text(title) + std::string(kSgrReset), width);
+      push_side_rail_line(lines, "", width);
+    push_side_rail_line(lines, std::string(kSgrBold) + sanitize_terminal_text(title) + std::string(kSgrReset), width);
   };
 
   if (sidebar_has_active_todos(sidebar) && lines.size() < height)
@@ -812,7 +812,7 @@ std::vector<std::string> render_sidebar(SidebarSnapshot const& sidebar, std::siz
     {
       if (!todo_is_active(item))
         continue;
-      push_sidebar_line(lines, format_todo_rail_line(item, width), width);
+      push_side_rail_line(lines, format_todo_line(item, width), width);
       if (lines.size() >= height)
         return lines;
     }
@@ -849,9 +849,9 @@ std::vector<std::string> render_sidebar(SidebarSnapshot const& sidebar, std::siz
     metadata += provider_model;
   }
   if (!metadata.empty())
-    push_sidebar_line(lines, std::string(kSgrDim) + metadata + std::string(kSgrReset), width);
+    push_side_rail_line(lines, std::string(kSgrDim) + metadata + std::string(kSgrReset), width);
   if (known_value(agent.value))
-    push_sidebar_line(lines, std::string(kSgrDim) + "agent " + sanitize_terminal_text(agent.value) + std::string(kSgrReset), width);
+    push_side_rail_line(lines, std::string(kSgrDim) + "agent " + sanitize_terminal_text(agent.value) + std::string(kSgrReset), width);
 
   auto const has_running_activity =
       std::ranges::any_of(sidebar.activity, [](SidebarActivityItem const& activity) { return activity.status == ToolTimelineStatus::Running; });
@@ -865,7 +865,7 @@ std::vector<std::string> render_sidebar(SidebarSnapshot const& sidebar, std::siz
       auto line = status_marker(activity.status) + " " + sanitize_terminal_text(activity.label);
       if (!activity.detail.empty())
         line += " " + std::string(kSgrDim) + sanitize_terminal_text(activity.detail) + std::string(kSgrReset);
-      push_sidebar_line(lines, std::move(line), width);
+      push_side_rail_line(lines, std::move(line), width);
       if (lines.size() >= height)
         return lines;
     }
@@ -889,7 +889,7 @@ std::vector<std::string> render_sidebar(SidebarSnapshot const& sidebar, std::siz
       {
         line += " " + std::string(kSgrDim) + "changed" + std::string(kSgrReset);
       }
-      push_sidebar_line(lines, std::move(line), width);
+      push_side_rail_line(lines, std::move(line), width);
       if (lines.size() >= height)
         return lines;
     }
@@ -903,13 +903,13 @@ std::vector<std::string> render_sidebar(SidebarSnapshot const& sidebar, std::siz
   {
     begin_group("Context");
     if (known_branch)
-      push_sidebar_line(lines, "branch " + sanitize_terminal_text(git_branch.value), width);
+      push_side_rail_line(lines, "branch " + sanitize_terminal_text(git_branch.value), width);
     if (known_reasoning)
-      push_sidebar_line(lines, "reasoning " + sanitize_terminal_text(reasoning.value), width);
+      push_side_rail_line(lines, "reasoning " + sanitize_terminal_text(reasoning.value), width);
     if (known_token_status)
-      push_sidebar_line(lines, "usage " + usage, width);
+      push_side_rail_line(lines, "usage " + usage, width);
     if (known_value(context_source_count.value))
-      push_sidebar_line(lines, "context sources " + context_source_count.value, width);
+      push_side_rail_line(lines, "context sources " + context_source_count.value, width);
   }
 
   while (lines.size() < height)
@@ -925,7 +925,7 @@ ComposerFrame render_composer_main_frame(ComposerSnapshot snapshot, std::size_t 
   snapshot.height = height;
   if (!snapshot.context_source_count && snapshot.sidebar)
     snapshot.context_source_count = snapshot.sidebar->context_source_count;
-  // The automatic rail owns the status area, so its main frame must not retain
+  // The automatic side rail owns the status area, so its main frame must not retain
   // one-action feedback after removing the sidebar for recursive rendering.
   snapshot.reasoning_feedback.reset();
   snapshot.local_command_feedback.reset();
@@ -1388,15 +1388,15 @@ struct ComposerVerticalLayout
   std::size_t transcript_composer_gap_lines = 0;
 };
 
-// Align main-column geometry with render behavior. Rail visibility must be decided
+// Align main-column geometry with render behavior. Side rail visibility must be decided
 // from the original full-width snapshot before reducing to content width.
-// - When the automatic rail is visible, clear sidebar/todo dock exactly like
-//   render_composer_main_frame (and drop one-action reasoning feedback).
-// - When the rail is not visible, keep only todos so the sticky narrow dock still
-//   reserves space without re-enabling automatic-rail side effects.
-void prepare_main_column_geometry_snapshot(ComposerSnapshot& snapshot, bool rail_visible)
+// - When the automatic side rail is visible, it shows the sidebar data: clear that (and with it the todo dock)
+//   exactly like render_composer_main_frame (and drop one-action reasoning feedback).
+// - When the side rail is not visible, keep only todos so the sticky narrow dock still
+//   reserves space without re-enabling the side effects of the automatic side rail.
+void prepare_main_column_geometry_snapshot(ComposerSnapshot& snapshot, bool side_rail_visible)
 {
-  if (rail_visible)
+  if (side_rail_visible)
   {
     snapshot.reasoning_feedback.reset();
     snapshot.local_command_feedback.reset();
@@ -1417,8 +1417,8 @@ bool todo_dock_suppressed(ComposerSnapshot const& snapshot, detail::CompletionMa
   }
   if (!snapshot.sidebar || !sidebar_has_active_todos(*snapshot.sidebar))
     return true;
-  // Only when the automatic rail is not visible. Explicit /sidebar drawer already suppresses above.
-  if (sidebar_visible(snapshot, width, height))
+  // Only when the automatic side rail is not visible. Explicit /sidebar drawer already suppresses above.
+  if (side_rail_visible(snapshot, width, height))
     return true;
   return false;
 }
@@ -1477,7 +1477,7 @@ std::vector<std::string> render_todo_dock_lines(SidebarSnapshot const& sidebar, 
         break;
       }
     }
-    lines.push_back(detail::screen_surface_line(format_todo_rail_line(*current, width), width));
+    lines.push_back(detail::screen_surface_line(format_todo_line(*current, width), width));
     return lines;
   }
 
@@ -1485,7 +1485,7 @@ std::vector<std::string> render_todo_dock_lines(SidebarSnapshot const& sidebar, 
   auto const overflow = active.size() > visible;
   auto const item_slots = overflow && visible > 0 ? visible - 1 : visible;
   for (std::size_t index = 0; index < item_slots; ++index)
-    lines.push_back(detail::screen_surface_line(format_todo_rail_line(*active[index], width), width));
+    lines.push_back(detail::screen_surface_line(format_todo_line(*active[index], width), width));
   if (overflow)
   {
     auto const remaining = active.size() - item_slots;
@@ -1679,17 +1679,17 @@ ComposerCanvasLayout composer_canvas_layout(ComposerSnapshot const& snapshot)
   auto const width = std::max<std::size_t>(detail::kMinWidth, snapshot.width);
   auto const height = std::max<std::size_t>(detail::kMinHeight, snapshot.height);
   if (sidebar_drawer_active(snapshot) || (snapshot.subagent_inspector && !snapshot.permission_prompt && !snapshot.question_prompt))
-    return {.content_width = width, .left = 0, .rail_visible = false};
+    return {.content_width = width, .left = 0, .side_rail_visible = false};
   if ((snapshot.plugin_ui_dock || snapshot.plugin_ui_modal) && !snapshot.permission_prompt && !snapshot.question_prompt && !snapshot.select_list &&
       !snapshot.subagent_inspector)
   {
     auto const content_width = std::min(width, kPluginUiCanvasMaxWidth);
-    return {.content_width = content_width, .left = (width - content_width) / 2, .rail_visible = false};
+    return {.content_width = content_width, .left = (width - content_width) / 2, .side_rail_visible = false};
   }
-  if (sidebar_visible(snapshot, width, height))
-    return {.content_width = main_width_for(snapshot, width), .left = 0, .rail_visible = true};
+  if (side_rail_visible(snapshot, width, height))
+    return {.content_width = main_width_for(snapshot, width), .left = 0, .side_rail_visible = true};
   auto const content_width = std::min(width, kCanvasMaxWidth);
-  return {.content_width = content_width, .left = (width - content_width) / 2, .rail_visible = false};
+  return {.content_width = content_width, .left = (width - content_width) / 2, .side_rail_visible = false};
 }
 
 ComposerFrame detail::render_composer_frame_cached(ComposerSnapshot const& snapshot, CompletionMatchCache& completion_cache, std::size_t source_revision,
@@ -1700,7 +1700,7 @@ ComposerFrame detail::render_composer_frame_cached(ComposerSnapshot const& snaps
   auto const width = std::max<std::size_t>(detail::kMinWidth, snapshot.width);
   auto const height = std::max<std::size_t>(detail::kMinHeight, snapshot.height);
   auto const canvas = composer_canvas_layout(snapshot);
-  if (center_canvas && (canvas.left > 0 || (!canvas.rail_visible && canvas.content_width < width)))
+  if (center_canvas && (canvas.left > 0 || (!canvas.side_rail_visible && canvas.content_width < width)))
   {
     auto inner = snapshot;
     inner.width = canvas.content_width;
@@ -1791,21 +1791,21 @@ ComposerFrame detail::render_composer_frame_cached(ComposerSnapshot const& snaps
     frame.graphics.clear();
     return finish_frame(std::move(frame));
   }
-  if (canvas.rail_visible)
+  if (canvas.side_rail_visible)
   {
-    auto const sidebar_width = std::min<std::size_t>(kSidebarWidth, width / 3);
+    auto const side_rail_width = std::min<std::size_t>(kSideRailWidth, width / 3);
     auto const main_width = canvas.content_width;
     auto main_frame = render_composer_main_frame(snapshot, main_width, height, completion_cache, source_revision, transcript_cache, transcript_generation,
                                                  freeze_transcript_layout, allow_frozen_width_mismatch);
-    auto sidebar_lines = render_sidebar(*snapshot.sidebar, sidebar_width, height);
+    auto side_rail_lines = render_side_rail(*snapshot.sidebar, side_rail_width, height);
     ComposerFrame combined;
     combined.lines.reserve(height);
     for (std::size_t row = 0; row < height; ++row)
     {
       auto const main_line = row < main_frame.lines.size() ? main_frame.lines[row] : std::string{};
-      auto const sidebar_line = row < sidebar_lines.size() ? sidebar_lines[row] : std::string{};
+      auto const side_rail_line = row < side_rail_lines.size() ? side_rail_lines[row] : std::string{};
       combined.lines.push_back(pad_line_to_width(main_line, main_width) + std::string(kSgrDim) + "│" + std::string(kSgrReset) +
-                               pad_line_to_width(sidebar_line, sidebar_width));
+                               pad_line_to_width(side_rail_line, side_rail_width));
     }
     combined.graphics = std::move(main_frame.graphics);
     return finish_frame(std::move(combined));
@@ -2027,7 +2027,7 @@ TranscriptHeaderHitGeometry transcript_header_hit_geometry(ComposerSnapshot cons
   auto main = snapshot;
   main.width = width;
   main.height = height;
-  prepare_main_column_geometry_snapshot(main, canvas.rail_visible);
+  prepare_main_column_geometry_snapshot(main, canvas.side_rail_visible);
   detail::CompletionMatchCache completion_cache;
   detail::refresh_completion_match_cache(completion_cache, main, main.file_references_generation);
   std::size_t composer_lines = 0;
@@ -2083,7 +2083,7 @@ detail::TranscriptBodyScreenGeometry detail::transcript_body_screen_geometry(Com
   auto main = snapshot;
   main.width = width;
   main.height = height;
-  prepare_main_column_geometry_snapshot(main, canvas.rail_visible);
+  prepare_main_column_geometry_snapshot(main, canvas.side_rail_visible);
   detail::CompletionMatchCache completion_cache;
   detail::refresh_completion_match_cache(completion_cache, main, main.file_references_generation);
   std::size_t composer_lines = 0;
@@ -2134,7 +2134,7 @@ std::optional<ComposerPaletteScreenLayout> detail::composer_palette_screen_layou
   auto main = snapshot;
   main.width = width;
   main.height = height;
-  prepare_main_column_geometry_snapshot(main, canvas.rail_visible);
+  prepare_main_column_geometry_snapshot(main, canvas.side_rail_visible);
   std::size_t composer_lines = 0;
   std::vector<std::string> permission_lines;
   std::vector<std::string> question_lines;
@@ -2172,7 +2172,7 @@ std::size_t detail::composer_max_transcript_scroll_offset_cached(ComposerSnapsho
   auto const canvas = composer_canvas_layout(layout_snapshot);
   width = canvas.content_width;
   layout_snapshot.width = width;
-  prepare_main_column_geometry_snapshot(layout_snapshot, canvas.rail_visible);
+  prepare_main_column_geometry_snapshot(layout_snapshot, canvas.side_rail_visible);
   if (sidebar_drawer_active(layout_snapshot))
     return 0;
   if ((snapshot.question_prompt && snapshot.question_prompt->modal) || snapshot.select_list)
@@ -2290,7 +2290,7 @@ std::optional<std::size_t> question_option_for_screen_position(ComposerSnapshot 
   auto main = snapshot;
   main.width = width;
   main.height = height;
-  prepare_main_column_geometry_snapshot(main, canvas.rail_visible);
+  prepare_main_column_geometry_snapshot(main, canvas.side_rail_visible);
   detail::CompletionMatchCache completion_cache;
   detail::refresh_completion_match_cache(completion_cache, main, main.file_references_generation);
   std::size_t composer_lines = 0;

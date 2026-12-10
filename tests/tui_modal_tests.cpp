@@ -678,31 +678,32 @@ void run_tui_modal_tests_part_3()
              !ava::tui::question_option_for_screen_position(retained_drawer_modal, 1, 20),
          "question modal hit testing supersedes a retained drawer flag while rejecting rows outside the modal");
 
-  auto rail_modal_click = modal_click_snapshot;
-  rail_modal_click.width = 176;
-  rail_modal_click.sidebar = ava::tui::SidebarSnapshot{
-      .activity = {ava::tui::SidebarActivityItem{.id = "active", .label = "rail-must-not-render", .status = ava::tui::ToolTimelineStatus::Running}},
+  auto side_rail_modal_click = modal_click_snapshot;
+  side_rail_modal_click.width = 176;
+  side_rail_modal_click.sidebar = ava::tui::SidebarSnapshot{
+      .activity = {ava::tui::SidebarActivityItem{.id = "active", .label = "side-rail-must-not-render", .status = ava::tui::ToolTimelineStatus::Running}},
       .mode = "build",
       //.provider = "openai",
       //.model = "gpt-5.5"
   };
-  auto const rail_modal_frame = ava::tui::render_composer(rail_modal_click);
-  auto const rail_modal_beta_row = static_cast<std::size_t>(
-      std::ranges::find_if(rail_modal_frame, [](std::string const& line) { return strip_sgr(line).find("› 2. Beta") != std::string::npos; }) -
-      rail_modal_frame.begin());
-  auto modal_without_rail = rail_modal_click;
-  modal_without_rail.sidebar = std::nullopt;
-  expect(ava::tui::composer_canvas_layout(rail_modal_click).content_width == 120 && ava::tui::composer_canvas_layout(rail_modal_click).left == 28 &&
-             rail_modal_frame == ava::tui::render_composer(modal_without_rail) &&
-             ava::tui::question_option_for_screen_position(rail_modal_click, rail_modal_beta_row + 1, 53) == 1 &&
-             ava::tui::question_option_for_screen_position(rail_modal_click, rail_modal_beta_row + 1, 124) == 1 &&
-             ava::tui::question_option_for_screen_position(modal_without_rail, rail_modal_beta_row + 1, 60) == 1 &&
-             !ava::tui::question_option_for_screen_position(rail_modal_click, rail_modal_beta_row + 1, 28) &&
-             !ava::tui::question_option_for_screen_position(rail_modal_click, rail_modal_beta_row + 1, 149) &&
-             std::ranges::none_of(rail_modal_frame, [](std::string const& line) { return strip_sgr(line).find("rail-must-not-render") != std::string::npos; }),
-         "question modal suppresses the rail, centers inside the shared canvas, and maps physical mouse columns exactly once");
+  auto const side_rail_modal_frame = ava::tui::render_composer(side_rail_modal_click);
+  auto const side_rail_modal_beta_row = static_cast<std::size_t>(
+      std::ranges::find_if(side_rail_modal_frame, [](std::string const& line) { return strip_sgr(line).find("› 2. Beta") != std::string::npos; }) -
+      side_rail_modal_frame.begin());
+  auto modal_without_side_rail = side_rail_modal_click;
+  modal_without_side_rail.sidebar = std::nullopt;
+  expect(ava::tui::composer_canvas_layout(side_rail_modal_click).content_width == 120 && ava::tui::composer_canvas_layout(side_rail_modal_click).left == 28 &&
+             side_rail_modal_frame == ava::tui::render_composer(modal_without_side_rail) &&
+             ava::tui::question_option_for_screen_position(side_rail_modal_click, side_rail_modal_beta_row + 1, 53) == 1 &&
+             ava::tui::question_option_for_screen_position(side_rail_modal_click, side_rail_modal_beta_row + 1, 124) == 1 &&
+             ava::tui::question_option_for_screen_position(modal_without_side_rail, side_rail_modal_beta_row + 1, 60) == 1 &&
+             !ava::tui::question_option_for_screen_position(side_rail_modal_click, side_rail_modal_beta_row + 1, 28) &&
+             !ava::tui::question_option_for_screen_position(side_rail_modal_click, side_rail_modal_beta_row + 1, 149) &&
+             std::ranges::none_of(side_rail_modal_frame,
+                                  [](std::string const& line) { return strip_sgr(line).find("side-rail-must-not-render") != std::string::npos; }),
+         "question modal suppresses the side rail, centers inside the shared canvas, and maps physical mouse columns exactly once");
 
-  auto depth_modal_snapshot = rail_modal_click;
+  auto depth_modal_snapshot = side_rail_modal_click;
   depth_modal_snapshot.transcript = {
       ava::tui::TranscriptItem{.label = "ava", .text = "**Backdrop context** [docs](https://example.test/modal-backdrop) remains visible"}};
   auto depth_base_snapshot = depth_modal_snapshot;
@@ -825,7 +826,7 @@ void run_tui_modal_tests_part_3()
              std::ranges::none_of(oauth_modal_frame, [](std::string const& line) { return strip_sgr(line).find("Enter confirm") != std::string::npos; }),
          "tui renders OpenAI OAuth modal with opencode-style waiting and C copy shortcut");
 
-  auto sidebar_modal_snapshot = ava::tui::ComposerSnapshot{
+  auto side_rail_connect_modal_snapshot = ava::tui::ComposerSnapshot{
       .mode = "build",
       //.provider = "openai",
       //.model = "gpt-5.5",
@@ -846,18 +847,19 @@ void run_tui_modal_tests_part_3()
       .width = 176,
       .height = 22,
       .sidebar = ava::tui::SidebarSnapshot{
-          .activity = {ava::tui::SidebarActivityItem{.id = "connect", .label = "rail-connect", .status = ava::tui::ToolTimelineStatus::Running}},
+          .activity = {ava::tui::SidebarActivityItem{.id = "connect", .label = "side-rail-connect", .status = ava::tui::ToolTimelineStatus::Running}},
           .mode = "build",
           //.provider = "openai",
           //.model = "gpt-5.5",
           .version = "0.32",
           .context_source_count = 1}};
-  auto const sidebar_modal_frame = ava::tui::render_composer(sidebar_modal_snapshot);
-  expect(ava::tui::composer_canvas_layout(sidebar_modal_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(sidebar_modal_snapshot).left == 28 &&
-             std::ranges::any_of(sidebar_modal_frame, [](std::string const& line) { return strip_sgr(line).find("? Connect OpenAI") == 56; }),
-         "tui modal centers inside the width-limited canvas when an automatic rail snapshot exists");
-  auto const wide_question_modal = ava::tui::detail::render_question_modal(*sidebar_modal_snapshot.question_prompt, 80, 14);
-  auto const narrow_question_modal = ava::tui::detail::render_question_modal(*sidebar_modal_snapshot.question_prompt, 55, 12);
+  auto const side_rail_connect_modal_frame = ava::tui::render_composer(side_rail_connect_modal_snapshot);
+  expect(ava::tui::composer_canvas_layout(side_rail_connect_modal_snapshot).content_width == 120 &&
+             ava::tui::composer_canvas_layout(side_rail_connect_modal_snapshot).left == 28 &&
+             std::ranges::any_of(side_rail_connect_modal_frame, [](std::string const& line) { return strip_sgr(line).find("? Connect OpenAI") == 56; }),
+         "tui modal centers inside the width-limited canvas when an automatic side rail snapshot exists");
+  auto const wide_question_modal = ava::tui::detail::render_question_modal(*side_rail_connect_modal_snapshot.question_prompt, 80, 14);
+  auto const narrow_question_modal = ava::tui::detail::render_question_modal(*side_rail_connect_modal_snapshot.question_prompt, 55, 12);
   auto const wide_question_title = strip_sgr(wide_question_modal[1]);
   auto const narrow_question_title = strip_sgr(narrow_question_modal[1]);
   expect(wide_question_title.starts_with("    ? Connect OpenAI") && wide_question_title.ends_with(std::string(4, ' ')) &&
@@ -865,7 +867,7 @@ void run_tui_modal_tests_part_3()
              narrow_question_title.ends_with(std::string(2, ' ')),
          "centered question modals share the complete responsive horizontal inset without changing their existing vertical padding");
 
-  auto custom_secret_prompt = *sidebar_modal_snapshot.question_prompt;
+  auto custom_secret_prompt = *side_rail_connect_modal_snapshot.question_prompt;
   custom_secret_prompt.options.clear();
   custom_secret_prompt.allow_custom = true;
   custom_secret_prompt.secret = true;
@@ -889,13 +891,13 @@ void run_tui_modal_tests_part_3()
              narrow_entered_custom.starts_with("  › Custom: *******************") && narrow_entered_custom.ends_with(std::string(2, ' ')) &&
              wide_entered_custom.find("sk-must-stay-hidden") == std::string::npos && narrow_entered_custom.find("sk-must-stay-hidden") == std::string::npos,
          "centered custom-answer rows retain complete responsive modal insets before and after secret entry without exposing the secret");
-  expect(std::ranges::none_of(sidebar_modal_frame,
+  expect(std::ranges::none_of(side_rail_connect_modal_frame,
                               [](std::string const& line) {
                                 auto const visible = strip_sgr(line);
-                                return visible.find("rail-connect") != std::string::npos || visible.find("Modified Files") != std::string::npos ||
+                                return visible.find("side-rail-connect") != std::string::npos || visible.find("Modified Files") != std::string::npos ||
                                        visible.find("Session") != std::string::npos || visible.find("Context") != std::string::npos;
                               }),
-         "tui modal is authoritative over automatic rail content");
+         "tui modal is authoritative over automatic side rail content");
 
   auto searchable_question = ava::tui::QuestionPromptView{.header = "Connect a provider",
                                                           .question = "Select provider",
@@ -1364,30 +1366,31 @@ void run_tui_modal_tests_part_3()
       click_selector_frame.begin() + 1;
   auto const clicked_selector = ava::tui::select_list_selection_for_screen_position(click_selector_snapshot, click_row, 12);
   expect(clicked_selector && *clicked_selector == 1, "select-list hit-test maps the exact rendered modal item row back to its original item index");
-  auto rail_selector_snapshot = click_selector_snapshot;
-  rail_selector_snapshot.width = 176;
-  rail_selector_snapshot.sidebar = ava::tui::SidebarSnapshot{
-      .modified_files = {ava::tui::SidebarModifiedFile{.path = "rail-must-not-render.cpp"}},
+  auto side_rail_selector_snapshot = click_selector_snapshot;
+  side_rail_selector_snapshot.width = 176;
+  side_rail_selector_snapshot.sidebar = ava::tui::SidebarSnapshot{
+      .modified_files = {ava::tui::SidebarModifiedFile{.path = "side-rail-must-not-render.cpp"}},
       .mode = "build",
       //.provider = "openai",
       //.model = "gpt-5.5"
   };
-  auto const rail_selector_frame = ava::tui::render_composer(rail_selector_snapshot);
-  auto const rail_selector_row =
-      std::ranges::find_if(rail_selector_frame, [](std::string const& line) { return strip_sgr(line).find("Claude Sonnet 4.5") != std::string::npos; }) -
-      rail_selector_frame.begin() + 1;
-  auto selector_without_rail = rail_selector_snapshot;
-  selector_without_rail.sidebar = std::nullopt;
-  expect(ava::tui::composer_canvas_layout(rail_selector_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(rail_selector_snapshot).left == 28 &&
-             rail_selector_frame == ava::tui::render_composer(selector_without_rail) &&
-             ava::tui::select_list_selection_for_screen_position(rail_selector_snapshot, rail_selector_row, 53) == 1 &&
-             ava::tui::select_list_selection_for_screen_position(rail_selector_snapshot, rail_selector_row, 124) == 1 &&
-             ava::tui::select_list_selection_for_screen_position(selector_without_rail, rail_selector_row, 60) == 1 &&
-             !ava::tui::select_list_selection_for_screen_position(rail_selector_snapshot, rail_selector_row, 28) &&
-             !ava::tui::select_list_selection_for_screen_position(rail_selector_snapshot, rail_selector_row, 149) &&
-             std::ranges::none_of(rail_selector_frame,
-                                  [](std::string const& line) { return strip_sgr(line).find("rail-must-not-render.cpp") != std::string::npos; }),
-         "select-list modal suppresses an actionable rail and maps centered physical mouse geometry exactly once");
+  auto const side_rail_selector_frame = ava::tui::render_composer(side_rail_selector_snapshot);
+  auto const side_rail_selector_row =
+      std::ranges::find_if(side_rail_selector_frame, [](std::string const& line) { return strip_sgr(line).find("Claude Sonnet 4.5") != std::string::npos; }) -
+      side_rail_selector_frame.begin() + 1;
+  auto selector_without_side_rail = side_rail_selector_snapshot;
+  selector_without_side_rail.sidebar = std::nullopt;
+  expect(ava::tui::composer_canvas_layout(side_rail_selector_snapshot).content_width == 120 &&
+             ava::tui::composer_canvas_layout(side_rail_selector_snapshot).left == 28 &&
+             side_rail_selector_frame == ava::tui::render_composer(selector_without_side_rail) &&
+             ava::tui::select_list_selection_for_screen_position(side_rail_selector_snapshot, side_rail_selector_row, 53) == 1 &&
+             ava::tui::select_list_selection_for_screen_position(side_rail_selector_snapshot, side_rail_selector_row, 124) == 1 &&
+             ava::tui::select_list_selection_for_screen_position(selector_without_side_rail, side_rail_selector_row, 60) == 1 &&
+             !ava::tui::select_list_selection_for_screen_position(side_rail_selector_snapshot, side_rail_selector_row, 28) &&
+             !ava::tui::select_list_selection_for_screen_position(side_rail_selector_snapshot, side_rail_selector_row, 149) &&
+             std::ranges::none_of(side_rail_selector_frame,
+                                  [](std::string const& line) { return strip_sgr(line).find("side-rail-must-not-render.cpp") != std::string::npos; }),
+         "select-list modal suppresses an actionable side rail and maps centered physical mouse geometry exactly once");
   auto const outside_selector = ava::tui::select_list_selection_for_screen_position(ava::tui::ComposerSnapshot{.mode = "build",
                                                                                                                //.provider = "openai",
                                                                                                                //.model = "gpt-5.5",
