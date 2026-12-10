@@ -3,7 +3,6 @@
 #include "Context.h"
 #include "Pad.h"
 #include "WindowBorder.h"
-#include "ava/tui/config.h"
 #include "utils/Badge.h"
 
 #include <optional>
@@ -33,13 +32,13 @@ class WindowPad : public WindowBorder, public Pad
   WindowPad(columns_t window_width, Position window_bottom_left, Rendition rendition, Border border);
 
   // Regenerate the grapheme surface from the current content and let the height of the window follow from it,
-  // up to config::max_composer_viewport_height viewport rows. The first call creates the outer window.
-  void generate(bool has_cursor, bool blank_line_between_block_rows)
+  // up to `maximum_window_height` rows (margin included). The first call creates the outer window.
+  void generate(bool has_cursor, bool blank_line_between_block_rows, uint32_t maximum_window_height)
   {
     generate_surface(has_cursor, blank_line_between_block_rows);
     // generate_surface adjusts the height based on width and content.
     // Pass that on to the WindowBorder / outer_window_.
-    set_height(preferred_window_height());
+    set_height(preferred_window_height(maximum_window_height));
     build_pad();
   }
 
@@ -90,27 +89,28 @@ class WindowPad : public WindowBorder, public Pad
   }
 
   // Return the height (margin included) that the window prefers for the grapheme surface of the last generate_surface
-  // call: the content rows (at least one), plus a row for the cursor if needed, capped to config::max_composer_viewport_height,
+  // call, but at most `maximum_window_height`: the content rows (at least one), plus a row for the cursor if needed,
   // plus the margin.
   //
+  // `maximum_window_height` must leave room for at least one row of viewport.
   // generate uses this as the new window height. A layout may give the window a different height (see TuiWindowPad::regenerate).
-  uint32_t preferred_window_height() const
+  uint32_t preferred_window_height(uint32_t maximum_window_height) const
   {
-    // Clipped content height.
-    uint32_t viewport_height = std::min(std::max(1U, content_rows_), config::max_composer_viewport_height);
-
-    // Make room for the cursor if the last line spans the full width and the viewport can grow.
-    if (has_cursor_ && last_line_is_full_ && viewport_height < config::max_composer_viewport_height)
-      ++viewport_height;
-
-    return viewport_height + border_.margin().height();
+    // Make room for the cursor if the last line spans the full width.
+    uint32_t const viewport_height = std::max(1U, content_rows_) + (has_cursor_ && last_line_is_full_ ? 1 : 0);
+    return std::min(viewport_height + border_.margin().height(), maximum_window_height);
   }
 
   // (Re)create the ncurses pad from the grapheme surface of the last generate or generate_surface call,
   // and give it the background of the outer window.
   //
+  // The pad gets enough rows for the current viewport (see Pad::build): a viewport that later grows beyond
+  // pad_viewport_capacity() needs a new pad.
   // The new pad has the ncurses defaults, for example leaveok false.
   void build_pad();
+
+  // Return the largest viewport height that the current pad can be staged in.
+  uint32_t pad_viewport_capacity() const;
 
  public:
   // Only TuiWindowPad::regenerate may call this function: it follows it with generate_surface and TuiWindowPad::place.

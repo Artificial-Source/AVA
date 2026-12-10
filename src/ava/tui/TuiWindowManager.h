@@ -28,13 +28,15 @@ struct InputEvent;
 //
 // Columns: tiled windows can be stacked in a column (see add_column), bottom to top; for example the composer, a docked
 // prompt and the transcript. The windows of a column share its width and are stacked without gaps from the bottom of
-// its area. A column is only laid out when its area changed, a window was added to or removed from it, or one of its
-// windows was shown or hidden. layout_column then decides the height of every window; each shown window that only moved
+// its area. A column is only laid out when its area changed, a window was added to or removed from it, one of its
+// windows was shown or hidden, or the preferred height of one of its shown windows changed (for example because it
+// rendered more content). layout_column then decides the height of every window; each shown window that only moved
 // is moved (TuiWindowBase::move_to) and each shown window whose size changed is resized (TuiWindowBase::resize_to).
 // A window that gets no rows is squeezed out: not rendered, staged or hit-tested.
 //
 // A frame (paint_frame) consists of three phases:
-// 1. lay out the columns that need it (see above), then render() every visible window whose content is dirty;
+// 1. lay out the columns that need it (see above), then render() every visible window whose content is dirty; repeated
+//    (a few times at most) while rendering changed the preferred height of a window in a column;
 // 2. touch() and stage() every visible window that needs it, in z-order. Staging a window overwrites the virtual screen
 //    in its area, therefore every window staged after it in the same frame that overlaps it is touched too;
 // 3. if the focused window wants a visible terminal cursor, put the cursor of the virtual screen at the cursor of its
@@ -117,10 +119,14 @@ class TuiWindowManager
   void remove(TuiWindowBase& window);
   void window_needs_frame(TuiWindowBase const& window);
   void window_shown_or_hidden(TuiWindowBase& window);
+  void window_preferred_height_changed(TuiWindowBase const& window);
   void window_rectangle_changed();
 
   // Return the height that every window of `column` gets, in the order of column.windows. Only the heights of the shown
   // windows matter; those add up to at most the height of the area of the column. A shown window that gets 0 rows is squeezed out.
+  //
+  // Every shown window gets its minimum height, bottom-up, while that fits; the windows that do not fit get 0 rows.
+  // The rows that are left go to the windows that got rows, bottom-up, each up to its preferred height.
   std::vector<uint32_t> layout_column(Column const& column) const;
   // Lay out `column` (see layout_column) and move or resize its shown windows accordingly, bottom-up.
   void apply_column_layout(Column& column);

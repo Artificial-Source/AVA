@@ -10,7 +10,6 @@
 #include "terminal/WindowPad.h"
 #include "ava/tui/TuiWindow.h"
 #include "ava/tui/TuiWindowManager.h"
-#include "ava/tui/config.h"
 #include "ava/tui/runtime_input_internal.h"
 #include "ava/core/Application.h"
 
@@ -18,6 +17,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -216,10 +216,10 @@ void test_window_pad_set_height_keeps_bottom_left()
 }
 
 // Verify that the viewport of a WindowPad with a cursor prefers an extra row for that cursor iff the last line is full and
-// the viewport did not reach its maximum height yet; independent of the height of the margin.
+// the window did not reach its maximum height yet; independent of the height of the margin.
 void test_window_pad_preferred_height_makes_room_for_cursor()
 {
-  constexpr uint32_t max_rows = ava::tui::config::max_composer_viewport_height;
+  constexpr uint32_t max_rows = 17;
   constexpr terminal::columns_t viewport_width = 10;
   terminal::Margin const margin{.top = 1, .bottom = 3, .left = 3, .right = 2};
 
@@ -231,6 +231,7 @@ void test_window_pad_preferred_height_makes_room_for_cursor()
     window_pad.append(std::move(paragraph));
   };
 
+  uint32_t const maximum_window_height = max_rows + margin.height();
   for (uint32_t rows = 1; rows <= max_rows + 2; ++rows)
   {
     // One row of content per paragraph.
@@ -239,12 +240,13 @@ void test_window_pad_preferred_height_makes_room_for_cursor()
     std::string const with_rows = " with " + std::to_string(rows) + " content rows";
 
     full.generate_surface(true, false);
-    expect(full.preferred_window_height() == std::min(rows + 1, max_rows) + margin.height(),
+    expect(full.preferred_window_height(maximum_window_height) == std::min(rows + 1, max_rows) + margin.height(),
            "a full last line must add a row for the cursor, up to the maximum viewport height," + with_rows);
     full.generate_surface(false, false);
-    expect(full.preferred_window_height() == std::min(rows, max_rows) + margin.height(), "a pad without a cursor must not add a row" + with_rows);
+    expect(full.preferred_window_height(maximum_window_height) == std::min(rows, max_rows) + margin.height(),
+           "a pad without a cursor must not add a row" + with_rows);
     not_full.generate_surface(true, false);
-    expect(not_full.preferred_window_height() == std::min(rows, max_rows) + margin.height(),
+    expect(not_full.preferred_window_height(maximum_window_height) == std::min(rows, max_rows) + margin.height(),
            "a last line with room for the cursor must not add a row" + with_rows);
   }
 }
@@ -364,7 +366,7 @@ void test_window_pad_cursor_screen_position()
     paragraph->append(terminal::TextSpan::create(u8"xxxx"));
     window_pad.append(std::move(paragraph));
   }
-  window_pad.generate(false, false);
+  window_pad.generate(false, false, std::numeric_limits<uint32_t>::max());
   // A viewport of 4 rows of the 10 content rows, starting at screen position (20 - 6 + 1, 3 + 2) = (15, 5).
   window_pad.set_height(6);
   expect(!window_pad.cursor_screen_position(), "a pad that was not staged must not have a cursor position on the screen");
@@ -381,7 +383,7 @@ void test_window_pad_cursor_screen_position()
   position = window_pad.cursor_screen_position();
   expect(position && *position == terminal::Position(15 + 1, 5 + 3), "the cursor must be relative to the top row of the scrolled pad");
 
-  window_pad.generate(false, false);
+  window_pad.generate(false, false, std::numeric_limits<uint32_t>::max());
   expect(!window_pad.cursor_screen_position(), "a rebuilt pad that was not staged again must not have a cursor position on the screen");
 }
 

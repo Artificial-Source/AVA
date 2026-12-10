@@ -1,5 +1,6 @@
 #include "sys.h"
 #include "ComposerArea.h"
+#include "config.h"
 
 namespace ava::tui {
 namespace {
@@ -30,6 +31,11 @@ ComposerArea::ComposerArea(TuiWindowManager& manager, terminal::columns_t width,
       TuiWindowPad(manager, TuiWindowPlacement::Tiled, std::nullopt, width, bottom_left, rendition_,
                    terminal::Border{composer_margin, border_color_pair_, create_color_pair(default_accent_bar_color, tui_background), composer_box})
 {
+}
+
+uint32_t ComposerArea::maximum_height() const
+{
+  return config::max_composer_viewport_height + composer_margin.height();
 }
 
 void ComposerArea::render()

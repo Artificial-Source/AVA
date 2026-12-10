@@ -40,6 +40,11 @@ void TuiWindowBase::mark_needs_stage()
   manager_.window_needs_frame(*this);
 }
 
+void TuiWindowBase::preferred_height_changed()
+{
+  manager_.window_preferred_height_changed(*this);
+}
+
 void TuiWindowBase::show()
 {
   if (shown_)

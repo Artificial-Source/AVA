@@ -1,6 +1,7 @@
 #include "sys.h"
 #include "TuiWindowPad.h"
 
+#include <limits>
 #include <utility>
 #include "debug.h"
 
@@ -37,14 +38,18 @@ void TuiWindowPad::regenerate(bool has_cursor, bool blank_line_between_block_row
   std::optional<terminal::Rectangle> const pending_rectangle = std::exchange(pending_rectangle_, std::nullopt);
   if (pending_rectangle)
     set_window_width({}, pending_rectangle->size().width());
+  // The preferred height that the last layout of the column of this window used.
+  uint32_t const previous_preferred_height = preferred_height();
   generate_surface(has_cursor, blank_line_between_block_rows);
+  if (is_in_column() && preferred_height() != previous_preferred_height)
+    preferred_height_changed();
   if (pending_rectangle)
   {
     uint32_t const height = pending_rectangle->size().height();
     place(pending_rectangle->top_left() + terminal::PositionOffset{height, 0}, height);
   }
   else if (!is_in_column())
-    place(data_.window_bottom_left_, preferred_window_height());
+    place(data_.window_bottom_left_, preferred_height());
   build_pad();
   // This is a new ncurses pad, which does not have this set: see stage.
   pad_.leaveok(true);
@@ -59,7 +64,7 @@ void TuiWindowPad::move_to(terminal::Position outer_top_left)
 void TuiWindowPad::resize_to(terminal::Rectangle outer_rectangle)
 {
   uint32_t const height = outer_rectangle.size().height();
-  if (is_placed() && outer_rectangle.size().width() == data_.window_width_)
+  if (is_placed() && outer_rectangle.size().width() == data_.window_width_ && height - border().margin().height() <= pad_viewport_capacity())
   {
     place(outer_rectangle.top_left() + terminal::PositionOffset{height, 0}, height);
     return;
@@ -79,6 +84,22 @@ void TuiWindowPad::sync_outer_rectangle()
 {
   if (is_placed())
     outer_rectangle_changed({outer_window_.getbegyx(), outer_window_.getmaxyx()});
+}
+
+uint32_t TuiWindowPad::minimum_height() const
+{
+  // A pad scrolls, so all its content stays reachable at any height.
+  return border().margin().height() + 1;
+}
+
+uint32_t TuiWindowPad::preferred_height() const
+{
+  return preferred_window_height(maximum_height());
+}
+
+uint32_t TuiWindowPad::maximum_height() const
+{
+  return std::numeric_limits<uint32_t>::max();
 }
 
 void TuiWindowPad::stage()

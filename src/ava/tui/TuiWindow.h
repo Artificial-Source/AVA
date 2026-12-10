@@ -35,6 +35,11 @@ class TuiWindow : public TuiWindowBase, public terminal::Window
   void stage_cursor() override final;
 
  private:
+  // Implementation of TuiWindowBase::minimum_height: the current height. A TuiWindow keeps the height it was constructed with,
+  // unless a derived class overrides this and preferred_height.
+  uint32_t minimum_height() const override;
+  // Implementation of TuiWindowBase::preferred_height: the current height (see minimum_height).
+  uint32_t preferred_height() const override;
   // Stage the outer window when its border was (re)drawn, then the writable area; this does not set the position of the terminal cursor.
   void stage() override final;
   // Touch the outer window and the writable area.

@@ -152,6 +152,15 @@ void TuiWindowManager::window_shown_or_hidden(TuiWindowBase& window)
   need_frame();
 }
 
+void TuiWindowManager::window_preferred_height_changed(TuiWindowBase const& window)
+{
+  // A hidden window is laid out again when it is shown.
+  if (!window.shown_ || !window.column_)
+    return;
+  columns_[*window.column_].needs_layout = true;
+  need_frame();
+}
+
 void TuiWindowManager::window_rectangle_changed()
 {
   // The visible overlay might have moved, exposing what it covered before.
@@ -163,22 +172,47 @@ void TuiWindowManager::window_rectangle_changed()
 std::vector<uint32_t> TuiWindowManager::layout_column(Column const& column) const
 {
   std::vector<uint32_t> heights(column.windows.size(), 0);
-  //FIXME: this is a placeholder for an algorithm that takes into account how many rows each window wants: the top-most
-  // shown window gets all rows, every other window gets none. That is only correct for a column with a single shown window.
-  for (std::size_t i = column.windows.size(); i-- > 0;)
+  std::vector<bool> too_large(column.windows.size(), false);
+
+  // Run over all shown windows in the column, bottom to top.
+  uint32_t available_height = column.area.size().height();
+  for (std::size_t i = 0; i < column.windows.size(); ++i)
   {
     TuiWindowBase* window = column.windows[i];
-    if (window->shown_)
+    if (!window->shown_)
+      continue;
+    // If we run out of space then do not show the top window(s).
+    if (available_height < window->minimum_height())
     {
-      heights[i] = column.area.size().height();
-      break;
+      too_large[i] = true;
+      // Lets still try to fit any windows above this one (or mark them as squeezed out too).
+      continue;
     }
+    available_height -= window->minimum_height();
   }
+
+  // Hand out the remaining available_height to each window that is shown and not squeezed out, starting with the bottom window.
+  for (std::size_t i = 0; i < column.windows.size(); ++i)
+  {
+    TuiWindowBase* window = column.windows[i];
+    if (!window->shown_ || too_large[i])
+      continue;
+
+    // A window must not prefer fewer rows than it needs: make preferred_height() of `window` return at least minimum_height().
+    ASSERT(window->preferred_height() >= window->minimum_height());
+    // Give window `i` as much as it wants up till available_height.
+    uint32_t const extra_height = std::min(available_height, window->preferred_height() - window->minimum_height());
+    heights[i] = window->minimum_height() + extra_height;
+    available_height -= extra_height;
+  }
+
   return heights;
 }
 
 void TuiWindowManager::apply_column_layout(Column& column)
 {
+  DoutEntering(dc::tui, "TuiWindowManager::apply_column_layout(" << column << ")");
+
   column.needs_layout = false;
   std::vector<uint32_t> const heights = layout_column(column);
   terminal::columns_t const width = column.area.size().width();
@@ -334,16 +368,26 @@ void TuiWindowManager::stage_frame()
 
   // Phase 1: lay out the columns that need it, then render the windows whose content is dirty.
   // A column without area is not laid out: its windows are not visible.
-  for (Column& column : columns_)
-    if (column.needs_layout && !column.area.empty())
-      apply_column_layout(column);
-  for (TuiWindowBase* window : windows_)
-    if (window->content_dirty_ && is_visible(*window))
-    {
-      window->content_dirty_ = false;
-      window->render();
-      window->needs_stage_ = true;
-    }
+  // A render() can change the preferred height of a window in a column (see TuiWindowBase::preferred_height_changed);
+  // lay out and render again so that this frame already shows the result. A window that renders the same content at the
+  // same width keeps its preferred height, therefore this normally ends after the second round. If work is left after
+  // the last round, it is done in the next frame (see has_pending_work).
+  constexpr int max_layout_rounds = 3;
+  for (int round = 0; round < max_layout_rounds; ++round)
+  {
+    for (Column& column : columns_)
+      if (column.needs_layout && !column.area.empty())
+        apply_column_layout(column);
+    for (TuiWindowBase* window : windows_)
+      if (window->content_dirty_ && is_visible(*window))
+      {
+        window->content_dirty_ = false;
+        window->render();
+        window->needs_stage_ = true;
+      }
+    if (std::ranges::none_of(columns_, [](Column const& column) { return column.needs_layout && !column.area.empty(); }))
+      break;
+  }
 
   // Phase 2: stage in z-order.
 

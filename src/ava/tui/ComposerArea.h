@@ -63,6 +63,8 @@ class ComposerArea : public ComposerAreaColorPairs, public TuiWindowPad
   void set_accent_bar_color_pair(terminal::ColorPair accent_bar_color_pair);
 
  private:
+  // Implementation of TuiWindowPad::maximum_height: config::max_composer_viewport_height rows of viewport, plus the margin.
+  uint32_t maximum_height() const override final;
   // Regenerate the pad from the current content; the height of the window follows from it.
   void render() override;
   // The composer shows the terminal cursor while it has the focus.

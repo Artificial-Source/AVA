@@ -27,6 +27,16 @@ void TuiWindow::place(terminal::Position outer_top_left)
   mark_needs_stage();
 }
 
+uint32_t TuiWindow::minimum_height() const
+{
+  return outer_rectangle().size().height();
+}
+
+uint32_t TuiWindow::preferred_height() const
+{
+  return outer_rectangle().size().height();
+}
+
 void TuiWindow::stage()
 {
   // Do not call leaveok(false) on the writable area of a TuiWindow: staging a window may not set the position of the terminal cursor.

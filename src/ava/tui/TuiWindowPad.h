@@ -39,22 +39,32 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
   // `has_cursor` and `blank_line_between_block_rows` are passed to generate_surface.
   //
   // In a column the window keeps the rectangle that the layout of its column gave it, or takes the one that resize_to
-  // left to this function. Otherwise the window keeps its width and bottom-left corner and gets the height that the
-  // content prefers (see preferred_window_height).
+  // left to this function; if the preferred height changed, the column is laid out again (see preferred_height_changed).
+  // Otherwise the window keeps its width and bottom-left corner and gets its preferred height.
   void regenerate(bool has_cursor, bool blank_line_between_block_rows);
+
+  // Implementation of TuiWindowBase::preferred_height: the height of the window that shows all content, but at most
+  // maximum_height() (see preferred_window_height). A window that takes all rows that are left overrides this.
+  uint32_t preferred_height() const override;
 
   // Update the cached outer rectangle after the window was created, moved or resized.
   void sync_outer_rectangle();
 
  private:
+  // Implementation of TuiWindowBase::minimum_height: the margin plus one row of viewport.
+  uint32_t minimum_height() const override;
+  // Return the largest height (margin included) that this window prefers, whatever its content; for example a composer
+  // that starts scrolling instead of growing beyond a configured height. The default has no limit.
+  // Must leave room for at least one row of viewport.
+  virtual uint32_t maximum_height() const;
   // Stage the outer window when its border was (re)drawn, then the visible part of the pad; this does not set the position of the terminal cursor.
   void stage() override final;
   // Touch the outer window and the pad.
   void touch() override;
   // Move the window to `outer_top_left`, keeping its height; the pad itself is not regenerated.
   void move_to(terminal::Position outer_top_left) override;
-  // Give the window `outer_rectangle`. If only the height changes, only the viewport on the pad changes;
-  // otherwise the pad must be regenerated for the new width, which is left to regenerate (the content is marked dirty).
+  // Give the window `outer_rectangle`. If only the height changes and the pad has enough rows, only the viewport on the
+  // pad changes; otherwise the pad must be regenerated, which is left to regenerate (the content is marked dirty).
   void resize_to(terminal::Rectangle outer_rectangle) override;
   // Move and/or resize the outer window to `window_height` rows (margin included) above `window_bottom_left`, at the
   // current width, and stage it in the next frame. Does nothing if the window already has that rectangle.

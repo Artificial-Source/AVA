@@ -8,6 +8,7 @@
 #include "terminal/Context.h"
 
 #include <iostream>
+#include <limits>
 
 namespace terminal = ava::tui::terminal;
 using ava::tui::ComposerArea;
@@ -35,6 +36,7 @@ class Transcript final : public TuiWindowPad
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
+  uint32_t preferred_height() const override final { return std::numeric_limits<uint32_t>::max(); }
   void render() override { regenerate(false, true); }
 };
 

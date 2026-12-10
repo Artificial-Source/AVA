@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -52,6 +53,14 @@ class FakeWindow final : public TuiWindowBase
   ava::tui::terminal::BasicWindow& input_window() override { return ava::core::Application::instance().terminal_context().stdscr(); }
   // A fake window has no cursor; only paint_frame places the cursor, and these tests use stage_frame.
   void stage_cursor() override { }
+  // A fake window fits in a single row; by default it takes all rows that are left in its column.
+  uint32_t minimum_height() const override final { return 1; }
+  uint32_t preferred_height() const override final { return preferred; }
+
+  // The value returned by preferred_height().
+  uint32_t preferred = std::numeric_limits<uint32_t>::max();
+  // If set, the next render() changes `preferred` into this value, like a TuiWindowPad whose content grew.
+  std::optional<uint32_t> preferred_after_render;
 
   // The height that the content of this window needs when it is stacked in a column and does not fill it (see test_column_layout).
   uint32_t content_height = 1;
@@ -61,7 +70,15 @@ class FakeWindow final : public TuiWindowBase
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
-  void render() override { log_.push_back(name_ + ".render"); }
+  void render() override
+  {
+    log_.push_back(name_ + ".render");
+    if (preferred_after_render)
+    {
+      preferred = *std::exchange(preferred_after_render, std::nullopt);
+      preferred_height_changed();
+    }
+  }
   void move_to(Position outer_top_left) override
   {
     log_.push_back(name_ + ".move");
@@ -379,6 +396,44 @@ void test_single_window_column()
          "a window that is shown again in the same area must only be touched and staged: got " + join(log));
 }
 
+// Verify that a window in a column gets its preferred height when there is room for it, the top-most window the rest;
+// and that a render() that changes the preferred height of a window lays out its column again in the same frame.
+void test_preferred_height_change_relayouts_in_same_frame()
+{
+  Log log;
+  int requests = 0;
+  TuiWindowManager manager([&]() { ++requests; });
+  FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {});
+  FakeWindow transcript("transcript", log, manager, TuiWindowPlacement::Tiled, {});
+  composer.preferred = 3;
+  std::size_t const column = manager.add_column();
+  manager.push_to_column(column, composer);
+  manager.push_to_column(column, transcript);
+  composer.show();
+  transcript.show();
+  manager.set_column_area(column, {{0, 0}, {24, 80}});
+  manager.stage_frame();
+  expect(is_at(composer, {{21, 0}, {3, 80}}) && is_at(transcript, {{0, 0}, {21, 80}}),
+         "the composer must get its preferred height and the transcript the rows above it");
+
+  log.clear();
+  requests = 0;
+  composer.preferred_after_render = 5;
+  composer.mark_content_dirty();
+  expect(requests == 1, "marking the content dirty must request a frame");
+  manager.stage_frame();
+  expect(log == Log{"composer.render", "composer.resize", "transcript.resize", "composer.render", "transcript.render", "composer.stage", "transcript.stage"},
+         "a changed preferred height must lay out the column again before staging: got " + join(log));
+  expect(is_at(composer, {{19, 0}, {5, 80}}) && is_at(transcript, {{0, 0}, {19, 80}}), "the composer must grow and the transcript shrink in the same frame");
+  expect(requests == 1, "a frame that leaves no work behind must not request another frame");
+
+  log.clear();
+  composer.hide();
+  composer.preferred = 7;
+  manager.stage_frame();
+  expect(is_at(transcript, {{0, 0}, {24, 80}}), "the transcript must take the rows of a hidden composer: got " + join(log));
+}
+
 // Verify input routing: keys to the focused window, wheel to the wheel target, clicks to the window under the pointer with
 // local coordinates; and everything to a visible modal overlay.
 void test_input_routing()
@@ -428,5 +483,6 @@ void run_tui_window_manager_tests()
   //FIXME: enable this again; see test_column_layout.
   //test_column_layout();
   test_single_window_column();
+  test_preferred_height_change_relayouts_in_same_frame();
   test_input_routing();
 }

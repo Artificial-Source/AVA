@@ -1,7 +1,6 @@
 #include "sys.h"
 #include "GraphemeSurface.h"
 #include "Pad.h"
-#include "ava/tui/config.h"
 
 #include <iterator>
 #include "debug.h"
@@ -32,13 +31,13 @@ void Pad::generate_grapheme_surface(columns_t columns, bool blank_line_between_b
   fitted_horizontal_layouts_up_to_date_ = true;
 }
 
-void Pad::build()
+void Pad::build(uint32_t minimum_rows)
 {
   // Call generate_grapheme_surface before calling this function.
   ASSERT(fitted_horizontal_layouts_up_to_date_);
 
   // Determine some initial value for the height of the pad.
-  uint32_t const pad_height = std::max(config::max_composer_viewport_height, content_rows_ + growth_slack_rows);
+  uint32_t const pad_height = std::max(minimum_rows, content_rows_ + growth_slack_rows);
 
   // (Re)create the ncurses pad; the assignment destroys the previously generated pad, if any.
   pad_ = BasicWindow::newpad({pad_height, fitted_horizontal_layouts_.width()});

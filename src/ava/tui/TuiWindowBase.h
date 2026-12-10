@@ -74,6 +74,12 @@ class TuiWindowBase
   // Return true iff this window is stacked in a column of the manager, which then decides its rectangle (see move_to and resize_to).
   bool is_in_column() const { return column_.has_value(); }
 
+  // Tell the manager that preferred_height() changed, so that the column of this window is laid out again.
+  //
+  // Typically called from render(); the column is then laid out again in the same frame. Does nothing for a window that
+  // is not shown or not in a column.
+  void preferred_height_changed();
+
  public:
   // Unregister from the manager.
   virtual ~TuiWindowBase();
@@ -109,9 +115,6 @@ class TuiWindowBase
   // Do not keep the returned reference: rendering this window might replace the ncurses window.
   virtual terminal::BasicWindow& input_window() = 0;
 
-  // Position the cursor of input_window on the virtual screen. Called by TuiWindowManager::paint_frame.
-  virtual void stage_cursor() = 0;
-
  private:
   // Called by the manager in a frame, after laying out the columns and before staging, when content_dirty_ was set:
   // bring the ncurses window or pad up to date with the content of this object.
@@ -132,9 +135,24 @@ class TuiWindowBase
   // the same frame, after the layout. Such a window may also leave giving itself the rectangle to that render().
   virtual void resize_to(terminal::Rectangle outer_rectangle) = 0;
 
+  // Called by the manager when it lays out the column of this window (see TuiWindowManager::layout_column).
+  // Return the number of rows (margin included) that this window needs at least: a window that can not get that many
+  // rows is squeezed out.
+  virtual uint32_t minimum_height() const = 0;
+
+  // Called by the manager when it lays out the column of this window (see TuiWindowManager::layout_column).
+  // Return the number of rows (margin included) that this window wants now; at least minimum_height().
+  // Return std::numeric_limits<uint32_t>::max() for a window that takes all rows that are left.
+  //
+  // When the returned value changes, call preferred_height_changed.
+  virtual uint32_t preferred_height() const = 0;
+
   // Called by the manager in a frame, in z-order: copy the changed part of the ncurses window(s) to the virtual screen
   // (BasicWindow::stage or WindowPad::stage). Must not call doupdate.
   virtual void stage() = 0;
+
+  // Called by the manager in a frame, right before `doupdate`. Positions the cursor of input_window on the virtual screen.
+  virtual void stage_cursor() = 0;
 
   // Called by the manager before stage() when this window was re-exposed (for example because an overlay that covered it
   // was closed): mark all of its ncurses window(s) as changed, so that the next stage() copies everything.

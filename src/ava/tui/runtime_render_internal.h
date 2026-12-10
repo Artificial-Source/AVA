@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -336,6 +337,10 @@ class RuntimeRenderer final
     void render() override;
     // Replace the ncurses window by one that covers `outer_rectangle` (see TuiWindow::resize_to); all rows must be drawn again.
     void resize_to(terminal::Rectangle outer_rectangle) override;
+    // The screen window can be drawn in a single row.
+    uint32_t minimum_height() const override { return 1; }
+    // The screen window takes all rows of its column.
+    uint32_t preferred_height() const override { return std::numeric_limits<uint32_t>::max(); }
     // True iff the last frame has a visible input cursor.
     bool shows_cursor() const override { return cursor_visible_; }
     // Write the direct output of the last rendered frame, if not written yet.
