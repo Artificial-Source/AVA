@@ -62,8 +62,6 @@ class FakeWindow final : public TuiWindowBase
   // If set, the next render() changes `preferred` into this value, like a TuiWindowPad whose content grew.
   std::optional<uint32_t> preferred_after_render;
 
-  // The height that the content of this window needs when it is stacked in a column and does not fill it (see test_column_layout).
-  uint32_t content_height = 1;
   // The local position passed to the last handle_mouse call.
   std::optional<Position> last_local;
 
@@ -276,12 +274,11 @@ bool is_at(TuiWindowBase const& window, Rectangle const& rectangle)
   return window.outer_rectangle() == rectangle;
 }
 
-//FIXME: TuiWindowManager::layout_column is a placeholder that gives all rows of a column to its top-most shown window.
-// Enable this test again when it takes into account how many rows each window wants.
-#if 0
-// Verify that a column is laid out bottom-up: each shown window gets the rows above the windows below it, the top-most
-// takes the rest; a window is rendered when its content or width changed and only moved when its slot changed.
-// Also verify that windows without rows left are squeezed out and come back touched.
+// Verify the layout of a column with several windows, bottom-up: every shown window first gets its minimum height, then
+// the rows that are left go to the windows in order from the bottom, each up to its preferred height; the top-most
+// window prefers all rows, so it takes the rest. A window that only moved is moved; a window whose size changed is
+// resized and rendered again. Also verify that a window for which not even its minimum height is left is squeezed out,
+// and that it comes back touched.
 void test_column_layout()
 {
   Log log;
@@ -293,56 +290,67 @@ void test_column_layout()
   manager.push_to_column(column, composer);
   manager.push_to_column(column, dock);
   manager.push_to_column(column, transcript);
-  composer.content_height = 4;
-  dock.content_height = 3;
+  composer.preferred = 4;
+  dock.preferred = 3;
   composer.show();
   dock.show();
   transcript.show();
   manager.set_default_focus(composer);
   manager.set_column_area(column, {{0, 0}, {24, 80}});
   manager.stage_frame();
-  expect(log == Log{"composer.focus", "composer.render", "dock.render", "transcript.render", "composer.touch", "composer.stage", "dock.touch", "dock.stage",
-                    "transcript.touch", "transcript.stage"},
-         "the first layout must render every window bottom-up: got " + join(log));
+  expect(log == Log{"composer.focus", "composer.resize", "dock.resize", "transcript.resize", "composer.render", "dock.render", "transcript.render",
+                    "composer.touch", "composer.stage", "dock.touch", "dock.stage", "transcript.touch", "transcript.stage"},
+         "the first layout must resize every window bottom-up, then render, touch and stage them in z-order: got " + join(log));
   expect(is_at(composer, {{20, 0}, {4, 80}}) && is_at(dock, {{17, 0}, {3, 80}}) && is_at(transcript, {{0, 0}, {17, 80}}),
-         "the windows must be stacked bottom-up, the top-most taking the remaining rows");
+         "the windows must be stacked bottom-up with their preferred height, the top-most taking the remaining rows");
 
+  // The composer gets more content, which makes it prefer six rows.
   log.clear();
-  composer.content_height = 6;
+  composer.preferred_after_render = 6;
   composer.mark_content_dirty();
   manager.stage_frame();
-  expect(log == Log{"composer.render", "dock.move", "transcript.move", "composer.stage", "dock.stage", "transcript.stage"},
-         "a growing window must move the windows above it without rendering them: got " + join(log));
-  expect(is_at(dock, {{15, 0}, {3, 80}}) && is_at(transcript, {{0, 0}, {15, 80}}), "the windows above a growing window must move up");
+  expect(log == Log{"composer.render", "composer.resize", "dock.move", "transcript.resize", "composer.render", "transcript.render", "composer.stage",
+                    "dock.stage", "transcript.stage"},
+         "a growing window must move the window above it that keeps its size, and resize the one that does not: got " + join(log));
+  expect(is_at(composer, {{18, 0}, {6, 80}}) && is_at(dock, {{15, 0}, {3, 80}}) && is_at(transcript, {{0, 0}, {15, 80}}),
+         "the windows above a growing window must move up");
 
   log.clear();
   dock.hide();
   manager.stage_frame();
-  expect(log == Log{"transcript.move", "transcript.stage"} && is_at(transcript, {{0, 0}, {18, 80}}),
+  expect(log == Log{"transcript.resize", "transcript.render", "transcript.stage"} && is_at(transcript, {{0, 0}, {18, 80}}),
          "the top-most window must take the rows of a hidden window: got " + join(log));
 
   log.clear();
   manager.set_column_area(column, {{0, 0}, {24, 60}});
   manager.stage_frame();
-  expect(log == Log{"composer.render", "transcript.render", "composer.stage", "transcript.stage"},
-         "a column that changes width must render its windows: got " + join(log));
+  expect(log == Log{"composer.resize", "transcript.resize", "composer.render", "transcript.render", "composer.stage", "transcript.stage"} &&
+             is_at(composer, {{18, 0}, {6, 60}}) && is_at(transcript, {{0, 0}, {18, 60}}),
+         "a column that changes width must resize and render its windows: got " + join(log));
 
+  // Four rows: both windows get their minimum height (one row), and the remaining two rows go to the bottom window.
   log.clear();
   manager.set_column_area(column, {{0, 0}, {4, 60}});
   manager.stage_frame();
-  expect(log == Log{"composer.move", "composer.stage"} && is_at(composer, {{0, 0}, {4, 60}}),
+  expect(log == Log{"composer.resize", "transcript.resize", "composer.render", "transcript.render", "composer.stage", "transcript.stage"} &&
+             is_at(composer, {{1, 0}, {3, 60}}) && is_at(transcript, {{0, 0}, {1, 60}}),
+         "a low column must give every window its minimum height before giving any window more: got " + join(log));
+
+  // One row: only the bottom window gets its minimum height; the transcript is squeezed out.
+  log.clear();
+  manager.set_column_area(column, {{0, 0}, {1, 60}});
+  manager.stage_frame();
+  expect(log == Log{"composer.resize", "composer.render", "composer.stage"} && is_at(composer, {{0, 0}, {1, 60}}),
          "a window must be limited to the available height: got " + join(log));
   expect(manager.window_at({0, 0}) == &composer, "a window without rows left must be squeezed out of hit testing");
 
   log.clear();
   manager.set_column_area(column, {{0, 0}, {24, 60}});
   manager.stage_frame();
-  expect(log == Log{"composer.move", "composer.stage", "transcript.touch", "transcript.stage"} && is_at(composer, {{18, 0}, {6, 60}}) &&
-             is_at(transcript, {{0, 0}, {18, 60}}),
+  expect(log == Log{"composer.resize", "transcript.resize", "composer.render", "transcript.render", "composer.stage", "transcript.touch", "transcript.stage"} &&
+             is_at(composer, {{18, 0}, {6, 60}}) && is_at(transcript, {{0, 0}, {18, 60}}),
          "a squeezed window must regain its height, and a squeezed-out window must come back touched: got " + join(log));
 }
-
-#endif
 
 // Verify a column with a single window, which gets the whole area of the column. The column is only laid out when its
 // area changed or the window was shown or hidden. A window that only moves is moved and staged, not rendered;
@@ -480,8 +488,7 @@ void run_tui_window_manager_tests()
   test_frame_requests();
   test_frame_renders_then_stages_in_z_order();
   test_overlay_stays_on_top_and_reexposes();
-  //FIXME: enable this again; see test_column_layout.
-  //test_column_layout();
+  test_column_layout();
   test_single_window_column();
   test_preferred_height_change_relayouts_in_same_frame();
   test_input_routing();
