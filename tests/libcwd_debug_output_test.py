@@ -64,6 +64,8 @@ def start(ava: Path, arguments: list[str], env: dict[str, str], cwd: Path) -> su
         cwd=cwd,
         env=env,
         text=True,
+        # Never inherit the stdin of CTest: `ava --print` reads a non-terminal stdin until EOF.
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,

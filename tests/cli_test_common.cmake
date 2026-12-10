@@ -328,6 +328,11 @@ endfunction()
 # Run generated drivers under a dedicated Linux subreaper. Its custody includes
 # AVA, providers, and descendants that deliberately establish separate groups.
 # The driver's product-cleanup assertions run before this outer safety net.
+#
+# ava_run passes the stdin of the driver on to AVA, so that a driver can feed it
+# input. Run every driver (and every AVA started directly) with
+# `INPUT_FILE /dev/null`: `ava --print` reads a non-terminal stdin until EOF, so
+# an inherited CTest stdin that stays open would make it hang until the timeout.
 function(ava_cli_driver_support OUT ROOT)
   find_program(AVA_CLI_PYTHON NAMES python3 REQUIRED)
   set(SUPPORT "${ROOT}/cli-owner.sh")

@@ -66,15 +66,15 @@ file(WRITE "${CONFIG_DIR}/ava/models.json"
      "\"context_window_tokens\":8192,\"max_output_tokens\":1024,\"supports_tools\":true,"
      "\"supports_streaming\":false,\"supports_reasoning\":false,\"reports_usage\":true}]}\n")
 
-execute_process(COMMAND "${AVA_EXE}" --print --agent RESULT_VARIABLE MISSING_AGENT_STATUS ERROR_VARIABLE MISSING_AGENT_ERROR)
+execute_process(COMMAND "${AVA_EXE}" --print --agent INPUT_FILE /dev/null RESULT_VARIABLE MISSING_AGENT_STATUS ERROR_VARIABLE MISSING_AGENT_ERROR)
 if(NOT MISSING_AGENT_STATUS EQUAL 2 OR NOT MISSING_AGENT_ERROR MATCHES "--agent requires one agent name")
   message(FATAL_ERROR "missing --agent value was not rejected deterministically: ${MISSING_AGENT_STATUS}: ${MISSING_AGENT_ERROR}")
 endif()
-execute_process(COMMAND "${AVA_EXE}" --agent coder --agent coder --print prompt RESULT_VARIABLE DUPLICATE_AGENT_STATUS ERROR_VARIABLE DUPLICATE_AGENT_ERROR)
+execute_process(COMMAND "${AVA_EXE}" --agent coder --agent coder --print prompt INPUT_FILE /dev/null RESULT_VARIABLE DUPLICATE_AGENT_STATUS ERROR_VARIABLE DUPLICATE_AGENT_ERROR)
 if(NOT DUPLICATE_AGENT_STATUS EQUAL 2 OR NOT DUPLICATE_AGENT_ERROR MATCHES "--agent may be specified only once")
   message(FATAL_ERROR "duplicate --agent was not rejected deterministically: ${DUPLICATE_AGENT_STATUS}: ${DUPLICATE_AGENT_ERROR}")
 endif()
-execute_process(COMMAND "${AVA_EXE}" --acp --agent coder RESULT_VARIABLE ACP_AGENT_STATUS ERROR_VARIABLE ACP_AGENT_ERROR)
+execute_process(COMMAND "${AVA_EXE}" --acp --agent coder INPUT_FILE /dev/null RESULT_VARIABLE ACP_AGENT_STATUS ERROR_VARIABLE ACP_AGENT_ERROR)
 if(NOT ACP_AGENT_STATUS EQUAL 2 OR NOT ACP_AGENT_ERROR MATCHES "--acp is a standalone mode")
   message(FATAL_ERROR "ACP accepted --agent unexpectedly: ${ACP_AGENT_STATUS}: ${ACP_AGENT_ERROR}")
 endif()
@@ -89,6 +89,7 @@ execute_process(
   WORKING_DIRECTORY "${WORKSPACE}"
   RESULT_VARIABLE DASHY_AGENT_STATUS
   ERROR_VARIABLE DASHY_AGENT_ERROR
+  INPUT_FILE /dev/null
 )
 if(NOT DASHY_AGENT_STATUS EQUAL 1 OR NOT DASHY_AGENT_ERROR MATCHES "offline mode is enabled")
   message(FATAL_ERROR "grammar-valid leading-dash agent was not selectable: ${DASHY_AGENT_STATUS}: ${DASHY_AGENT_ERROR}")
@@ -129,6 +130,7 @@ execute_process(
   ERROR_VARIABLE DRIVER_ERROR
   RESULT_VARIABLE DRIVER_RESULT
   TIMEOUT ${AVA_TIMEOUT_30}
+  INPUT_FILE /dev/null
 )
 
 if(NOT DRIVER_RESULT EQUAL 0)

@@ -278,6 +278,9 @@ class OwnedProcess:
         _require_procfs()
         if "start_new_session" in options:
             raise ValueError("owned launches always establish private sessions")
+        # Never inherit the stdin of CTest: `ava --print` reads a non-terminal stdin until EOF, so an inherited
+        # pipe or socket that stays open would make it hang until the test times out.
+        options.setdefault("stdin", subprocess.DEVNULL)
         self.args = command
         self.returncode = None
         self.pid = None
