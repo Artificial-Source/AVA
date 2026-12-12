@@ -172,6 +172,11 @@ struct TranscriptChange
 // operations; renderers borrow const views. Features still own their behavior, and the backend
 // still validates actions. The fully constructed frontend outlives this object. There is no
 // internal lock: workers must never read or write these views.
+//
+// Publishing or retiring a permission prompt, question, plugin dock or modal, subagent inspector, sidebar drawer or command
+// output also records that it was opened or closed in the TuiWindowManager of the frontend (see TuiOpenElement).
+// Likewise, every change of the activity, modified files or todos of the live sidebar records there whether that data
+// makes the sidebar actionable (see TuiActionableElement).
 class RuntimePresentationState final
 {
  public:
@@ -388,6 +393,7 @@ class RuntimePresentationState final
 
   // TUI thread: the transition coordinator clears the old session before applying
   // committed identity. Call reset before closing features, then finish afterward.
+  // Closes the command output, permission prompt, question and sidebar drawer.
   void reset_session_projection(bool close_overview);
   // TUI thread after old feature cleanup: clear session-local sidebar facts and publish the committed session
   // identity.
@@ -411,6 +417,15 @@ class RuntimePresentationState final
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
+  // TUI thread after a change of the activity of the live sidebar, or at the end of a run: record in the TuiWindowManager
+  // whether it has a running activity. Once recorded, that remains so until the run that is in progress ended.
+  void sidebar_activity_changed();
+  // TUI thread after a change of the modified files of the live sidebar: record in the TuiWindowManager whether there are any.
+  void sidebar_modified_files_changed();
+  // TUI thread after a change of the todos of the live sidebar: record in the TuiWindowManager whether one is active.
+  void sidebar_todos_changed();
+  // TUI thread: record in the TuiWindowManager, and in the screen, whether the live sidebar contains the actionable data `elements`.
+  void set_actionable(TuiActionableElement elements, bool actionable);
   // TUI thread inside a run publication: merge unseen paths into live sidebar history
   // and retain the newest 50 entries. Inputs are borrowed only during the merge.
   void merge_modified_files(std::vector<SidebarModifiedFile> const& files);

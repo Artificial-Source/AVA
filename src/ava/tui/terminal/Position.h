@@ -62,14 +62,14 @@ class Position
     return *this;
   }
 
-  Position operator+(PositionOffset delta)
+  Position operator+(PositionOffset delta) const
   {
     Position result(*this);
     result += delta;
     return result;
   }
 
-  Position operator-(PositionOffset delta)
+  Position operator-(PositionOffset delta) const
   {
     Position result(*this);
     result -= delta;

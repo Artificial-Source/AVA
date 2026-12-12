@@ -8,11 +8,15 @@ WindowPad::WindowPad(columns_t window_width, Position window_bottom_left, Rendit
 {
 }
 
+WindowPad::WindowPad(Rendition rendition, Border border) : WindowBorder(rendition, border)
+{
+}
+
 void WindowPad::build_pad()
 {
   // Construct the ncurses pad and write the grapheme clusters to it.
   // stage_from_pad_row may skip one row to make room for the cursor; the pad needs one row more than the viewport for that.
-  uint32_t const viewport_height = is_placed() ? outer_window_.getmaxyx().height() - border_.margin().height() : 0;
+  uint32_t const viewport_height = is_created() ? outer_window_.getmaxyx().height() - border_.margin().height() : 0;
   build(viewport_height + 1);
   // The new pad was not staged yet.
   staged_pad_row_.reset();

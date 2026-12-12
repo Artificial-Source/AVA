@@ -182,7 +182,7 @@ void test_window_pad_set_height_keeps_bottom_left()
 {
   terminal::Margin const margin{.top = 1, .bottom = 1, .left = 1, .right = 1};
   TestWindowPad window_pad(20, {15, 3}, terminal::Rendition{{}}, terminal::Border{margin, terminal::ColorPair{}});
-  expect(!window_pad.is_placed(), "a WindowPad must not have an outer window before the first set_height");
+  expect(!window_pad.is_created(), "a WindowPad must not have an outer window before the first set_height");
 
   // Read the single character at `pos` of the outer window.
   auto character_at = [&](terminal::Position pos) {
@@ -193,7 +193,7 @@ void test_window_pad_set_height_keeps_bottom_left()
 
   window_pad.set_height(5);
   terminal::Position origin = window_pad.outer_window().getbegyx();
-  expect(window_pad.is_placed() && origin.row() == 10 && origin.col() == 3 && window_pad.outer_window().getmaxyx().height() == 5,
+  expect(window_pad.is_created() && origin.row() == 10 && origin.col() == 3 && window_pad.outer_window().getmaxyx().height() == 5,
          "the first set_height must create the outer window above its bottom-left corner");
   wchar_t const side = character_at({1, 0});
   wchar_t const corner = character_at({4, 0});

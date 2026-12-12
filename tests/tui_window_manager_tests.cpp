@@ -42,11 +42,13 @@ class FakeWindow final : public TuiWindowBase
 {
  public:
   // Register a window called `name` with `manager` at `outer_rectangle`, logging to `log`.
+  // An empty `outer_rectangle` makes a window that is not placed yet, like a TuiWindowPad before its first render: its rectangle is not valid.
   FakeWindow(std::string name, Log& log, TuiWindowManager& manager, TuiWindowPlacement placement, Rectangle outer_rectangle,
              std::optional<int> modal_priority = std::nullopt)
-      : TuiWindowBase(manager, placement, modal_priority), name_(std::move(name)), log_(log)
+      : TuiWindowBase(manager, placement, modal_priority), name_(std::move(name)), log_(log), rectangle_in_terminal_(outer_rectangle)
   {
-    outer_rectangle_changed(outer_rectangle);
+    if (!outer_rectangle.empty())
+      outer_rectangle_changed(outer_rectangle);
   }
 
   // A fake window has no ncurses window of its own; the manager does not read input.
@@ -88,10 +90,26 @@ class FakeWindow final : public TuiWindowBase
   {
     log_.push_back(name_ + ".resize");
     outer_rectangle_changed(outer_rectangle);
+    force_placement_ = false;
+    mark_content_dirty();
+  }
+  // Like a TuiWindow: go back to the rectangle that the window was constructed with, which must be drawn again.
+  // A window that was constructed without a rectangle stays not placed.
+  void place_in_terminal() override
+  {
+    log_.push_back(name_ + ".place");
+    if (rectangle_in_terminal_.empty())
+      return;
+    outer_rectangle_changed(rectangle_in_terminal_);
+    force_placement_ = false;
     mark_content_dirty();
   }
   void stage() override { log_.push_back(name_ + ".stage"); }
   void touch() override { log_.push_back(name_ + ".touch"); }
+#if CW_DEBUG
+  // A fake window has no ncurses window: its cached rectangle is the real one, if it was placed.
+  Rectangle ncurses_outer_rectangle() const override { return outer_rectangle_valid_ ? outer_rectangle() : Rectangle{}; }
+#endif
   void focus_changed(bool focused) override { log_.push_back(name_ + (focused ? ".focus" : ".unfocus")); }
   TuiInputOutcome handle_key(InputEvent const&) override
   {
@@ -107,6 +125,7 @@ class FakeWindow final : public TuiWindowBase
 
   std::string const name_;
   Log& log_;
+  Rectangle const rectangle_in_terminal_;       // The rectangle that place_in_terminal gives this window.
 };
 
 // Return an event for `key` with the pointer at 1-based `row` and `column` (0 means no position).
@@ -191,7 +210,8 @@ void test_frame_requests()
 }
 
 // Verify the phases of a frame: first render dirty windows, then stage in z-order (registration order within a layer),
-// whichever window has the focus. Also verify that a window that was not placed yet is not staged.
+// whichever window has the focus. Also verify that a window that was not placed yet is asked to place itself, once,
+// and is not staged while it is not placed.
 void test_frame_renders_then_stages_in_z_order()
 {
   Log log;
@@ -206,8 +226,8 @@ void test_frame_renders_then_stages_in_z_order()
   unplaced.show();
   manager.set_default_focus(composer);
   manager.stage_frame();
-  expect(log == Log{"composer.focus", "transcript.touch", "transcript.stage", "composer.touch", "composer.stage", "dock.touch", "dock.stage"},
-         "the first frame must touch and stage every shown, placed window in z-order: got " + join(log));
+  expect(log == Log{"composer.focus", "unplaced.place", "transcript.touch", "transcript.stage", "composer.touch", "composer.stage", "dock.touch", "dock.stage"},
+         "the first frame must place the window that was not placed, then touch and stage every shown, placed window in z-order: got " + join(log));
 
   log.clear();
   dock.mark_needs_stage();
@@ -479,6 +499,89 @@ void test_input_routing()
          "a modal overlay must get no local position for clicks outside of it, and a local one inside");
 }
 
+// After a resize of the terminal every window in a column must be given its rectangle again, also when that did not change:
+// ncurses might have changed the size of its windows. A window that is hidden at that time gets it when it is shown.
+void test_terminal_resized_resizes_windows_in_columns()
+{
+  Log log;
+  int requests = 0;
+  TuiWindowManager manager([&]() { ++requests; });
+  FakeWindow screen("screen", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {24, 60}});
+  FakeWindow side("side", log, manager, TuiWindowPlacement::Tiled, {{0, 60}, {24, 20}});
+  std::size_t const main_column = manager.add_column();
+  std::size_t const side_column = manager.add_column();
+  manager.push_to_column(main_column, screen);
+  manager.push_to_column(side_column, side);
+  manager.set_column_area(main_column, {{0, 0}, {24, 60}});
+  manager.set_column_area(side_column, {{0, 60}, {24, 20}});
+  screen.show();
+  manager.stage_frame();
+
+  log.clear();
+  requests = 0;
+  manager.terminal_resized();
+  expect(requests == 1, "a resize of the terminal must request a frame");
+  manager.stage_frame();
+  expect(log == Log{"screen.resize", "screen.render", "screen.stage"} && is_at(screen, {{0, 0}, {24, 60}}),
+         "a window must be resized after a resize of the terminal, even if its rectangle did not change: got " + join(log));
+
+  log.clear();
+  side.show();
+  manager.stage_frame();
+  expect(log == Log{"side.resize", "side.render", "side.touch", "side.stage"} && is_at(side, {{0, 60}, {24, 20}}),
+         "a window that was hidden during a resize of the terminal must be resized when it is shown: got " + join(log));
+
+  log.clear();
+  side.hide();
+  side.show();
+  manager.stage_frame();
+  expect(log == Log{"side.touch", "side.stage"}, "a resize of the terminal must resize a window only once: got " + join(log));
+}
+
+// After a resize of the terminal every window that is not in a column must place itself again (see place_in_terminal),
+// in the first frame in which it is shown: also a suspended overlay, and a window that was hidden during the resize.
+void test_terminal_resized_places_windows_outside_columns()
+{
+  Log log;
+  TuiWindowManager manager(nullptr);
+  FakeWindow screen("screen", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {24, 80}});
+  FakeWindow dialog("dialog", log, manager, TuiWindowPlacement::Overlay, {{5, 10}, {6, 40}}, 10);
+  FakeWindow alert("alert", log, manager, TuiWindowPlacement::Overlay, {{8, 20}, {4, 30}}, 20);
+  FakeWindow help("help", log, manager, TuiWindowPlacement::Overlay, {{2, 2}, {10, 60}}, 5);
+  std::size_t const column = manager.add_column();
+  manager.push_to_column(column, screen);
+  manager.set_column_area(column, {{0, 0}, {24, 80}});
+  screen.show();
+  dialog.show();
+  alert.show();
+  manager.stage_frame();
+
+  log.clear();
+  manager.terminal_resized();
+  manager.stage_frame();
+  expect(log == Log{"dialog.place", "alert.place", "screen.resize", "screen.render", "alert.render", "screen.stage", "alert.touch", "alert.stage"},
+         "after a resize of the terminal the shown overlays, also the suspended one, must place themselves before anything is rendered: got " + join(log));
+  expect(is_at(dialog, {{5, 10}, {6, 40}}) && is_at(alert, {{8, 20}, {4, 30}}), "the overlays must be at the rectangle that they placed themselves at");
+
+  log.clear();
+  alert.hide();
+  manager.stage_frame();
+  expect(log == Log{"alert.unfocus", "dialog.focus", "dialog.render", "screen.touch", "screen.stage", "dialog.touch", "dialog.stage"},
+         "the suspended overlay must be shown at its place, without placing itself again: got " + join(log));
+
+  // `help` has a lower priority than `dialog`: it is suspended, but it is placed because it is shown.
+  log.clear();
+  help.show();
+  manager.stage_frame();
+  expect(log == Log{"help.place"}, "an overlay that was hidden during the resize of the terminal must place itself when it is shown: got " + join(log));
+
+  log.clear();
+  help.hide();
+  help.show();
+  manager.stage_frame();
+  expect(log.empty(), "a window must place itself only once after a resize of the terminal: got " + join(log));
+}
+
 } // namespace
 
 void run_tui_window_manager_tests()
@@ -490,6 +593,8 @@ void run_tui_window_manager_tests()
   test_overlay_stays_on_top_and_reexposes();
   test_column_layout();
   test_single_window_column();
+  test_terminal_resized_resizes_windows_in_columns();
+  test_terminal_resized_places_windows_outside_columns();
   test_preferred_height_change_relayouts_in_same_frame();
   test_input_routing();
 }

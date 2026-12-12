@@ -64,15 +64,15 @@ class Dock final : public TuiWindow
   }
 };
 
-// A centered modal overlay.
+// A centered modal overlay. It calculates its own rectangle when it is shown for the first time.
 class Modal final : public TuiWindow
 {
  public:
   static constexpr uint32_t height = 9;
   static constexpr uint32_t width = 56;
 
-  Modal(TuiWindowManager& manager, terminal::Position top_left, terminal::Rendition rendition, terminal::ColorPair border_color)
-      : TuiWindow(manager, TuiWindowPlacement::Overlay, 10, {height, width}, top_left, rendition,
+  Modal(TuiWindowManager& manager, terminal::Rendition rendition, terminal::ColorPair border_color)
+      : TuiWindow(manager, TuiWindowPlacement::Overlay, 10, rendition,
                   terminal::Border{terminal::Margin{.top = 1, .bottom = 1, .left = 2, .right = 2}, border_color})
   {
   }
@@ -80,6 +80,14 @@ class Modal final : public TuiWindow
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
+  uint32_t minimum_height() const override { return height; }
+  uint32_t preferred_height() const override { return height; }
+  terminal::columns_t calculate_width(terminal::Dimension UNUSED_ARG(terminal_size)) const override { return width; }
+  terminal::Position calculate_top_left(terminal::Dimension terminal_size, terminal::Dimension window_size) const override
+  {
+    return {(terminal_size.height() - window_size.height()) / 2, (terminal_size.width() - window_size.width()) / 2};
+  }
+
   void render() override
   {
     erase();
@@ -113,8 +121,7 @@ struct Screen
         transcript(manager, width, {bottom, screen_margin.left}, terminal::Rendition{context.create_color_pair(0xb0b0b0, tui_background)}),
         composer(manager, width, {bottom, screen_margin.left}, 0xeeeeee, 0x1e1e1e, tui_background),
         dock(manager, width, terminal::Rendition{context.create_color_pair(0xffffff, 0x2a1e1e)}, context.create_color_pair(0xffff00, 0x2a1e1e)),
-        modal(manager, {(context.rows() - Modal::height) / 2, (context.cols() - Modal::width) / 2},
-              terminal::Rendition{context.create_color_pair(0xffffff, 0x1e2a3a)}, context.create_color_pair(0x56b6c2, 0x1e2a3a))
+        modal(manager, terminal::Rendition{context.create_color_pair(0xffffff, 0x1e2a3a)}, context.create_color_pair(0x56b6c2, 0x1e2a3a))
   {
     // Keep the end of the composer content, where its cursor is, in view.
     composer.set_scroll_position(terminal::ScrollPosition::end);

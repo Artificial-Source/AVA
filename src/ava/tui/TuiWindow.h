@@ -16,12 +16,25 @@ namespace ava::tui {
 // ncurses window(s) by new ones, and its content is rendered again.
 class TuiWindow : public TuiWindowBase, public terminal::Window
 {
+ private:
+  uint32_t const window_height_;        // The height that this TuiWindow was created with. This is the desired height.
+                                        // 0 for a window constructed without a size, which must override minimum_height and preferred_height.
+
  public:
   // Register a not yet shown window with `manager`, in z-order layer `placement`, optionally modal with `modal_priority`;
   // and create its ncurses window(s) with outer dimension `size` at screen position `pos`, cleared with `rendition`
   // and surrounded by `border`.
   TuiWindow(TuiWindowManager& manager, TuiWindowPlacement placement, std::optional<int> modal_priority, terminal::Dimension size, terminal::Position pos,
             terminal::Rendition rendition, terminal::Border const& border = {});
+
+  // Register a not yet shown window with `manager`, in z-order layer `placement`, optionally modal with `modal_priority`,
+  // whose size and position are not known yet: its ncurses window(s) are created by the first resize_to or place_in_terminal,
+  // cleared with `rendition` and surrounded by `border`.
+  //
+  // Only for windows that are not in a column. The derived class must override minimum_height, preferred_height,
+  // calculate_width and calculate_top_left.
+  TuiWindow(TuiWindowManager& manager, TuiWindowPlacement placement, std::optional<int> modal_priority, terminal::Rendition rendition,
+            terminal::Border const& border = {});
 
   // Move this window so that the top-left of its outer window is at `outer_top_left`, and stage it in the next frame.
   //
@@ -46,9 +59,18 @@ class TuiWindow : public TuiWindowBase, public terminal::Window
   void touch() override final;
   // Move the window to `outer_top_left` (see place).
   void move_to(terminal::Position outer_top_left) override final { place(outer_top_left); }
+  // Implementation of TuiWindowBase::place_in_terminal: resize_to the rectangle of calculate_width, preferred_height and calculate_top_left.
+  void place_in_terminal() override final;
+#if CW_DEBUG
+  // Implementation of TuiWindowBase::ncurses_outer_rectangle: the ncurses windows do not exist before the first resize_to.
+  terminal::Rectangle ncurses_outer_rectangle() const override final
+  {
+    return is_created() ? terminal::Rectangle{outer_window().getbegyx(), outer_window().getmaxyx()} : terminal::Rectangle{};
+  }
+#endif
 
  protected:
-  // Replace the ncurses window(s) by new ones that cover `outer_rectangle`, and mark the content dirty: everything must be drawn again.
+  // (Re)create the ncurses window(s) so that they cover `outer_rectangle`, and mark the content dirty: everything must be drawn again.
   // A derived class that keeps state about what it drew into the old window must override this, and call this function.
   void resize_to(terminal::Rectangle outer_rectangle) override;
 

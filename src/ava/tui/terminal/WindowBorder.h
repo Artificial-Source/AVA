@@ -12,9 +12,9 @@ class WindowBorder
  public:
   struct DelayedInitializationData
   {
-    columns_t window_width_;
-    Position window_bottom_left_;
-    Rendition rendition_;
+    columns_t window_width_;            // The width of the outer window; 0 while that is not known yet (see WindowBorder(Rendition, Border const&)).
+    Position window_bottom_left_;       // The bottom-left corner of the outer window; only meaningful when window_width_ is not 0.
+    Rendition rendition_;               // The rendition that a newly created outer window is cleared with.
 
     // Construct a DelayedInitializationData object that won't be used.
     DelayedInitializationData() : rendition_{{}} {}
@@ -25,11 +25,11 @@ class WindowBorder
   };
 
  protected:
-  DelayedInitializationData data_;      // Data used to construct outer_window_ once set_height is being called.
+  DelayedInitializationData data_;      // Data used to create outer_window_ (by set_height, or by Window::recreate).
   BasicWindow outer_window_;            // The margin-inclusive parent, or an empty wrapper when the margin is empty.
   Border border_;                       // The immutable (except for the lhs color) border and margin configuration.
   bool need_border_stage_ = false;      // True iff the outer window (with the border) must be staged before the writable area.
-  bool placed_ = false;                 // True iff the outer window was created.
+  bool created_ = false;                // True iff the outer window was created; it is never destroyed afterwards (only replaced).
 
  protected:
   // Construct a Window of `size` at screen position `pos`, using the immutable margin and styling in `border`.
@@ -43,6 +43,11 @@ class WindowBorder
   // Construct a WindowBorder for Window with width `window_width` and its bottom-left corner at `window_bottom_left`.
   // `rendition` and `border` as above. The outer_window_ is not created yet. Call set_height to (re)create outer_window_.
   WindowBorder(uint32_t window_width, Position window_bottom_left, Rendition rendition, Border const& border);
+
+  // Construct a WindowBorder whose width and position are not known yet, for a window that calculates those itself
+  // (a modal overlay). `rendition` and `border` as above. The outer_window_ is not created yet: set the width first
+  // (data_.window_width_ is 0 until then), then call set_height (or Window::recreate) to create outer_window_.
+  WindowBorder(Rendition rendition, Border const& border);
 
   WindowBorder(WindowBorder const&) = delete;
   WindowBorder& operator=(WindowBorder const&) = delete;
@@ -64,13 +69,18 @@ class WindowBorder
   // Same as above, but also move the bottom-left corner to `window_bottom_left`, in one step.
   void set_height(uint32_t window_height, Position window_bottom_left);
 
-  // Return true iff the outer window exists: always true for the size-and-position constructor, otherwise after the first set_height.
-  bool is_placed() const { return placed_; }
-
   // Update the color of the left-hand-side of the border, and redraw the border.
   void change_lhs_border_color_pair(ColorPair lhs_border_color_pair);
 
+ public:
   // Accessors.
+
+  // Return true iff the outer window exists: always true for the size-and-position constructor, otherwise after the first
+  // set_height (or Window::recreate). Once true it stays true.
+  //
+  // This says nothing about whether the window is at the right place: after a resize of the terminal ncurses might have
+  // moved or resized it.
+  bool is_created() const { return created_; }
 
   Border const& border() const { return border_; }
 

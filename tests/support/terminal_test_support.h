@@ -18,7 +18,7 @@ struct TestWindowPad : public ava::tui::terminal::WindowPad
   using ava::tui::terminal::WindowPad::generate_surface;
   using ava::tui::terminal::WindowPad::preferred_window_height;
   using ava::tui::terminal::WindowPad::WindowPad;
-  using WindowBorder::is_placed;
+  using WindowBorder::is_created;
   using WindowBorder::set_height;
 
   // Return the ncurses pad, for example to move its cursor.

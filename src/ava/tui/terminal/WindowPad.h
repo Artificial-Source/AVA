@@ -31,6 +31,10 @@ class WindowPad : public WindowBorder, public Pad
  public:
   WindowPad(columns_t window_width, Position window_bottom_left, Rendition rendition, Border border);
 
+  // Construct a WindowPad whose width and position are not known yet (see WindowBorder(Rendition, Border const&)):
+  // call set_window_width before the first generate_surface.
+  WindowPad(Rendition rendition, Border border);
+
   // Regenerate the grapheme surface from the current content and let the height of the window follow from it,
   // up to `maximum_window_height` rows (margin included). The first call creates the outer window.
   void generate(bool has_cursor, bool blank_line_between_block_rows, uint32_t maximum_window_height)
@@ -42,7 +46,7 @@ class WindowPad : public WindowBorder, public Pad
     build_pad();
   }
 
-  // Return the margin-inclusive outer window; it exists after the first set_height (see is_placed).
+  // Return the margin-inclusive outer window; it exists after the first set_height (see is_created).
   BasicWindow const& outer_window() const { return outer_window_; }
   BasicWindow& outer_window() { return outer_window_; }
 
@@ -113,7 +117,8 @@ class WindowPad : public WindowBorder, public Pad
   uint32_t pad_viewport_capacity() const;
 
  public:
-  // Only TuiWindowPad::regenerate may call this function: it follows it with generate_surface and TuiWindowPad::place.
+  // Only TuiWindowPad may call this function: from regenerate, which follows it with generate_surface and TuiWindowPad::place,
+  // or from place_in_terminal, which marks the content dirty so that the next render() calls regenerate.
   //
   // Change the width of the window to `window_width` the next time generate_surface is called.
   //

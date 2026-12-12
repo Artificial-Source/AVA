@@ -169,6 +169,7 @@ RuntimePresentationState::RuntimePresentationState(TuiFrontEnd& frontend, std::s
       sidebar_{.todos = frontend.read_committed_todos(), .mode = snapshot_.mode, .version = frontend.options().app_version}
 {
   snapshot_.session_id = frontend.read_committed_session_id();
+  sidebar_todos_changed();
 }
 
 void RuntimePresentationState::refresh_prompt_metadata()
@@ -218,7 +219,10 @@ void RuntimePresentationState::apply_boundary_data(BoundaryReads reads)
   if (reads.catalog)
     apply_catalog_delivery(std::move(*reads.catalog));
   if (reads.todos)
+  {
     sidebar_.todos = std::move(*reads.todos);
+    sidebar_todos_changed();
+  }
 }
 
 void RuntimePresentationState::refresh_after_backend_action()
@@ -293,6 +297,9 @@ void RuntimePresentationState::reset_session_projection(bool close_overview)
   // Expanded overview is process-local presentation; close on session switch.
   if (close_overview)
     snapshot_.startup_overview.reset();
+  frontend_.window_manager().set_open(TuiOpenElement::CommandOutput | TuiOpenElement::PermissionPrompt | TuiOpenElement::DockedQuestion |
+                                          TuiOpenElement::ModalQuestion | TuiOpenElement::SidebarDrawer,
+                                      false);
 }
 
 void reset_session_sidebar(SidebarSnapshot& sidebar)
@@ -306,6 +313,9 @@ void reset_session_sidebar(SidebarSnapshot& sidebar)
 void RuntimePresentationState::finish_session_transition(std::string committed_session_id)
 {
   reset_session_sidebar(sidebar_);
+  sidebar_activity_changed();
+  sidebar_modified_files_changed();
+  sidebar_todos_changed();
   snapshot_.session_id = std::move(committed_session_id);
   content_change_wakeup_.notify();
 }
@@ -369,6 +379,7 @@ void RuntimePresentationState::publish_selector_rows(std::size_t first_changed, 
 void RuntimePresentationState::publish_permission_prompt(std::optional<PermissionPromptView> prompt)
 {
   snapshot_.permission_prompt = std::move(prompt);
+  frontend_.window_manager().set_open(TuiOpenElement::PermissionPrompt, snapshot_.permission_prompt.has_value());
 }
 void RuntimePresentationState::publish_permission_input(PermissionPromptChoice choice, bool guidance, std::string text)
 {
@@ -381,6 +392,11 @@ void RuntimePresentationState::publish_permission_input(PermissionPromptChoice c
 void RuntimePresentationState::publish_question_prompt(std::optional<QuestionPromptView> prompt)
 {
   snapshot_.question_prompt = std::move(prompt);
+  // A question is either docked or modal: close the other bit, in case a docked question was replaced by a modal one or vice versa.
+  TuiWindowManager& window_manager = frontend_.window_manager();
+  window_manager.set_open(TuiOpenElement::DockedQuestion | TuiOpenElement::ModalQuestion, false);
+  if (snapshot_.question_prompt)
+    window_manager.set_open(snapshot_.question_prompt->modal ? TuiOpenElement::ModalQuestion : TuiOpenElement::DockedQuestion, true);
 }
 void RuntimePresentationState::publish_question_input(std::size_t selected, std::vector<QuestionPromptOptionView> options, std::string text)
 {
@@ -393,10 +409,12 @@ void RuntimePresentationState::publish_question_input(std::size_t selected, std:
 void RuntimePresentationState::publish_plugin_dock(std::optional<TuiPluginUiDockView> dock)
 {
   snapshot_.plugin_ui_dock = std::move(dock);
+  frontend_.window_manager().set_open(TuiOpenElement::PluginUiDock, snapshot_.plugin_ui_dock.has_value());
 }
 void RuntimePresentationState::publish_plugin_modal(std::optional<TuiPluginUiModalView> modal)
 {
   snapshot_.plugin_ui_modal = std::move(modal);
+  frontend_.window_manager().set_open(TuiOpenElement::PluginUiModal, snapshot_.plugin_ui_modal.has_value());
 }
 
 bool RuntimePresentationState::clear_plugin_surface(std::optional<TuiPluginUiBinding> const& binding)
@@ -423,6 +441,7 @@ void RuntimePresentationState::publish_plugin_selection(std::size_t selected)
 void RuntimePresentationState::publish_subagent_inspector(std::optional<SubagentInspectorView> inspector)
 {
   snapshot_.subagent_inspector = std::move(inspector);
+  frontend_.window_manager().set_open(TuiOpenElement::SubagentInspector, snapshot_.subagent_inspector.has_value());
 }
 void RuntimePresentationState::publish_mermaid(std::shared_ptr<detail::MermaidTranscriptProjection const> projection)
 {
@@ -457,10 +476,12 @@ void RuntimePresentationState::publish_sidebar_drawer(bool visible, std::size_t 
 {
   snapshot_.sidebar_drawer_visible = visible;
   snapshot_.sidebar_drawer_scroll_offset = offset;
+  frontend_.window_manager().set_open(TuiOpenElement::SidebarDrawer, visible);
 }
 void RuntimePresentationState::publish_command_output(std::optional<CommandOutputView> output)
 {
   snapshot_.command_output = std::move(output);
+  frontend_.window_manager().set_open(TuiOpenElement::CommandOutput, snapshot_.command_output.has_value());
 }
 void RuntimePresentationState::publish_command_output_scroll(std::size_t offset)
 {
@@ -476,6 +497,8 @@ void RuntimePresentationState::publish_local_completion(std::string_view submitt
                                                         bool record_tools)
 {
   settle_local_command_completion(snapshot_, submitted, std::move(output), std::move(tools), record_tools);
+  // This opens the command output, or closes it when there is nothing to show.
+  frontend_.window_manager().set_open(TuiOpenElement::CommandOutput, snapshot_.command_output.has_value());
 }
 void RuntimePresentationState::clear_input_feedback()
 {
@@ -602,17 +625,23 @@ std::optional<std::size_t> RuntimePresentationState::toggle_latest_thinking_deta
 }
 void RuntimePresentationState::publish_run_frame(bool processing, std::optional<std::size_t> frame, std::optional<std::string> status) noexcept
 {
+  bool const run_ended = snapshot_.processing && !processing;
   snapshot_.processing = processing;
   if (frame)
     snapshot_.spinner_frame = *frame;
   if (status)
     snapshot_.status = std::move(*status);
+  // The end of the run releases a RunningActivity that was held (see sidebar_activity_changed).
+  if (run_ended)
+    sidebar_activity_changed();
 }
 void RuntimePresentationState::publish_run_progress(TuiEventState const& state)
 {
   snapshot_.queued_messages = state.queued_messages;
   sidebar_.activity = state.activity;
+  sidebar_activity_changed();
   sidebar_.todos = state.todos;
+  sidebar_todos_changed();
   merge_modified_files(state.modified_files);
 }
 void RuntimePresentationState::publish_run_summary(TuiEventState const& state, std::vector<ToolTimelineItem> const& tools)
@@ -620,9 +649,15 @@ void RuntimePresentationState::publish_run_summary(TuiEventState const& state, s
   // A final command result can omit these facts. Empty final values preserve the
   // prior display, unlike an empty live update that replaces the current facts.
   if (!state.activity.empty())
+  {
     sidebar_.activity = state.activity;
+    sidebar_activity_changed();
+  }
   if (!state.todos.empty())
+  {
     sidebar_.todos = state.todos;
+    sidebar_todos_changed();
+  }
   auto files = state.modified_files;
   for (auto const& tool : tools)
     for (auto const& path : tool.changed_paths)
@@ -637,7 +672,37 @@ void RuntimePresentationState::merge_modified_files(std::vector<SidebarModifiedF
   constexpr std::size_t maximum = 50;
   if (sidebar_.modified_files.size() > maximum)
     sidebar_.modified_files.erase(sidebar_.modified_files.begin(), sidebar_.modified_files.end() - maximum);
+  sidebar_modified_files_changed();
 }
+
+// During a run there are moments without a running activity, for example between the result of a tool call and the next
+// output of the model. RunningActivity is not cleared then: that would hide and show the side rail, and change the width
+// of the main column, around every tool call.
+void RuntimePresentationState::sidebar_activity_changed()
+{
+  if (sidebar_has_running_activity(sidebar_))
+    set_actionable(TuiActionableElement::RunningActivity, true);
+  else if (!snapshot_.processing)
+    set_actionable(TuiActionableElement::RunningActivity, false);
+}
+
+void RuntimePresentationState::sidebar_modified_files_changed()
+{
+  set_actionable(TuiActionableElement::ModifiedFiles, !sidebar_.modified_files.empty());
+}
+
+void RuntimePresentationState::sidebar_todos_changed()
+{
+  set_actionable(TuiActionableElement::ActiveTodos, sidebar_has_active_todos(sidebar_));
+}
+
+void RuntimePresentationState::set_actionable(TuiActionableElement elements, bool actionable)
+{
+  TuiWindowManager& window_manager = frontend_.window_manager();
+  window_manager.set_actionable(elements, actionable);
+  snapshot_.actionable_elements = window_manager.actionable_elements();
+}
+
 void RuntimePresentationState::publish_activity_item(SidebarActivityItem item)
 {
   auto existing = std::ranges::find_if(sidebar_.activity, [&](auto const& activity) { return activity.id == item.id; });
@@ -645,6 +710,7 @@ void RuntimePresentationState::publish_activity_item(SidebarActivityItem item)
     sidebar_.activity.push_back(std::move(item));
   else
     *existing = std::move(item);
+  sidebar_activity_changed();
 }
 void RuntimePresentationState::settle_responding_activity(ToolTimelineStatus status, std::string detail)
 {
@@ -653,6 +719,7 @@ void RuntimePresentationState::settle_responding_activity(ToolTimelineStatus sta
     return;
   item->status = status;
   item->detail = std::move(detail);
+  sidebar_activity_changed();
 }
 
 void RuntimePresentationState::publish_reasoning_feedback(std::string feedback)
@@ -662,10 +729,12 @@ void RuntimePresentationState::publish_reasoning_feedback(std::string feedback)
 void RuntimePresentationState::publish_local_output(std::string_view submitted, std::vector<std::string> output, std::vector<ToolTimelineItem> tools)
 {
   open_command_output(snapshot_, submitted, std::move(output), std::move(tools));
+  frontend_.window_manager().set_open(TuiOpenElement::CommandOutput, true);
 }
 void RuntimePresentationState::publish_local_error(std::string_view submitted, std::string error)
 {
   open_command_error(snapshot_, submitted, std::move(error));
+  frontend_.window_manager().set_open(TuiOpenElement::CommandOutput, true);
 }
 void RuntimePresentationState::invalidate_transcript_layout()
 {

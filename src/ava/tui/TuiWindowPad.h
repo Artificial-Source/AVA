@@ -17,12 +17,24 @@ namespace ava::tui {
 // The window has no screen position until the first regenerate or place.
 class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
 {
+ private:
+  bool const calculates_its_rectangle_;         // Constructed without a width and position (a modal overlay): gets its width from
+                                                // calculate_width and its position from calculate_top_left (see regenerate).
+
  public:
   // Register a not yet shown window with `manager`, in z-order layer `placement`, optionally modal with `modal_priority`;
   // for a pad window of `window_width` columns with its bottom-left corner at `window_bottom_left`,
   // a background of `rendition` and surrounded by `border`.
   TuiWindowPad(TuiWindowManager& manager, TuiWindowPlacement placement, std::optional<int> modal_priority, terminal::columns_t window_width,
                terminal::Position window_bottom_left, terminal::Rendition rendition, terminal::Border border);
+
+  // Register a not yet shown modal overlay with `manager`, in z-order layer `placement`, with `modal_priority`, whose
+  // width and position are not known yet; with a background of `rendition` and surrounded by `border`.
+  //
+  // Only for windows that are not in a column. The derived class must override calculate_width and calculate_top_left:
+  // the window calculates its rectangle each time it is placed (see place_in_terminal and regenerate).
+  TuiWindowPad(TuiWindowManager& manager, TuiWindowPlacement placement, std::optional<int> modal_priority, terminal::Rendition rendition,
+               terminal::Border border);
 
   // Show the part of the pad selected by `scroll_position` from the next frame on; only stages, nothing is rendered.
   void scroll_to(terminal::ScrollPosition scroll_position);
@@ -40,7 +52,8 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
   //
   // In a column the window keeps the rectangle that the layout of its column gave it, or takes the one that resize_to
   // left to this function; if the preferred height changed, the column is laid out again (see preferred_height_changed).
-  // Otherwise the window keeps its width and bottom-left corner and gets its preferred height.
+  // Otherwise the window gets its preferred height and keeps its width and bottom-left corner, or, if it was constructed
+  // without a width and position, gets the top-left corner that calculate_top_left returns for that height.
   void regenerate(bool has_cursor, bool blank_line_between_block_rows);
 
   // Implementation of TuiWindowBase::preferred_height: the height of the window that shows all content, but at most
@@ -49,6 +62,10 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
 
   // Update the cached outer rectangle after the window was created, moved or resized.
   void sync_outer_rectangle();
+
+ private:
+  // Give pad_ a placeholder until the first regenerate builds the real pad (see input_window).
+  void create_placeholder_pad();
 
  private:
   // Implementation of TuiWindowBase::minimum_height: the margin plus one row of viewport.
@@ -61,6 +78,19 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
   void stage() override final;
   // Touch the outer window and the pad.
   void touch() override;
+#if CW_DEBUG
+  // For debugging purposes.
+  bool debug_is_pad() const override { return true; }
+
+  // Implementation of TuiWindowBase::ncurses_outer_rectangle: the outer window does not exist before the window was placed.
+  terminal::Rectangle ncurses_outer_rectangle() const override final
+  {
+    return is_created() ? terminal::Rectangle{outer_window().getbegyx(), outer_window().getmaxyx()} : terminal::Rectangle{};
+  }
+#endif
+  // Implementation of TuiWindowBase::place_in_terminal: a window that calculates its own rectangle takes the width of
+  // calculate_width; regenerate, called by the render() that follows in the same frame, places it.
+  void place_in_terminal() override final;
   // Move the window to `outer_top_left`, keeping its height; the pad itself is not regenerated.
   void move_to(terminal::Position outer_top_left) override;
   // Give the window `outer_rectangle`. If only the height changes and the pad has enough rows, only the viewport on the
@@ -77,6 +107,10 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
   std::optional<terminal::Rectangle> pending_rectangle_;        // The rectangle that resize_to left to regenerate, if any.
 
  public:
+#if CW_DEBUG
+  bool has_pending_rectangle() const { return static_cast<bool>(pending_rectangle_); }
+#endif
+
   AVA_DEBUG_PRINT_MEMBERS_ON
 };
 

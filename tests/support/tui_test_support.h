@@ -12,6 +12,7 @@
 #include "ava/session/session_store.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -205,6 +206,13 @@ struct ScopedTerminalCapabilityProfile
                                     ava::tui::detail::TranscriptLayoutCache& transcript_cache, ava::tui::detail::ScreenRowCache& screen_cache);
 // Draw every row of `snapshot` into stdscr, as above, starting with empty caches.
 [[nodiscard]] bool draw_into_stdscr(ava::tui::ComposerSnapshot const& snapshot);
+
+// Return the text of every row of `window`, as UTF-8 and including trailing spaces.
+[[nodiscard]] std::vector<std::string> window_lines(ava::tui::terminal::BasicWindow const& window);
+// Let a TuiSideRail of `height` rows render `sidebar` and the session data of `frontend`, and return the text of its rows (see window_lines).
+//
+// The terminal is not updated. Must be called by the TUI thread, outside of a frame.
+[[nodiscard]] std::vector<std::string> side_rail_lines(ava::tui::TuiFrontEnd& frontend, ava::tui::SidebarSnapshot sidebar, std::uint32_t height);
 
 std::vector<ava::tui::SlashCommandItem> const& standard_slash_commands();
 ava::tui::SlashCommandItem const* find_slash_command_item(std::vector<ava::tui::SlashCommandItem> const& items, std::string_view command);

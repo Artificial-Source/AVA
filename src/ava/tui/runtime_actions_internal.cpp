@@ -40,7 +40,8 @@ namespace {
 void resume_terminal_after_handoff(terminal::Context& terminal_context)
 {
   // The size of the terminal may have changed during the handoff.
-  refresh_geometry_from_kernel();
+  if (refresh_geometry_from_kernel())
+    core::Application::tui_frontend().window_manager().terminal_resized();
   terminal_context.restore_terminal_after_handoff();
   runtime_input::queue_buffered_keyboard_input();
 }

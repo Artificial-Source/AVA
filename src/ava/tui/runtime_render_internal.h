@@ -5,6 +5,7 @@
 #include "ava/tui/Composer.h"
 #include "ava/tui/TranscriptScrollbar.h"
 #include "ava/tui/TranscriptView.h"
+#include "ava/tui/TuiSideRail.h"
 #include "ava/tui/TuiTimer.h"
 #include "ava/tui/TuiWindow.h"
 #include "ava/tui/composer_internal.h"
@@ -306,19 +307,21 @@ class RuntimeRenderer final
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
-  //FIXME: ScreenWindow is a temporary stand-in for all of the screen. The plan is to take the regions of the screen out of
-  // it one at a time, bottom-up, each becoming its own TuiWindowBase in a column of TuiFrontEnd::window_manager_ (first ComposerArea with
-  // the status line in its bottom margin, then the docks and prompts, then the transcript; the overlays as Overlay windows),
+  //FIXME: ScreenWindow is a temporary stand-in for all of the screen that has no window of its own yet. The plan is to take the regions of
+  // the screen out of it one at a time, each becoming its own TuiWindowBase in a column of TuiFrontEnd::window_manager_. The side rail
+  // was the first (TuiSideRail). The rest follows bottom-up (first ComposerArea with the status line in its bottom margin, then
+  // the docks and prompts, then the transcript; the overlays as Overlay windows),
   // with ScreenWindow as the top-most window of that column that gets the remaining rows, while draw_screen_cells stops
   // drawing the regions that were taken out. The request_render() calls for a region that was taken out become
   // mark_content_dirty() or mark_needs_stage() on its window; request_render() and ScreenWindow shrink until they are gone.
   // frame_scheduler_ and the paint failure handling do not belong in RuntimeRenderer: windows like ComposerArea have nothing
   // to do with the transcript layout caches of the renderer. Move them to TuiFrontEnd too, next to its window_manager_, once
-  // ScreenWindow is no longer the only real window.
+  // most of the screen was taken out of ScreenWindow.
   //
   // ScreenWindow
   //
-  // The whole terminal as one window of TuiFrontEnd::window_manager_, while the regions of the screen are not windows of their own yet.
+  // Everything on the screen except the side rail, as one window of TuiFrontEnd::window_manager_, while the regions of the screen are not
+  // windows of their own yet.
   // render() draws the rows of the full frame that changed into its writable area (see draw_frame_cells); write_direct_output()
   // writes its OSC sequences and terminal graphics after the doupdate, and commits the frame to screen_row_cache_.
   class ScreenWindow final : public TuiWindow
@@ -354,7 +357,8 @@ class RuntimeRenderer final
   // TUI thread, from ScreenWindow::render: update geometry, sidebar, and output count; choose live or frozen layout
   // (see freeze_transcript_layout_); prepare selection highlights; then draw the changed rows of the full frame into `window`.
   [[nodiscard]] detail::DrawnScreen draw_frame_cells(terminal::BasicWindow& window);
-  // TUI thread: give the columns of TuiFrontEnd::window_manager_ their part of the terminal. Only requests a frame when that changed.
+  // TUI thread: show or hide the side rail (see TuiSideRail::should_display), and give the columns of TuiFrontEnd::window_manager_
+  // their part of the terminal. Only requests a frame when something changed.
   void lay_out_columns();
   // TUI thread: paint a frame through TuiFrontEnd::window_manager_ with the given transcript freezing, and record the result.
   // A failed paint calls stop_after_paint_failure. Returns true iff the paint succeeded.
@@ -399,10 +403,15 @@ class RuntimeRenderer final
   bool pending_thaw_ = false;
   // Whether the frame that is being painted keeps a compatible frozen transcript layout; set by paint_frame.
   bool freeze_transcript_layout_ = false;
-  // The column of TuiFrontEnd::window_manager_ with screen_window_; currently the only column, which gets the whole terminal.
+  // The column of TuiFrontEnd::window_manager_ with screen_window_; gets the part of the terminal that is not used by side_rail_column_.
   std::size_t const main_column_;
-  // The window that draws the whole screen; registered with TuiFrontEnd::window_manager_, which requests its frames from frame_scheduler_.
+  // The column of TuiFrontEnd::window_manager_ with side_rail_: the right-most TuiSideRail::width columns of the terminal.
+  // Its area is not updated while the side rail is hidden.
+  std::size_t const side_rail_column_;
+  // The window that draws everything but the side rail; registered with TuiFrontEnd::window_manager_, which requests its frames from frame_scheduler_.
   ScreenWindow screen_window_;
+  // The side rail, shown and hidden by lay_out_columns.
+  TuiSideRail side_rail_;
   // The scrollbar of the transcript; publishes into presentation_ and requests frames through screen_window_.
   TranscriptScrollbar scrollbar_;
   // Whether `show` (true) or `hide` (false) was called last on scrollbar_. While true, scrollbar_timer_ is running.

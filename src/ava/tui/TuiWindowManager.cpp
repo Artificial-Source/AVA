@@ -11,6 +11,9 @@
 #include <utility>
 #include <vector>
 #include "debug.h"
+#if CWDEBUG
+#include "TuiWindowPad.h"
+#endif
 
 namespace ava::tui {
 namespace {
@@ -69,9 +72,9 @@ void TuiWindowManager::remove(TuiWindowBase& window)
   std::erase(windows_, &window);
   if (window.column_)
   {
-    std::erase(columns_[*window.column_].windows, &window);
-    // A window was removed from a column.
-    columns_[*window.column_].needs_layout = true;
+    // Remove the window from its column and request a relayout of that column.
+    columns_[*window.column_].remove(window);
+    columns_[*window.column_].request_layout();
   }
   if (default_focus_ == &window)
     default_focus_ = nullptr;
@@ -84,6 +87,22 @@ void TuiWindowManager::remove(TuiWindowBase& window)
   // The other windows of its column might move into its place.
   if (window.shown_ && window.column_)
     need_frame();
+}
+
+void TuiWindowManager::set_open(TuiOpenElement elements, bool open)
+{
+  if (open)
+    open_elements_ |= elements;
+  else
+    open_elements_ &= ~elements;
+}
+
+void TuiWindowManager::set_actionable(TuiActionableElement elements, bool actionable)
+{
+  if (actionable)
+    actionable_elements_ |= elements;
+  else
+    actionable_elements_ &= ~elements;
 }
 
 void TuiWindowManager::set_default_focus(TuiWindowBase& window)
@@ -107,11 +126,26 @@ void TuiWindowManager::set_column_area(std::size_t column, terminal::Rectangle a
 {
   // Pass an index returned by add_column.
   ASSERT(column < columns_.size());
-  if (columns_[column].area == area)
+  if (columns_[column].area() == area)
     return;
-  columns_[column].area = area;
+  columns_[column].set_area(area);
   // The height or width or a column changed.
-  columns_[column].needs_layout = true;
+  columns_[column].request_layout();
+  need_frame();
+}
+
+// Hidden windows are included: ncurses resized their windows too, and they must be placed again when they are shown.
+void TuiWindowManager::terminal_resized()
+{
+  for (TuiWindowBase* window : windows_)
+  {
+    window->force_placement_ = true;
+    window->outer_rectangle_valid_ = false;
+  }
+  for (Column& column : columns_)
+    column.request_layout();
+  // The windows that are not in a column are placed by stage_frame.
+  has_windows_to_place_ = true;
   need_frame();
 }
 
@@ -126,9 +160,9 @@ void TuiWindowManager::push_to_column(std::size_t column, TuiWindowBase& window)
   // Do not change columns from within render() or stage(): stage_frame is iterating over them.
   ASSERT(!in_frame_);
   window.column_ = column;
-  columns_[column].windows.push_back(&window);
-  // A window was added to a column.
-  columns_[column].needs_layout = true;
+  // Add the window to a column and request a relayout of that column.
+  columns_[column].add(window);
+  columns_[column].request_layout();
   if (window.shown_)
     need_frame();
 }
@@ -142,12 +176,18 @@ void TuiWindowManager::window_needs_frame(TuiWindowBase const& window)
 
 void TuiWindowManager::window_shown_or_hidden(TuiWindowBase& window)
 {
+  // Do not call show() or hide() while a frame is being painted, for example from a render(): which windows are shown
+  // is decided before the frame (see stage_frame). Show or hide the window from the code that requests the frame instead.
+  ASSERT(!in_frame_);
+  // A window that is not in a column and was never placed, or was hidden during a resize of the terminal, is placed by stage_frame.
+  if (window.shown_ && !window.column_ && !window.outer_rectangle_valid_)
+    has_windows_to_place_ = true;
   update_focus_and_overlay();
   // The other windows of a column make room for, or take the room of, a window of that column in the next layout.
   if (window.column_)
   {
     // A window was added to or removed from a column (by changing its visibility).
-    columns_[*window.column_].needs_layout = true;
+    columns_[*window.column_].request_layout();
   }
   need_frame();
 }
@@ -157,7 +197,7 @@ void TuiWindowManager::window_preferred_height_changed(TuiWindowBase const& wind
   // A hidden window is laid out again when it is shown.
   if (!window.shown_ || !window.column_)
     return;
-  columns_[*window.column_].needs_layout = true;
+  columns_[*window.column_].request_layout();
   need_frame();
 }
 
@@ -171,14 +211,14 @@ void TuiWindowManager::window_rectangle_changed()
 // Called by apply_column_layout.
 std::vector<uint32_t> TuiWindowManager::layout_column(Column const& column) const
 {
-  std::vector<uint32_t> heights(column.windows.size(), 0);
-  std::vector<bool> too_large(column.windows.size(), false);
+  std::vector<uint32_t> heights(column.number_of_windows(), 0);
+  std::vector<bool> too_large(column.number_of_windows(), false);
 
   // Run over all shown windows in the column, bottom to top.
-  uint32_t available_height = column.area.size().height();
-  for (std::size_t i = 0; i < column.windows.size(); ++i)
+  uint32_t available_height = column.area().size().height();
+  for (std::size_t i = 0; i < column.number_of_windows(); ++i)
   {
-    TuiWindowBase* window = column.windows[i];
+    TuiWindowBase* window = column.window(i);
     if (!window->shown_)
       continue;
     // If we run out of space then do not show the top window(s).
@@ -192,9 +232,9 @@ std::vector<uint32_t> TuiWindowManager::layout_column(Column const& column) cons
   }
 
   // Hand out the remaining available_height to each window that is shown and not squeezed out, starting with the bottom window.
-  for (std::size_t i = 0; i < column.windows.size(); ++i)
+  for (std::size_t i = 0; i < column.number_of_windows(); ++i)
   {
-    TuiWindowBase* window = column.windows[i];
+    TuiWindowBase* window = column.window(i);
     if (!window->shown_ || too_large[i])
       continue;
 
@@ -213,14 +253,14 @@ void TuiWindowManager::apply_column_layout(Column& column)
 {
   DoutEntering(dc::tui, "TuiWindowManager::apply_column_layout(" << column << ")");
 
-  column.needs_layout = false;
+  column.reset_needs_layout();
   std::vector<uint32_t> const heights = layout_column(column);
-  terminal::columns_t const width = column.area.size().width();
-  terminal::Position const top_left = column.area.top_left();
-  uint32_t top_left_row = top_left.row() + column.area.size().height();     // The top row of the window (below the next window to place).
-  for (std::size_t i = 0; i < column.windows.size(); ++i)
+  terminal::columns_t const width = column.area().size().width();
+  terminal::Position const top_left = column.area().top_left();
+  uint32_t top_left_row = top_left.row() + column.area().size().height();     // The top row of the window (below the next window to place).
+  for (std::size_t i = 0; i < column.number_of_windows(); ++i)
   {
-    TuiWindowBase& window = *column.windows[i];
+    TuiWindowBase& window = *column.window(i);
     if (!window.shown_)
       continue;
     // Paranoia check: layout_column never gives the shown windows of a column more rows than the area of the column has.
@@ -232,10 +272,22 @@ void TuiWindowManager::apply_column_layout(Column& column)
     top_left_row -= heights[i];
     // Calculate the (new) size and position of window `i`.
     terminal::Rectangle const rectangle{{top_left_row, top_left.col()}, {heights[i], width}};
+    // Paranoia check: this state only happens between the layout and the render() of that pad in the same frame.
+    ASSERT(!(window.force_placement_ && window.outer_rectangle_valid_));
     // If it really changed, move and/or resize the window into place.
-    if (window.outer_rectangle_.size() != rectangle.size())
+    // After a resize of the terminal the real size of the window is unknown: outer_rectangle_ is what it was before that.
+    if (!window.outer_rectangle_valid_ || window.outer_rectangle().size() != rectangle.size())
+    {
       window.resize_to(rectangle);
-    else if (window.outer_rectangle_.top_left() != rectangle.top_left())
+#if CW_DEBUG
+      TuiWindowPad const* pad = dynamic_cast<TuiWindowPad const*>(&window);
+      // resize_to is responsible to resync outer_rectangle_, if needed, and reset this flag.
+      ASSERT(!pad || !pad->is_created() || window.outer_rectangle() == window.ncurses_outer_rectangle());
+      // However, if pending_rectangle_ is set then the flag wasn't reset yet: then it is needed (and reset) in TuiWindowPad::regenerate.
+      ASSERT(!window.force_placement_ || (pad && pad->has_pending_rectangle()));
+#endif
+    }
+    else if (window.outer_rectangle().top_left() != rectangle.top_left())
       window.move_to(rectangle.top_left());
     // move_to and resize_to must call outer_rectangle_changed with the rectangle that they were given;
     // a resize_to that marked the content dirty may leave that to render(), which is called below in the same frame.
@@ -255,10 +307,15 @@ void TuiWindowManager::need_frame()
     request_frame_();
 }
 
+bool TuiWindowManager::is_laid_out(TuiWindowBase const& window) const
+{
+  return window.shown_ && !window.squeezed_out_ && !(window.column_ && columns_[*window.column_].unknown_area()) &&
+         (window.placement_ != TuiWindowPlacement::Overlay || &window == visible_overlay_);
+}
+
 bool TuiWindowManager::is_visible(TuiWindowBase const& window) const
 {
-  return window.shown_ && !window.squeezed_out_ && !(window.column_ && columns_[*window.column_].area.empty()) &&
-         (window.placement_ != TuiWindowPlacement::Overlay || &window == visible_overlay_);
+  return is_laid_out(window) && window.outer_rectangle_valid_;
 }
 
 void TuiWindowManager::update_focus_and_overlay()
@@ -270,7 +327,10 @@ void TuiWindowManager::update_focus_and_overlay()
       modal = window;
 
   TuiWindowBase* const overlay = modal && modal->placement_ == TuiWindowPlacement::Overlay ? modal : nullptr;
-  if (overlay != visible_overlay_ || (overlay && !(overlay->outer_rectangle_ == visible_overlay_rectangle_)))
+  // An overlay whose rectangle is not known yet covers nothing that must be exposed later; its rectangle becomes known
+  // when it is placed (for example by the first render of a TuiWindowPad), which calls this function again.
+  terminal::Rectangle const overlay_rectangle = overlay && overlay->outer_rectangle_valid_ ? overlay->outer_rectangle() : terminal::Rectangle{};
+  if (overlay != visible_overlay_ || (overlay && !(overlay_rectangle == visible_overlay_rectangle_)))
   {
     // Whatever the previous overlay covered must be shown again, unless the new overlay covers it.
     if (visible_overlay_)
@@ -278,7 +338,7 @@ void TuiWindowManager::update_focus_and_overlay()
     visible_overlay_ = overlay;
     if (overlay)
     {
-      visible_overlay_rectangle_ = overlay->outer_rectangle_;
+      visible_overlay_rectangle_ = overlay_rectangle;
       // A suspended overlay might have been covered by something staged after it was visible last.
       overlay->needs_touch_ = true;
       need_frame();
@@ -301,29 +361,33 @@ void TuiWindowManager::update_focus_and_overlay()
   }
 }
 
+// A window that is laid out but not visible yet is skipped: its rectangle is not known, but the frame that makes it
+// visible draws all of it anyway (TuiWindow::resize_to creates new ncurses windows; TuiWindowPad::regenerate a new pad
+// and border). A squeezed-out window is not on the screen; it is touched when it gets rows again (see apply_column_layout).
 void TuiWindowManager::expose(terminal::Rectangle const& area)
 {
   for (TuiWindowBase* window : windows_)
-    if (window->shown_ && window->placement_ != TuiWindowPlacement::Overlay && window->outer_rectangle_.intersects(area))
+    if (window->placement_ != TuiWindowPlacement::Overlay && is_visible(*window) && window->outer_rectangle().intersects(area))
       window->needs_touch_ = true;
   need_frame();
 }
 
 bool TuiWindowManager::has_pending_work() const
 {
-  // A window that was not placed yet can only make progress by rendering (see the stage lambda in stage_frame),
-  // and a column without area is not laid out at all.
-  if (std::ranges::any_of(columns_, [](Column const& column) { return column.needs_layout && !column.area.empty(); }))
+  // A column without area is not laid out at all.
+  if (std::ranges::any_of(columns_, [](Column const& column) { return column.needs_layout(); }))
     return true;
+  // A window whose rectangle is not known yet can only make progress by rendering (a TuiWindowPad is placed by its
+  // first render), it can not be staged.
   return std::ranges::any_of(windows_, [this](TuiWindowBase const* window) {
-    return is_visible(*window) && (window->content_dirty_ || (!window->outer_rectangle_.empty() && (window->needs_stage_ || window->needs_touch_)));
+    return (is_laid_out(*window) && window->content_dirty_) || (is_visible(*window) && (window->needs_stage_ || window->needs_touch_));
   });
 }
 
 TuiWindowBase* TuiWindowManager::window_at(terminal::Position pos) const
 {
   for (TuiWindowBase* window : windows_ | std::views::reverse)
-    if (is_visible(*window) && window->outer_rectangle_.contains(pos))
+    if (is_visible(*window) && window->outer_rectangle().contains(pos))
       return window;
   return nullptr;
 }
@@ -366,7 +430,17 @@ void TuiWindowManager::stage_frame()
 {
   in_frame_ = true;
 
-  // Phase 1: lay out the columns that need it, then render the windows whose content is dirty.
+  // Phase 1: place the windows that are not in a column and need it (see TuiWindowBase::place_in_terminal: give the window
+  // the rectangle that it would get if it was shown for the first time in a terminal of the current size), lay out the
+  // columns that need it, then render the windows whose content is dirty.
+  if (std::exchange(has_windows_to_place_, false))
+    for (TuiWindowBase* window : windows_)
+      // Test shown_, not is_laid_out: an overlay that is suspended by a modal window with a higher priority is placed too,
+      // so that it has its rectangle as soon as that window is hidden. A hidden window is placed in the first frame after
+      // it is shown (see window_shown_or_hidden).
+      if (window->shown_ && !window->column_ && !window->outer_rectangle_valid_)
+        window->place_in_terminal();
+
   // A column without area is not laid out: its windows are not visible.
   // A render() can change the preferred height of a window in a column (see TuiWindowBase::preferred_height_changed);
   // lay out and render again so that this frame already shows the result. A window that renders the same content at the
@@ -376,16 +450,17 @@ void TuiWindowManager::stage_frame()
   for (int round = 0; round < max_layout_rounds; ++round)
   {
     for (Column& column : columns_)
-      if (column.needs_layout && !column.area.empty())
+      if (column.needs_layout())
         apply_column_layout(column);
+    // A window whose rectangle is not known yet is rendered too: a TuiWindowPad is placed by its render().
     for (TuiWindowBase* window : windows_)
-      if (window->content_dirty_ && is_visible(*window))
+      if (window->content_dirty_ && is_laid_out(*window))
       {
         window->content_dirty_ = false;
         window->render();
         window->needs_stage_ = true;
       }
-    if (std::ranges::none_of(columns_, [](Column const& column) { return column.needs_layout && !column.area.empty(); }))
+    if (std::ranges::none_of(columns_, [](Column const& column) { return column.needs_layout(); }))
       break;
   }
 
@@ -393,9 +468,6 @@ void TuiWindowManager::stage_frame()
 
   // Returns true iff `window` was staged.
   auto stage = [](TuiWindowBase& window) {
-    // A window that was not placed yet (for example a TuiWindowPad before its first render) has nothing to stage; keep its flags.
-    if (window.outer_rectangle_.empty())
-      return false;
     if (window.needs_touch_)
     {
       window.needs_touch_ = false;
@@ -408,6 +480,7 @@ void TuiWindowManager::stage_frame()
     window.stage();
     return true;
   };
+  // A window whose rectangle is not known (for example a TuiWindowPad that was not placed yet) is not staged; its flags are kept.
   std::vector<TuiWindowBase*> staging_order;
   for (TuiWindowBase* window : windows_)
     if (is_visible(*window))
@@ -419,7 +492,7 @@ void TuiWindowManager::stage_frame()
     // Staging overwrote the virtual screen in the area of this window: a window staged after it that overlaps it
     // must be copied entirely, otherwise the shared cells that were not touched in it would show this window.
     for (auto later = std::next(window); later != staging_order.end(); ++later)
-      if ((*later)->outer_rectangle_.intersects((*window)->outer_rectangle_))
+      if ((*later)->outer_rectangle().intersects((*window)->outer_rectangle()))
         (*later)->needs_touch_ = true;
   }
 

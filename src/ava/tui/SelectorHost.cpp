@@ -5,12 +5,54 @@
 #include "SelectorInputController.h"
 #include "SessionSelector.h"
 #include "SettingsDialog.h"
+#include "ava/tui/TuiFrontEnd.h"
+#include "ava/core/Application.h"
 
 #include <algorithm>
 #include <iterator>
 #include "debug.h"
 
 namespace ava::tui {
+namespace {
+
+// Return the TuiOpenElement bit of the selector of kind `kind`, or TuiOpenElement::None for ActiveSelectList::None.
+TuiOpenElement open_element(ActiveSelectList kind)
+{
+  switch (kind)
+  {
+    case ActiveSelectList::None:
+      return TuiOpenElement::None;
+    case ActiveSelectList::Hotkeys:
+      return TuiOpenElement::HotkeysSelectList;
+    case ActiveSelectList::Settings:
+      return TuiOpenElement::SettingsSelectList;
+    case ActiveSelectList::Model:
+      return TuiOpenElement::ModelSelectList;
+    case ActiveSelectList::Reasoning:
+      return TuiOpenElement::ReasoningSelectList;
+    case ActiveSelectList::ScopedModels:
+      return TuiOpenElement::ScopedModelsSelectList;
+    case ActiveSelectList::Session:
+      return TuiOpenElement::SessionSelectList;
+    case ActiveSelectList::BranchSummary:
+      return TuiOpenElement::BranchSummarySelectList;
+    case ActiveSelectList::TranscriptSearch:
+      return TuiOpenElement::TranscriptSearchSelectList;
+    case ActiveSelectList::ForkUserTurn:
+      return TuiOpenElement::ForkUserTurnSelectList;
+    case ActiveSelectList::CopyUserTurn:
+      return TuiOpenElement::CopyUserTurnSelectList;
+    case ActiveSelectList::PromptStash:
+      return TuiOpenElement::PromptStashSelectList;
+    case ActiveSelectList::Overview:
+      return TuiOpenElement::OverviewSelectList;
+    case ActiveSelectList::SubagentJobList:
+      return TuiOpenElement::SubagentJobListSelectList;
+  }
+  AI_NEVER_REACHED
+}
+
+} // namespace
 
 SelectorHost::SelectorHost(RuntimePresentationState& presentation) : presentation_(presentation)
 {
@@ -52,7 +94,10 @@ void SelectorHost::open(ActiveSelectList kind, SelectListView view)
 {
   // A visible selector needs a concrete kind; use close() to remove it.
   ASSERT(kind != ActiveSelectList::None);
+  TuiWindowManager& window_manager = core::Application::tui_frontend().window_manager();
+  window_manager.set_open(open_element(kind_), false);
   kind_ = kind;
+  window_manager.set_open(open_element(kind_), true);
   presentation_.publish_selector(std::move(view));
 }
 
@@ -85,6 +130,7 @@ void SelectorHost::replace_preserving_selection(SelectListView view, std::size_t
 
 void SelectorHost::close()
 {
+  core::Application::tui_frontend().window_manager().set_open(open_element(kind_), false);
   kind_ = ActiveSelectList::None;
   presentation_.publish_selector(std::nullopt);
 }

@@ -4,6 +4,7 @@
 #include "ava/agent/subagent_inspector.h"
 #include "ava/agent/subagent_launch.h"
 #include "ava/agent/todo.h"
+#include "ava/tui/TuiActionableElement.h"
 #include "ava/tui/runtime_plugin_ui.h"
 #include "ava/tui/terminal.h"
 #include "ava/tui/terminal/Cursor.h"
@@ -252,6 +253,12 @@ struct SidebarSnapshot
 
   AVA_DEBUG_PRINT_MEMBERS_ON
 };
+
+// Return true iff an activity of `sidebar` has the status Running, for example a tool call that is in progress.
+[[nodiscard]] bool sidebar_has_running_activity(SidebarSnapshot const& sidebar) noexcept;
+
+// Return true iff a todo of `sidebar` is pending or in progress.
+[[nodiscard]] bool sidebar_has_active_todos(SidebarSnapshot const& sidebar) noexcept;
 
 struct SlashCommandItem
 {
@@ -651,6 +658,8 @@ struct ComposerSnapshot
   std::size_t transcript_selection_focus_line = 0;
   std::size_t transcript_selection_focus_column = 0;
   std::optional<SidebarSnapshot> sidebar = std::nullopt;
+  // The actionable data of the live sidebar, also while `sidebar` is a frozen copy: this decides whether there is a side rail.
+  TuiActionableElement actionable_elements = TuiActionableElement::None;
   bool sidebar_drawer_visible = false;
   std::size_t sidebar_drawer_scroll_offset = 0;
   std::vector<QueuedMessageItem> queued_messages = {};

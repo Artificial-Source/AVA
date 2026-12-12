@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <optional>
+#include "debug.h"            // CW_DEBUG
 
 namespace ava::tui {
 
@@ -48,12 +49,18 @@ class TuiWindowBase
   TuiWindowPlacement const placement_;          // The z-order layer of this window.
   std::optional<int> const modal_priority_;     // Set iff this window takes the focus (and all keyboard input) while shown.
   terminal::Rectangle outer_rectangle_;         // Cached screen rectangle, margin included; empty until the window is placed.
-  bool shown_{false};                           // Set by show(), reset by hide().
+  bool shown_{false};                           // Set by show(), reset by hide(): this window wants to be visible (see TuiWindowManager::is_visible).
   bool content_dirty_{false};                   // render() must be called before the next stage.
   bool needs_stage_{false};                     // stage() must be called in the next frame.
   bool needs_touch_{false};                     // touch() must be called before the next stage: the window was re-exposed.
   std::optional<std::size_t> column_;           // The index of the column of the manager that this window is stacked in, if any.
   bool squeezed_out_{false};                    // True iff the last layout of that column gave this window no rows.
+
+ protected:
+  bool outer_rectangle_valid_{false};           // True if outer_rectangle_ is synchronized with the ncurses window.
+  bool force_placement_{false};                 // The next placement of this window must apply its rectangle to the ncurses window(s), even
+                                                // if outer_rectangle_ claims that nothing changed. Set by TuiWindowManager::terminal_resized
+                                                // (ncurses might have moved or resized the window), reset by the placement that followed.
 
   // The manager reads and clears the flags above and calls the private virtual functions below.
   friend class TuiWindowManager;
@@ -73,6 +80,20 @@ class TuiWindowBase
 
   // Return true iff this window is stacked in a column of the manager, which then decides its rectangle (see move_to and resize_to).
   bool is_in_column() const { return column_.has_value(); }
+
+  // Return the width (margin included) that this window has in a terminal of `terminal_size`.
+  //
+  // Called by TuiWindow::place_in_terminal and TuiWindowPad::place_in_terminal, for a window that is not in a column and
+  // calculates its own rectangle (a modal overlay): before it is visible for the first time, and after every resize of the terminal.
+  // Such a window must override this function; the default asserts.
+  virtual terminal::columns_t calculate_width(terminal::Dimension terminal_size) const;
+
+  // Return the top-left corner of the outer window of this window, of size `window_size` (margin included), in a terminal
+  // of `terminal_size`; for example to center it.
+  //
+  // Called after calculate_width; the height is preferred_height(), which for a TuiWindowPad follows from its content.
+  // A window that overrides calculate_width must override this function too; the default asserts.
+  virtual terminal::Position calculate_top_left(terminal::Dimension terminal_size, terminal::Dimension window_size) const;
 
   // Tell the manager that preferred_height() changed, so that the column of this window is laid out again.
   //
@@ -94,18 +115,32 @@ class TuiWindowBase
   // Request a stage in the next frame; for example after updating the ncurses window directly or after scrolling a pad.
   void mark_needs_stage();
 
-  // Make this window visible: it will be touched and staged in the next frame and can take the focus.
+  // Ask for this window to be visible from the next frame on; while shown it can take the focus.
+  //
+  // The window is only really visible while it is not squeezed out of its column and, for an overlay, while no other
+  // modal window with a higher priority is shown. A window that becomes visible is touched and staged.
+  // Showing a modal window gives it the focus unless a modal window with a higher priority is shown; any other window
+  // only gets the focus if it is the default focus window and no modal window is shown.
+  // Must not be called while a frame is being painted (for example from a render()).
   void show();
 
   // Make this window invisible: it is no longer staged, hit-tested or focused. Its content is kept.
+  // Must not be called while a frame is being painted (for example from a render()).
   void hide();
 
   // Accessors.
+
+  // Return true iff show() was called and hide() was not called since; the window might still not be visible (see show).
   bool is_shown() const { return shown_; }
   TuiWindowPlacement placement() const { return placement_; }
   std::optional<int> modal_priority() const { return modal_priority_; }
   bool is_modal() const { return modal_priority_.has_value(); }
-  terminal::Rectangle const& outer_rectangle() const { return outer_rectangle_; }
+  terminal::Rectangle const& outer_rectangle() const
+  {
+    // Do not use outer_rectangle_ while this is set; that should first be re-synced with the real ncurses window size.
+    ASSERT(outer_rectangle_valid_);
+    return outer_rectangle_;
+  }
 
   // Return true iff this window currently has the focus (receives the keys).
   bool has_focus() const;
@@ -128,12 +163,23 @@ class TuiWindowBase
   virtual void move_to(terminal::Position outer_top_left) = 0;
 
   // Called by the manager when the layout of the column of this window gave it `outer_rectangle`, of another size than
-  // the window has (or when it was not placed yet): give the window that rectangle, call outer_rectangle_changed and
-  // mark the window for staging.
+  // the window has (or when it was not placed yet, or when the terminal was resized): give the window that rectangle,
+  // call outer_rectangle_changed and mark the window for staging.
+  //
+  // After a resize of the terminal the ncurses window(s) can have another size than outer_rectangle(), see
+  // TuiWindowManager::terminal_resized.
   //
   // A window whose content depends on its size calls mark_content_dirty instead, so that the manager calls render() in
   // the same frame, after the layout. Such a window may also leave giving itself the rectangle to that render().
   virtual void resize_to(terminal::Rectangle outer_rectangle) = 0;
+
+  // Called by the manager in the first frame after a window that is not in a column, and whose rectangle is not valid,
+  // was shown, or after a resize of the terminal (see TuiWindowManager::terminal_resized), before anything is rendered:
+  // give the window the rectangle that it has in the current terminal, as if it was shown for the first time.
+  //
+  // Either call outer_rectangle_changed, or mark the content dirty and leave that to render() (a TuiWindowPad does that).
+  // The implementations of TuiWindow and TuiWindowPad use calculate_width and calculate_top_left.
+  virtual void place_in_terminal() = 0;
 
   // Called by the manager when it lays out the column of this window (see TuiWindowManager::layout_column).
   // Return the number of rows (margin included) that this window needs at least: a window that can not get that many
@@ -157,6 +203,14 @@ class TuiWindowBase
   // Called by the manager before stage() when this window was re-exposed (for example because an overlay that covered it
   // was closed): mark all of its ncurses window(s) as changed, so that the next stage() copies everything.
   virtual void touch() = 0;
+
+#if CW_DEBUG
+  virtual bool debug_is_pad() const { return false; }
+
+  // Called by the manager in assertions: return the rectangle, margin included, that the outer ncurses window of this window
+  // really has (empty if there is none yet). Unlike outer_rectangle(), this is not cached.
+  virtual terminal::Rectangle ncurses_outer_rectangle() const = 0;
+#endif
 
   // Called by the manager when this window gained (`focused` is true) or lost the focus.
   virtual void focus_changed(bool focused) { static_cast<void>(focused); }

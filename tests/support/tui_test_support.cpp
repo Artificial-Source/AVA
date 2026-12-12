@@ -6,6 +6,10 @@
 #include "ava/app/runtime_reasoning.h"
 #include "ava/app/tui/TuiFrontEnd.h"
 #include "ava/agent/todo.h"
+#include "ava/tui/TuiSideRail.h"
+#include "ava/tui/TuiWindowManager.h"
+#include "ava/tui/runtime_state_internal.h"
+#include "ava/tui/terminal/ComplexChar.h"
 #include "ava/tui/terminal/Context.h"
 #include "ava/config/model_config.h"
 #include "ava/core/Application.h"
@@ -14,6 +18,9 @@
 #include "ava/core/string_utils.h"
 
 #include <algorithm>
+#include <array>
+#include <climits>
+#include <cwchar>
 #include <filesystem>
 #include <stdexcept>
 #include <utility>
@@ -674,6 +681,46 @@ bool draw_into_stdscr(ava::tui::ComposerSnapshot const& snapshot)
   ava::tui::detail::TranscriptLayoutCache transcript_cache;
   ava::tui::detail::ScreenRowCache screen_cache;
   return draw_into_stdscr(snapshot, completion_cache, transcript_cache, screen_cache);
+}
+
+std::vector<std::string> window_lines(ava::tui::terminal::BasicWindow const& window)
+{
+  ava::tui::terminal::Dimension const size = window.getmaxyx();
+  ava::tui::terminal::ComplexChar cell;
+  std::vector<std::string> lines;
+  for (std::uint32_t row = 0; row < size.height(); ++row)
+  {
+    std::string line;
+    for (std::uint32_t column = 0; column < size.width(); ++column)
+    {
+      if (!window.in_wch({row, column}, cell))
+        continue;
+      for (wchar_t const character : std::wstring_view{cell.cell_character().data(), cell.cell_character().length()})
+      {
+        std::array<char, MB_LEN_MAX> bytes;
+        std::mbstate_t state{};
+        std::size_t const length = std::wcrtomb(bytes.data(), character, &state);
+        line += length == static_cast<std::size_t>(-1) ? std::string{"?"} : std::string{bytes.data(), length};
+      }
+    }
+    lines.push_back(std::move(line));
+  }
+  return lines;
+}
+
+std::vector<std::string> side_rail_lines(ava::tui::TuiFrontEnd& frontend, ava::tui::SidebarSnapshot sidebar, std::uint32_t height)
+{
+  ava::tui::RuntimePresentationState presentation(frontend, {});
+  // There are no publications for all of the sidebar data.
+  const_cast<ava::tui::SidebarSnapshot&>(presentation.sidebar()) = std::move(sidebar);
+  ava::tui::TuiWindowManager manager({});
+  ava::tui::TuiSideRail side_rail(manager, presentation);
+  std::size_t const column = manager.add_column();
+  manager.push_to_column(column, side_rail);
+  manager.set_column_area(column, {{0, 0}, {height, ava::tui::TuiSideRail::width}});
+  side_rail.show();
+  manager.stage_frame();
+  return window_lines(side_rail.input_window());
 }
 
 std::string join_plain_lines(std::vector<std::string> const& lines)

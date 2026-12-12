@@ -3,6 +3,7 @@
 #include "ava/tui/TuiTimeoutHandler.h"
 #include "ava/tui/TuiTimer.h"
 #include "ava/tui/TuiWakeup.h"
+#include "ava/tui/TuiFrontEnd.h"
 #include "utils/threading/EventLoop.h"
 
 #include <atomic>
@@ -1157,9 +1158,16 @@ void test_release_callback_after_handler_stop()
   std::puts("release callback after handler stop ok");
 }
 
+struct TuiThreadRegistration : ava::tui::TuiFrontEnd
+{
+  // Make the calling thread the TUI thread (TuiFrontEnd::is_tui_thread), like TuiFrontEnd::run does.
+  static void make_calling_thread_the_tui_thread() { s_tui_thread_ = std::this_thread::get_id(); }
+};
+
 int main(int argc, char** argv)
 {
   Debug(NAMESPACE_DEBUG::init());
+  TuiThreadRegistration::make_calling_thread_the_tui_thread();
 
   int const scale = argc > 1 ? std::atoi(argv[1]) : 1;
   test_basic();

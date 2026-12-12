@@ -21,6 +21,10 @@ class Window : public InnerWindow, public WindowBorder
  public:
   Window(Dimension size, Position pos, Rendition rendition, Border const& border = {});
 
+  // Construct a Window without ncurses windows, for a window whose size and position are not known yet; `rendition` and
+  // `border` as above. Call recreate to create the ncurses windows; until then nothing may be drawn into this Window.
+  Window(Rendition rendition, Border const& border = {});
+
   // Stage the writable area, staging the outer window first when its border was (re)drawn.
   //
   // Nothing is sent to the terminal until the next `Context::doupdate`.
@@ -39,11 +43,14 @@ class Window : public InnerWindow, public WindowBorder
   ~Window();
 
  protected:
-  // Replace the ncurses window(s) by new ones with outer dimension `size` at screen position `outer_top_left`.
+  // (Re)create the ncurses window(s) with outer dimension `size` at screen position `outer_top_left`.
   //
-  // This is not a resize: the content is lost. The new windows have the background of the old ones and the border is redrawn;
-  // the caller must draw the content again. The margin must leave at least one writable row and column of `size`.
-  // The new writable area has the ncurses defaults; for example keypad and leaveok must be set again if needed.
+  // For a Window that was constructed without a size this creates the ncurses windows for the first time, with the
+  // rendition that was passed to the constructor as background. Otherwise this replaces them; this is not a resize:
+  // the content is lost and the new windows get the background of the old ones.
+  // In both cases the border is (re)drawn and the caller must draw the content (again). The margin must leave at least
+  // one writable row and column of `size`. The new writable area has the ncurses defaults; for example keypad and leaveok
+  // must be set again if needed.
   void recreate(Dimension size, Position outer_top_left);
 
  public:

@@ -112,7 +112,8 @@ owner prepares a frame.
 | `RuntimePresentationState` | The screen and sidebar projections. Readers get const views; features publish through named operations that preserve bounds and generations. |
 | `Composer` | Draft, cursor, selection, editing history, completion choices and Escape state. |
 | `RuntimeRenderer` | Frame scheduling, completion/layout caches and `TranscriptView`. It prepares layout around viewport changes. |
-| `TranscriptView` | Live versus detached scrolling, frozen sidebar, selection, deferred updates and position indicator. |
+| `TuiSideRail` | Window (a `TuiWindow`) of the side rail: draws the separator and the live sidebar. `RuntimeRenderer` owns it, gives it a column of its own, and shows or hides it before every paint according to `TuiSideRail::should_display`. |
+| `TranscriptView` | Live versus detached scrolling, selection, deferred updates and position indicator; and the sidebar copy that the todo dock, retry hint and `/sidebar` drawer show while detached (the side rail stays live). |
 | `SelectorHost` | The one visible selector projection and its kind. Settings, session and generic selector owners decide its behavior. |
 | `RuntimePromptCoordinator` | Permission/question queues, the single active claim, modal input callbacks and the `AutoResolvingQuestion` that answers a question once its worker triggers it. |
 | `RuntimePluginUiCoordinator` | A private synchronized transport for plugin requests and the current submission's UI binding. |

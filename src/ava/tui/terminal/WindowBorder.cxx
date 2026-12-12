@@ -6,7 +6,7 @@
 
 namespace ava::tui::terminal {
 
-WindowBorder::WindowBorder(Dimension size, Position pos, Rendition rendition, Border const& border) : outer_window_(size, pos), border_(border), placed_(true)
+WindowBorder::WindowBorder(Dimension size, Position pos, Rendition rendition, Border const& border) : outer_window_(size, pos), border_(border), created_(true)
 {
   // Clear the everything with the rendition that was passed to the border, including the writable area (inner window) before drawing the border.
   outer_window_.set_background(rendition);
@@ -17,6 +17,10 @@ WindowBorder::WindowBorder(Dimension size, Position pos, Rendition rendition, Bo
 
 WindowBorder::WindowBorder(uint32_t window_width, Position window_bottom_left, Rendition rendition, Border const& border)
     : data_(window_width, window_bottom_left, rendition), border_(border)
+{
+}
+
+WindowBorder::WindowBorder(Rendition rendition, Border const& border) : data_(0, {}, rendition), border_(border)
 {
 }
 
@@ -35,14 +39,16 @@ void WindowBorder::set_height(uint32_t window_height)
 
 void WindowBorder::set_height(uint32_t window_height, Position window_bottom_left)
 {
+  // Set the width (for example with WindowPad::set_window_width) of a WindowBorder that was constructed without one, before calling set_height.
+  ASSERT(data_.window_width_ != 0);
   data_.window_bottom_left_ = window_bottom_left;
   Dimension const new_size(window_height, data_.window_width_);
   Position const top_left = window_bottom_left - PositionOffset{window_height, 0};
 
-  if (!is_placed())
+  if (!is_created())
   {
     outer_window_.initialize(new_size, top_left);
-    placed_ = true;
+    created_ = true;
     outer_window_.set_background(data_.rendition_);
   }
   else
@@ -72,7 +78,7 @@ void WindowBorder::change_lhs_border_color_pair(ColorPair lhs_border_color_pair)
   border_.set_color(Box::pos_to_index(Box::bl), lhs_border_color_pair);
 
   // If the window wasn't initialized yet then it wasn't drawn yet either; we therefore also do not need a redraw. Just changed the colors above is sufficient.
-  if (is_placed())
+  if (is_created())
     draw_border();
 }
 

@@ -18,6 +18,10 @@ Window::Window(Dimension size, Position pos, Rendition rendition, Border const& 
     InnerWindow::operator=(std::move(outer_window_));
 }
 
+Window::Window(Rendition rendition, Border const& border) : WindowBorder(rendition, border)
+{
+}
+
 Window::~Window()
 {
   // ncurses requires a derived window to be deleted before its parent. An empty replacement destroys that child now,
@@ -25,10 +29,13 @@ Window::~Window()
   InnerWindow::operator=(InnerWindow{});
 }
 
+// The backgrounds are read from the existing windows, because the window might have changed them since it was created
+// (data_.rendition_ is only the rendition that it was created with). A Window that was never created has no windows to read them from.
 void Window::recreate(Dimension size, Position outer_top_left)
 {
-  ComplexChar const outer_background = outer_window().get_background();
-  ComplexChar const inner_background = InnerWindow::get_background();
+  bool const first_creation = !is_created();
+  ComplexChar const outer_background = first_creation ? ComplexChar{data_.rendition_} : outer_window().get_background();
+  ComplexChar const inner_background = first_creation ? ComplexChar{data_.rendition_} : InnerWindow::get_background();
   // ncurses requires a derived window to be deleted before its parent.
   InnerWindow::operator=(InnerWindow{});
   if (has_margin())
@@ -44,6 +51,7 @@ void Window::recreate(Dimension size, Position outer_top_left)
     InnerWindow::operator=(BasicWindow(size, outer_top_left));
     set_background(inner_background);
   }
+  created_ = true;
 }
 
 BasicWindow const& Window::outer_window() const

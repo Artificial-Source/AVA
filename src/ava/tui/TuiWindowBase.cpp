@@ -15,11 +15,26 @@ TuiWindowBase::~TuiWindowBase()
   manager_.remove(*this);
 }
 
+terminal::columns_t TuiWindowBase::calculate_width(terminal::Dimension UNUSED_ARG(terminal_size)) const
+{
+  // A window that is not in a column must calculate its own rectangle: override calculate_width and calculate_top_left.
+  ASSERT(false);
+  return 0;
+}
+
+terminal::Position TuiWindowBase::calculate_top_left(terminal::Dimension UNUSED_ARG(terminal_size), terminal::Dimension UNUSED_ARG(window_size)) const
+{
+  // A window that overrides calculate_width must also override calculate_top_left.
+  ASSERT(false);
+  return {};
+}
+
 void TuiWindowBase::outer_rectangle_changed(terminal::Rectangle outer_rectangle)
 {
-  if (outer_rectangle == outer_rectangle_)
+  if (outer_rectangle_valid_ && outer_rectangle == outer_rectangle_)
     return;
   outer_rectangle_ = outer_rectangle;
+  outer_rectangle_valid_ = true;
   manager_.window_rectangle_changed();
 }
 

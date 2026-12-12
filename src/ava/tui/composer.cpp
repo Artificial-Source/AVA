@@ -1,5 +1,6 @@
 #include "sys.h"
 #include "ava/tui/TuiFrontEnd.h"
+#include "ava/tui/TuiSideRail.h"
 #include "ava/tui/command_output.h"
 #include "ava/tui/composer.h"
 #include "ava/tui/composer_internal.h"
@@ -7,6 +8,7 @@
 #include "ava/tui/runtime_transcript_selection_internal.h"
 #include "ava/tui/terminal/ComplexChar.h"
 #include "ava/tui/terminal/Context.h"
+#include "ava/tui/terminal_style.h"
 #include "ava/tui/theme.h"
 #include "ava/core/Application.h"
 
@@ -18,9 +20,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace ava::tui {
@@ -29,6 +29,7 @@ using TodoStatus = agent::TodoStatus;
 
 namespace {
 
+using detail::format_todo_counts_header;
 using detail::kSgrAccent;
 using detail::kSgrBold;
 using detail::kSgrDim;
@@ -36,7 +37,8 @@ using detail::kSgrError;
 using detail::kSgrReset;
 using detail::kSgrSuccess;
 using detail::kSgrWarning;
-using detail::NcursesColorRole;
+using detail::todo_is_active;
+using detail::todo_status_marker;
 
 std::vector<std::size_t>& active_kitty_image_ids()
 {
@@ -60,24 +62,6 @@ bool terminal_graphics_equal(std::vector<TerminalGraphicOverlay> const& left, st
   }
   return true;
 }
-
-enum class BackgroundRole
-{
-  Screen,
-  Composer,
-  Tool,
-  Question,
-};
-
-// Semantic styling retained while SGR sequences are translated at the terminal boundary.
-struct TerminalStyle
-{
-  terminal::Attributes attributes = {};
-  NcursesColorRole color = NcursesColorRole::Text;
-  BackgroundRole background = BackgroundRole::Screen;
-
-  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
-};
 
 struct CursorPlacement
 {
@@ -146,112 +130,6 @@ bool line_contains_osc_sequence(std::string_view line)
     ++index;
   }
   return false;
-}
-
-using ThemeColor = std::variant<terminal::Color, terminal::ColorIndex>;
-
-constexpr std::size_t kBackgroundRoleCount = 4;
-constexpr std::size_t kColorRoleCount = 6;
-
-// All semantic foreground/background combinations allocated for one active theme.
-struct ThemeColorPairs
-{
-  std::array<std::array<terminal::ColorPair, kColorRoleCount>, kBackgroundRoleCount> values{};
-
-  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
-};
-
-// Convert ncurses' 0..1000 component scale to the RGB scale consumed by terminal::Color.
-terminal::Color rgb_from_ncurses(int red, int green, int blue)
-{
-  auto const component = [](int value) { return static_cast<std::uint32_t>((value * 255 + 500) / 1000); };
-  return terminal::Color{(component(red) << 16U) | (component(green) << 8U) | component(blue)};
-}
-
-// Resolve a custom palette index while retaining the legacy invalid-index fallback.
-ThemeColor custom_color(int value, ThemeColor fallback, int color_count)
-{
-  if (value < 0)
-    return terminal::Color{};
-  if (value < color_count)
-    return static_cast<terminal::ColorIndex>(value);
-  return fallback;
-}
-
-// Allocate the 4 x 6 semantic table once per theme key; plain and monochrome modes use pair zero.
-ThemeColorPairs const* active_theme_color_pairs()
-{
-  auto& context = core::Application::instance().terminal_context();
-  auto const theme = active_tui_theme();
-  if (tui_plain_output() || theme.kind == TuiThemeKind::Plain || !context.has_colors())
-    return nullptr;
-
-  static std::unordered_map<std::string, ThemeColorPairs> cache;
-  auto const theme_key = theme.name + "|" + theme.badge + "|" + theme.revision;
-  if (auto const cached = cache.find(theme_key); cached != cache.end())
-    return &cached->second;
-
-  std::array<ThemeColor, kColorRoleCount> foregrounds = {terminal::ColorIndex::white,  terminal::ColorIndex::white, terminal::ColorIndex::green,
-                                                         terminal::ColorIndex::yellow, terminal::ColorIndex::red,   terminal::ColorIndex::blue};
-  std::array<ThemeColor, kBackgroundRoleCount> backgrounds = {terminal::Color{}, terminal::ColorIndex::black, terminal::ColorIndex::black,
-                                                              terminal::ColorIndex::black};
-
-  if (theme.kind == TuiThemeKind::Custom && theme.palette)
-  {
-    auto const& palette = *theme.palette;
-    backgrounds[0] = custom_color(palette.screen_bg, terminal::ColorIndex::black, context.colors());
-    backgrounds[1] = custom_color(palette.composer_bg, backgrounds[0], context.colors());
-    backgrounds[2] = custom_color(palette.tool_bg, backgrounds[1], context.colors());
-    backgrounds[3] = custom_color(palette.question_bg, backgrounds[1], context.colors());
-    foregrounds[0] = custom_color(palette.text, terminal::ColorIndex::white, context.colors());
-    foregrounds[1] = custom_color(palette.muted, terminal::ColorIndex::cyan, context.colors());
-    foregrounds[2] = custom_color(palette.success, terminal::ColorIndex::green, context.colors());
-    foregrounds[3] = custom_color(palette.warning, terminal::ColorIndex::yellow, context.colors());
-    foregrounds[4] = custom_color(palette.error, terminal::ColorIndex::red, context.colors());
-    foregrounds[5] = custom_color(palette.accent, terminal::ColorIndex::cyan, context.colors());
-  }
-  else if (theme.kind == TuiThemeKind::Light)
-  {
-    // Built-in screen canvas inherits the terminal default background.
-    foregrounds[0] = terminal::ColorIndex::black;
-    foregrounds[1] = rgb_from_ncurses(430, 430, 430);
-    foregrounds[5] = rgb_from_ncurses(120, 360, 780);
-    backgrounds[1] = rgb_from_ncurses(914, 933, 961);
-    backgrounds[2] = rgb_from_ncurses(902, 918, 949);
-    backgrounds[3] = rgb_from_ncurses(875, 902, 953);
-  }
-  else
-  {
-    // Context resolves these built-in RGB shades directly or through its indexed palette.
-    foregrounds[1] = rgb_from_ncurses(510, 510, 510);
-    foregrounds[5] = rgb_from_ncurses(280, 480, 720);
-    backgrounds[1] = rgb_from_ncurses(102, 122, 180);
-    backgrounds[2] = rgb_from_ncurses(71, 90, 133);
-    backgrounds[3] = rgb_from_ncurses(125, 153, 224);
-  }
-
-  ThemeColorPairs pairs;
-  for (std::size_t background = 0; background < backgrounds.size(); ++background)
-  {
-    for (std::size_t foreground = 0; foreground < foregrounds.size(); ++foreground)
-    {
-      pairs.values[background][foreground] =
-          std::visit([&context](auto foreground_color, auto background_color) { return context.create_color_pair(foreground_color, background_color); },
-                     foregrounds[foreground], backgrounds[background]);
-    }
-  }
-  return &cache.emplace(theme_key, std::move(pairs)).first->second;
-}
-
-// Combine semantic colors with SGR attributes into the terminal window's native rendition.
-terminal::Rendition rendition_for(TerminalStyle const& style)
-{
-  terminal::ColorPair color_pair;
-  if (auto const* pairs = active_theme_color_pairs())
-  {
-    color_pair = pairs->values[static_cast<std::size_t>(style.background)][static_cast<std::size_t>(style.color)];
-  }
-  return terminal::Rendition{color_pair, style.attributes};
 }
 
 bool parse_sgr_codes(std::string_view sequence, std::vector<int>& codes)
@@ -459,10 +337,6 @@ constexpr auto kCanvasMaxWidth = std::size_t{120};
 // Plugin attribution must be able to show a maximum 128-byte canonical id on
 // one host-owned line at sufficiently wide terminal dimensions.
 constexpr auto kPluginUiCanvasMaxWidth = std::size_t{160};
-constexpr auto kSideRailWidth = std::size_t{38};
-constexpr auto kSideRailActionableMinTerminalWidth = std::size_t{144};
-constexpr auto kSideRailIdleMinTerminalWidth = std::size_t{176};
-constexpr auto kSideRailMinTerminalHeight = std::size_t{16};
 
 bool sidebar_drawer_active(ComposerSnapshot const& snapshot)
 {
@@ -470,40 +344,9 @@ bool sidebar_drawer_active(ComposerSnapshot const& snapshot)
          !snapshot.command_output && !snapshot.plugin_ui_modal && !snapshot.select_list && !snapshot.subagent_inspector;
 }
 
-bool todo_is_active(agent::TodoItem const& item) noexcept
-{
-  return item.status == TodoStatus::Pending || item.status == TodoStatus::InProgress;
-}
-
 std::size_t count_todos_with_status(std::vector<agent::TodoItem> const& todos, TodoStatus status) noexcept
 {
   return static_cast<std::size_t>(std::ranges::count_if(todos, [status](agent::TodoItem const& item) { return item.status == status; }));
-}
-
-bool sidebar_has_active_todos(SidebarSnapshot const& sidebar) noexcept
-{
-  return std::ranges::any_of(sidebar.todos, todo_is_active);
-}
-
-bool sidebar_has_actionable_data(SidebarSnapshot const& sidebar)
-{
-  auto const has_running_activity =
-      std::ranges::any_of(sidebar.activity, [](SidebarActivityItem const& activity) { return activity.status == ToolTimelineStatus::Running; });
-  return has_running_activity || !sidebar.modified_files.empty() || sidebar_has_active_todos(sidebar);
-}
-
-std::string todo_status_marker(TodoStatus status)
-{
-  switch (status)
-  {
-    case TodoStatus::Pending:
-      return "○";
-    case TodoStatus::InProgress:
-      return "◉";
-    case TodoStatus::Completed:
-      return "✓";
-  }
-  return "?";
 }
 
 std::string_view todo_status_sgr(TodoStatus status)
@@ -534,19 +377,6 @@ std::string todo_status_label(TodoStatus status)
   return "pending";
 }
 
-std::string format_todo_counts_header(std::vector<agent::TodoItem> const& todos, bool active_only_title)
-{
-  auto const total = todos.size();
-  auto const completed = count_todos_with_status(todos, TodoStatus::Completed);
-  auto const in_progress = count_todos_with_status(todos, TodoStatus::InProgress);
-  auto const pending = count_todos_with_status(todos, TodoStatus::Pending);
-  auto const active = in_progress + pending;
-  if (active_only_title)
-    return "Todos — " + std::to_string(active) + " active";
-  return "Todos — " + std::to_string(completed) + "/" + std::to_string(total) + " completed · " + std::to_string(in_progress) + " in progress · " +
-         std::to_string(pending) + " pending";
-}
-
 std::string format_todo_line(agent::TodoItem const& item, std::size_t width)
 {
   auto line = std::string(todo_status_sgr(item.status)) + todo_status_marker(item.status) + std::string(kSgrReset) + " #" + sanitize_terminal_text(item.id) +
@@ -554,40 +384,18 @@ std::string format_todo_line(agent::TodoItem const& item, std::size_t width)
   return detail::fit_line_preserving_sgr(std::move(line), width);
 }
 
+//FIXME: this repeats TuiSideRail::should_display for a ComposerSnapshot, because the geometry is also calculated for screens that are
+// not (yet) shown, for example by plugin_ui_surface_geometry. Remove this once nothing calculates its geometry from a ComposerSnapshot anymore.
+//
+// Return true iff a screen of `width` columns and `height` rows that shows `snapshot` has a side rail.
 bool side_rail_visible(ComposerSnapshot const& snapshot, std::size_t width, std::size_t height)
 {
   if (!snapshot.sidebar || snapshot.sidebar_drawer_visible || snapshot.permission_prompt || snapshot.question_prompt || snapshot.command_output ||
-      snapshot.plugin_ui_modal || snapshot.select_list || snapshot.subagent_inspector || height < kSideRailMinTerminalHeight)
+      snapshot.plugin_ui_dock || snapshot.plugin_ui_modal || snapshot.select_list || snapshot.subagent_inspector)
   {
     return false;
   }
-  auto const minimum_width = sidebar_has_actionable_data(*snapshot.sidebar) ? kSideRailActionableMinTerminalWidth : kSideRailIdleMinTerminalWidth;
-  return width >= minimum_width;
-}
-
-std::size_t main_width_for(ComposerSnapshot const& snapshot, std::size_t width)
-{
-  auto const height = std::max<std::size_t>(detail::kMinHeight, snapshot.height);
-  if (!side_rail_visible(snapshot, width, height))
-    return width;
-  auto const side_rail_width = std::min<std::size_t>(kSideRailWidth, width / 3);
-  return width > side_rail_width + 1 ? width - side_rail_width - 1 : width;
-}
-
-std::string status_marker(ToolTimelineStatus status)
-{
-  switch (status)
-  {
-    case ToolTimelineStatus::Running:
-      return std::string(kSgrWarning) + "[~]" + std::string(kSgrReset);
-    case ToolTimelineStatus::Success:
-      return std::string(kSgrSuccess) + "[+]" + std::string(kSgrReset);
-    case ToolTimelineStatus::Canceled:
-      return std::string(kSgrDim) + "[-]" + std::string(kSgrReset);
-    case ToolTimelineStatus::Error:
-      return std::string(kSgrError) + "[x]" + std::string(kSgrReset);
-  }
-  return std::string(kSgrDim) + "[?]" + std::string(kSgrReset);
+  return TuiSideRail::fits(snapshot.actionable_elements, {static_cast<uint32_t>(height), static_cast<uint32_t>(width)});
 }
 
 std::string_view drawer_status_marker(ToolTimelineStatus status)
@@ -604,11 +412,6 @@ std::string_view drawer_status_marker(ToolTimelineStatus status)
       return "[x]";
   }
   return "[?]";
-}
-
-void push_side_rail_line(std::vector<std::string>& lines, std::string line, std::size_t width)
-{
-  lines.push_back(detail::fit_line_preserving_sgr("  " + std::move(line), width));
 }
 
 void push_sidebar_drawer_value(std::vector<std::string>& lines, std::string_view label, std::string_view value, std::size_t width)
@@ -776,145 +579,6 @@ ComposerFrame render_sidebar_drawer(ComposerSnapshot const& snapshot, std::size_
   while (frame.lines.size() < height)
     frame.lines.push_back(detail::screen_surface_line("", width));
   return frame;
-}
-
-std::string normalized_side_rail_value(std::string_view value)
-{
-  auto const first = std::ranges::find_if_not(value, [](unsigned char character) { return std::isspace(character); });
-  auto const last = std::ranges::find_if_not(value.rbegin(), value.rend(), [](unsigned char character) { return std::isspace(character); }).base();
-  if (first >= last)
-    return {};
-  std::string normalized(first, last);
-  std::ranges::transform(normalized, normalized.begin(), [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
-  return normalized;
-}
-
-std::vector<std::string> render_side_rail(SidebarSnapshot const& sidebar, std::size_t width, std::size_t height)
-{
-  TuiFrontEnd& frontend = core::Application::tui_frontend();
-  std::vector<std::string> lines;
-  lines.reserve(height);
-
-  auto const known_value = [](std::string_view value) {
-    auto const normalized = normalized_side_rail_value(value);
-    return !normalized.empty() && normalized != "unknown";
-  };
-  auto begin_group = [&](std::string_view title) {
-    if (!lines.empty())
-      push_side_rail_line(lines, "", width);
-    push_side_rail_line(lines, std::string(kSgrBold) + sanitize_terminal_text(title) + std::string(kSgrReset), width);
-  };
-
-  if (sidebar_has_active_todos(sidebar) && lines.size() < height)
-  {
-    begin_group(format_todo_counts_header(sidebar.todos, true));
-    for (auto const& item : sidebar.todos)
-    {
-      if (!todo_is_active(item))
-        continue;
-      push_side_rail_line(lines, format_todo_line(item, width), width);
-      if (lines.size() >= height)
-        return lines;
-    }
-  }
-
-  begin_group("Session");
-  std::string metadata;
-  auto const mode = frontend.prompt_metadata().mode_refresh();
-  if (known_value(mode.value))
-    metadata = sanitize_terminal_text(mode.value);
-  auto provider = frontend.model_selection().provider_refresh();
-  auto model = frontend.model_selection().model_refresh();
-  auto reasoning = frontend.model_selection().reasoning_refresh();
-  auto const token_count = frontend.session_stats().token_count_refresh();
-  auto const percentage = frontend.session_stats().contex_percentage_refresh();
-  auto const git_branch = frontend.git_branch().git_branch_refresh();
-  auto const context_source_count = frontend.prompt_metadata().context_source_count_refresh();
-  auto const agent = frontend.agent_selection().agent_refresh();
-  // Append a known percentage to the exact same usage label used by the drawer.
-  auto const usage = token_count.value + (percentage.value == "unknown" ? std::string{} : " (" + percentage.value + ")");
-  std::string provider_model;
-  if (known_value(provider.value))
-    provider_model = sanitize_terminal_text(provider.value);
-  if (known_value(model.value))
-  {
-    if (!provider_model.empty())
-      provider_model += "/";
-    provider_model += sanitize_terminal_text(model.value);
-  }
-  if (!provider_model.empty())
-  {
-    if (!metadata.empty())
-      metadata += " · ";
-    metadata += provider_model;
-  }
-  if (!metadata.empty())
-    push_side_rail_line(lines, std::string(kSgrDim) + metadata + std::string(kSgrReset), width);
-  if (known_value(agent.value))
-    push_side_rail_line(lines, std::string(kSgrDim) + "agent " + sanitize_terminal_text(agent.value) + std::string(kSgrReset), width);
-
-  auto const has_running_activity =
-      std::ranges::any_of(sidebar.activity, [](SidebarActivityItem const& activity) { return activity.status == ToolTimelineStatus::Running; });
-  if (has_running_activity && lines.size() < height)
-  {
-    begin_group("Activity");
-    for (auto const& activity : sidebar.activity)
-    {
-      if (activity.status != ToolTimelineStatus::Running)
-        continue;
-      auto line = status_marker(activity.status) + " " + sanitize_terminal_text(activity.label);
-      if (!activity.detail.empty())
-        line += " " + std::string(kSgrDim) + sanitize_terminal_text(activity.detail) + std::string(kSgrReset);
-      push_side_rail_line(lines, std::move(line), width);
-      if (lines.size() >= height)
-        return lines;
-    }
-  }
-
-  if (!sidebar.modified_files.empty() && lines.size() < height)
-  {
-    begin_group("Modified Files");
-    for (auto const& file : sidebar.modified_files)
-    {
-      auto line = sanitize_terminal_text(file.path);
-      if (file.added || file.removed)
-      {
-        line += " ";
-        if (file.added)
-          line += std::string(kSgrSuccess) + "+" + std::to_string(*file.added) + std::string(kSgrReset);
-        if (file.removed)
-          line += " " + std::string(kSgrError) + "-" + std::to_string(*file.removed) + std::string(kSgrReset);
-      }
-      else
-      {
-        line += " " + std::string(kSgrDim) + "changed" + std::string(kSgrReset);
-      }
-      push_side_rail_line(lines, std::move(line), width);
-      if (lines.size() >= height)
-        return lines;
-    }
-  }
-
-  auto const known_branch = known_value(git_branch.value);
-  auto const known_reasoning = known_value(reasoning.value);
-  auto const known_token_status = known_value(token_count.value);
-  auto const has_context = known_branch || known_reasoning || known_token_status || known_value(context_source_count.value);
-  if (has_context && lines.size() < height)
-  {
-    begin_group("Context");
-    if (known_branch)
-      push_side_rail_line(lines, "branch " + sanitize_terminal_text(git_branch.value), width);
-    if (known_reasoning)
-      push_side_rail_line(lines, "reasoning " + sanitize_terminal_text(reasoning.value), width);
-    if (known_token_status)
-      push_side_rail_line(lines, "usage " + usage, width);
-    if (known_value(context_source_count.value))
-      push_side_rail_line(lines, "context sources " + context_source_count.value, width);
-  }
-
-  while (lines.size() < height)
-    lines.emplace_back();
-  return lines;
 }
 
 ComposerFrame render_composer_main_frame(ComposerSnapshot snapshot, std::size_t width, std::size_t height, detail::CompletionMatchCache& completion_cache,
@@ -1617,6 +1281,48 @@ std::size_t input_line_cursor_offset_for_columns(std::string_view line, std::siz
 
 }  // namespace
 
+bool detail::todo_is_active(agent::TodoItem const& item) noexcept
+{
+  return item.status == TodoStatus::Pending || item.status == TodoStatus::InProgress;
+}
+
+std::string detail::todo_status_marker(TodoStatus status)
+{
+  switch (status)
+  {
+    case TodoStatus::Pending:
+      return "○";
+    case TodoStatus::InProgress:
+      return "◉";
+    case TodoStatus::Completed:
+      return "✓";
+  }
+  return "?";
+}
+
+std::string detail::format_todo_counts_header(std::vector<agent::TodoItem> const& todos, bool active_only_title)
+{
+  auto const total = todos.size();
+  auto const completed = count_todos_with_status(todos, TodoStatus::Completed);
+  auto const in_progress = count_todos_with_status(todos, TodoStatus::InProgress);
+  auto const pending = count_todos_with_status(todos, TodoStatus::Pending);
+  auto const active = in_progress + pending;
+  if (active_only_title)
+    return "Todos — " + std::to_string(active) + " active";
+  return "Todos — " + std::to_string(completed) + "/" + std::to_string(total) + " completed · " + std::to_string(in_progress) + " in progress · " +
+         std::to_string(pending) + " pending";
+}
+
+bool sidebar_has_running_activity(SidebarSnapshot const& sidebar) noexcept
+{
+  return std::ranges::any_of(sidebar.activity, [](SidebarActivityItem const& activity) { return activity.status == ToolTimelineStatus::Running; });
+}
+
+bool sidebar_has_active_todos(SidebarSnapshot const& sidebar) noexcept
+{
+  return std::ranges::any_of(sidebar.todos, todo_is_active);
+}
+
 detail::ComposerLayoutPolicy detail::composer_layout_policy(ComposerSnapshot const& snapshot, std::size_t height)
 {
   auto const authoritative_layout = snapshot.permission_prompt.has_value() || snapshot.question_prompt.has_value() || snapshot.plugin_ui_modal.has_value() ||
@@ -1649,19 +1355,19 @@ std::vector<std::size_t> detail::changed_screen_rows(std::vector<std::string> co
   return changed;
 }
 
-detail::NcursesColorRole detail::ncurses_color_role_for_sgr(std::string_view sgr)
+NcursesColorRole detail::ncurses_color_role_for_sgr(std::string_view sgr)
 {
   if (sgr == detail::kSgrMuted || sgr == detail::kSgrThinking || sgr == detail::kSgrTextDimmed)
-    return detail::NcursesColorRole::Muted;
+    return NcursesColorRole::Muted;
   if (sgr == detail::kSgrAccent)
-    return detail::NcursesColorRole::Accent;
+    return NcursesColorRole::Accent;
   if (sgr == detail::kSgrSuccess)
-    return detail::NcursesColorRole::Success;
+    return NcursesColorRole::Success;
   if (sgr == detail::kSgrWarning)
-    return detail::NcursesColorRole::Warning;
+    return NcursesColorRole::Warning;
   if (sgr == detail::kSgrError)
-    return detail::NcursesColorRole::Error;
-  return detail::NcursesColorRole::Text;
+    return NcursesColorRole::Error;
+  return NcursesColorRole::Text;
 }
 
 ComposerFrame finish_frame(ComposerFrame frame)
@@ -1687,7 +1393,7 @@ ComposerCanvasLayout composer_canvas_layout(ComposerSnapshot const& snapshot)
     return {.content_width = content_width, .left = (width - content_width) / 2, .side_rail_visible = false};
   }
   if (side_rail_visible(snapshot, width, height))
-    return {.content_width = main_width_for(snapshot, width), .left = 0, .side_rail_visible = true};
+    return {.content_width = width - TuiSideRail::width, .left = 0, .side_rail_visible = true};
   auto const content_width = std::min(width, kCanvasMaxWidth);
   return {.content_width = content_width, .left = (width - content_width) / 2, .side_rail_visible = false};
 }
@@ -1791,25 +1497,10 @@ ComposerFrame detail::render_composer_frame_cached(ComposerSnapshot const& snaps
     frame.graphics.clear();
     return finish_frame(std::move(frame));
   }
+  // The side rail is a window of its own (see TuiSideRail): this frame only contains what is to the left of it.
   if (canvas.side_rail_visible)
-  {
-    auto const side_rail_width = std::min<std::size_t>(kSideRailWidth, width / 3);
-    auto const main_width = canvas.content_width;
-    auto main_frame = render_composer_main_frame(snapshot, main_width, height, completion_cache, source_revision, transcript_cache, transcript_generation,
-                                                 freeze_transcript_layout, allow_frozen_width_mismatch);
-    auto side_rail_lines = render_side_rail(*snapshot.sidebar, side_rail_width, height);
-    ComposerFrame combined;
-    combined.lines.reserve(height);
-    for (std::size_t row = 0; row < height; ++row)
-    {
-      auto const main_line = row < main_frame.lines.size() ? main_frame.lines[row] : std::string{};
-      auto const side_rail_line = row < side_rail_lines.size() ? side_rail_lines[row] : std::string{};
-      combined.lines.push_back(pad_line_to_width(main_line, main_width) + std::string(kSgrDim) + "│" + std::string(kSgrReset) +
-                               pad_line_to_width(side_rail_line, side_rail_width));
-    }
-    combined.graphics = std::move(main_frame.graphics);
-    return finish_frame(std::move(combined));
-  }
+    return render_composer_main_frame(snapshot, canvas.content_width, height, completion_cache, source_revision, transcript_cache, transcript_generation,
+                                      freeze_transcript_layout, allow_frozen_width_mismatch);
   if (sidebar_drawer_active(snapshot))
   {
     auto frame = render_sidebar_drawer(snapshot, width, height);
@@ -2384,8 +2075,9 @@ detail::DrawnScreen detail::draw_screen_cells(terminal::BasicWindow& window, Com
   auto const window_size = window.getmaxyx();
   auto const window_rows = window_size.height();
   auto const window_cols = window_size.width();
+  auto const canvas = composer_canvas_layout(snapshot);
   DrawnScreen drawn;
-  drawn.width = std::max<std::size_t>(detail::kMinWidth, snapshot.width);
+  drawn.width = canvas.side_rail_visible ? canvas.content_width : std::max<std::size_t>(detail::kMinWidth, snapshot.width);
   drawn.height = std::max<std::size_t>(detail::kMinHeight, snapshot.height);
   auto const theme = active_tui_theme();
   drawn.style_key = theme.name + "|" + theme.badge + "|" + theme.revision + "|" + (tui_plain_output() ? "plain" : "styled") + "|" +
@@ -2397,7 +2089,6 @@ detail::DrawnScreen detail::draw_screen_cells(terminal::BasicWindow& window, Com
     auto const rendition = rendition_for(TerminalStyle{});
     window.set_background(terminal::ComplexChar{terminal::GraphemeCluster{L" "}, rendition});
   }
-  auto const canvas = composer_canvas_layout(snapshot);
   auto frame = detail::render_composer_frame_cached(snapshot, completion_cache, source_revision, &transcript_cache, transcript_generation, true, true,
                                                     freeze_transcript_layout, allow_frozen_width_mismatch);
   auto const& lines = frame.lines;

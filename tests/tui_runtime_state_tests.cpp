@@ -7,13 +7,16 @@
 #include "ava/tui/Composer.h"
 #include "ava/tui/SelectorHost.h"
 #include "ava/tui/TuiFrontEnd.h"
+#include "ava/tui/TuiSideRail.h"
 #include "ava/tui/composer.h"
 #include "ava/tui/event_state.h"
 #include "ava/tui/runtime.h"
 #include "ava/tui/runtime_internal.h"
 #include "ava/tui/runtime_state_internal.h"
 #include "ava/tui/runtime_transcript_internal.h"
+#include "ava/tui/terminal/Context.h"
 #include "ava/tui/tool_cards.h"
+#include "ava/core/Application.h"
 #include "ava/core/error.h"
 #include "ava/core/result.h"
 
@@ -21,6 +24,7 @@
 #include <array>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <mutex>
 #include <optional>
@@ -1652,6 +1656,173 @@ void test_tui_active_nonblocking_command_lane()
          "classification");
 }
 
+// Opening and closing a prompt, drawer, command output or selector is recorded in the open elements of the window manager.
+void test_tui_open_elements_follow_open_and_close()
+{
+  using ava::tui::TuiOpenElement;
+  tui_test_support::TuiFrontEndFixture frontend;
+  ava::tui::TuiWindowManager const& window_manager = frontend.frontend()->window_manager();
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
+  ava::tui::SelectorHost selectors(presentation);
+  bool const nothing_open_at_start = window_manager.open_elements() == TuiOpenElement::None;
+
+  presentation.publish_permission_prompt(ava::tui::PermissionPromptView{});
+  ava::tui::QuestionPromptView docked_question;
+  presentation.publish_question_prompt(docked_question);
+  presentation.publish_sidebar_drawer(true, 0);
+  presentation.publish_command_output(ava::tui::CommandOutputView{});
+  presentation.publish_plugin_dock(ava::tui::TuiPluginUiDockView{});
+  bool const all_open = window_manager.open_elements() == (TuiOpenElement::PermissionPrompt | TuiOpenElement::DockedQuestion | TuiOpenElement::SidebarDrawer |
+                                                           TuiOpenElement::CommandOutput | TuiOpenElement::PluginUiDock);
+
+  // Replacing the docked question by a modal one moves the bit.
+  ava::tui::QuestionPromptView modal_question;
+  modal_question.modal = true;
+  presentation.publish_question_prompt(modal_question);
+  bool const question_is_modal =
+      (window_manager.open_elements() & (TuiOpenElement::DockedQuestion | TuiOpenElement::ModalQuestion)) == TuiOpenElement::ModalQuestion;
+
+  // A session switch closes all of them except the plugin dock.
+  presentation.reset_session_projection(false);
+  bool const reset_closes = window_manager.open_elements() == TuiOpenElement::PluginUiDock;
+  static_cast<void>(presentation.clear_plugin_surface());
+  bool const plugin_closed = window_manager.open_elements() == TuiOpenElement::None;
+
+  // Opening a selector while another is open replaces the bit; temporarily withdrawing the projection does not close it.
+  selectors.open(ava::tui::ActiveSelectList::Settings, ava::tui::SelectListView{});
+  selectors.open(ava::tui::ActiveSelectList::Model, ava::tui::SelectListView{});
+  bool const model_replaces_settings = window_manager.open_elements() == TuiOpenElement::ModelSelectList;
+  auto withdrawn = presentation.withdraw_selector_projection();
+  bool const withdraw_keeps_open = window_manager.open_elements() == TuiOpenElement::ModelSelectList;
+  presentation.publish_selector(std::move(withdrawn));
+  selectors.close();
+  bool const selector_closed = window_manager.open_elements() == TuiOpenElement::None;
+
+  // Local commands open command output with their output, and close it when they complete without output.
+  presentation.publish_local_output("/help", {"output"});
+  bool const local_output_opens = window_manager.open_elements() == TuiOpenElement::CommandOutput;
+  presentation.publish_local_completion("/help", {});
+  bool const empty_completion_closes = window_manager.open_elements() == TuiOpenElement::None;
+
+  expect(nothing_open_at_start && all_open && question_is_modal && reset_closes && plugin_closed && model_replaces_settings && withdraw_keeps_open &&
+             selector_closed && local_output_opens && empty_completion_closes,
+         "tui window manager open elements follow the opening and closing of prompts, the sidebar drawer, command output, plugin surfaces and "
+         "selectors");
+}
+
+// Every change of the activity, modified files or todos of the live sidebar is recorded in the actionable elements of the window manager.
+void test_tui_actionable_elements_follow_live_sidebar()
+{
+  using ava::tui::TuiActionableElement;
+  tui_test_support::TuiFrontEndFixture frontend;
+  ava::tui::TuiWindowManager const& window_manager = frontend.frontend()->window_manager();
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
+  bool const nothing_actionable_at_start = window_manager.actionable_elements() == TuiActionableElement::None;
+
+  // A running activity is actionable until it settles.
+  presentation.publish_activity_item(
+      ava::tui::SidebarActivityItem{.id = "responding", .label = "Responding", .detail = {}, .status = ava::tui::ToolTimelineStatus::Running});
+  bool const running = window_manager.actionable_elements() == TuiActionableElement::RunningActivity;
+  presentation.settle_responding_activity(ava::tui::ToolTimelineStatus::Success, {});
+  bool const settled = window_manager.actionable_elements() == TuiActionableElement::None;
+
+  // Active todos and modified files from a run.
+  ava::tui::TuiEventState state;
+  state.todos = {ava::agent::TodoItem{.id = "a", .content = "First", .status = ava::agent::TodoStatus::InProgress}};
+  ava::tui::ToolTimelineItem tool;
+  tool.changed_paths = {"src/file.cpp"};
+  presentation.publish_run_summary(state, {tool});
+  bool const todos_and_files = window_manager.actionable_elements() == (TuiActionableElement::ActiveTodos | TuiActionableElement::ModifiedFiles);
+
+  // Completed todos are not actionable.
+  state.todos.front().status = ava::agent::TodoStatus::Completed;
+  presentation.publish_run_progress(state);
+  bool const todos_completed = window_manager.actionable_elements() == TuiActionableElement::ModifiedFiles;
+
+  // A session switch clears the live sidebar.
+  presentation.finish_session_transition("session_next");
+  bool const session_switch_clears = window_manager.actionable_elements() == TuiActionableElement::None;
+
+  expect(nothing_actionable_at_start && running && settled && todos_and_files && todos_completed && session_switch_clears,
+         "tui window manager actionable elements follow the running activity, modified files and active todos of the live sidebar");
+}
+
+// During a run there is no running activity between the result of a tool call and the next output of the model. That must not
+// clear RunningActivity, or the side rail would disappear and reappear around every tool call; the end of the run must.
+void test_tui_running_activity_is_held_until_the_run_ends()
+{
+  using ava::tui::TuiActionableElement;
+  tui_test_support::TuiFrontEndFixture frontend;
+  ava::tui::TuiWindowManager const& window_manager = frontend.frontend()->window_manager();
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
+  auto actionable_is = [&](TuiActionableElement expected) {
+    return window_manager.actionable_elements() == expected && presentation.screen().actionable_elements == expected;
+  };
+
+  // A run without any activity, like a local command, is not actionable.
+  presentation.publish_run_frame(true);
+  presentation.publish_run_progress({});
+  bool const not_actionable_without_activity = actionable_is(TuiActionableElement::None);
+
+  ava::tui::TuiEventState state;
+  state.activity = {ava::tui::SidebarActivityItem{.id = "call", .label = "bash", .detail = {}, .status = ava::tui::ToolTimelineStatus::Running}};
+  presentation.publish_run_progress(state);
+  bool const tool_running = actionable_is(TuiActionableElement::RunningActivity);
+  state.activity.front().status = ava::tui::ToolTimelineStatus::Success;
+  presentation.publish_run_progress(state);
+  bool const held_after_tool_result = actionable_is(TuiActionableElement::RunningActivity);
+  // A spinner tick is not the end of the run.
+  presentation.publish_run_frame(true, 1);
+  bool const held_after_spinner_tick = actionable_is(TuiActionableElement::RunningActivity);
+  presentation.publish_run_frame(false);
+  bool const cleared_at_end = actionable_is(TuiActionableElement::None);
+
+  expect(not_actionable_without_activity && tool_running && held_after_tool_result && held_after_spinner_tick && cleared_at_end,
+         "RunningActivity must be set by the first running activity of a run, and stay set until the run ends");
+}
+
+// Verify the rules of TuiSideRail::should_display: a minimum terminal size, with a lower minimum width while the live
+// sidebar contains actionable data; every open element, except the palettes of the composer, hides the side rail.
+void test_side_rail_should_display()
+{
+  using ava::tui::TuiActionableElement;
+  using ava::tui::TuiOpenElement;
+  using ava::tui::TuiSideRail;
+  using ava::tui::terminal::Context;
+
+  ava::tui::terminal::Dimension const original_size = ava::core::Application::instance().terminal_context().size();
+  ava::tui::TuiWindowManager manager({});
+  auto shown_at = [&](int rows, int cols) {
+    static_cast<void>(Context::resizeterm(rows, cols));
+    return TuiSideRail::should_display(manager);
+  };
+
+  bool const idle_rules = shown_at(16, 176) && !shown_at(15, 176) && !shown_at(48, 175) && !shown_at(48, 144);
+  manager.set_actionable(TuiActionableElement::ActiveTodos, true);
+  bool const actionable_rules = shown_at(16, 144) && !shown_at(15, 144) && !shown_at(48, 143);
+
+  manager.set_open(TuiOpenElement::SlashPalette | TuiOpenElement::FileReferencePalette | TuiOpenElement::PathPalette, true);
+  bool const palettes_do_not_hide = shown_at(48, 176);
+  bool every_other_element_hides = true;
+  for (std::uint32_t bit = 1; bit <= ava::tui::tui_open_element_bits; bit <<= 1)
+  {
+    auto const element = static_cast<TuiOpenElement>(bit);
+    if ((element & TuiSideRail::hiding_elements) == TuiOpenElement::None)
+      continue;
+    manager.set_open(element, true);
+    every_other_element_hides = every_other_element_hides && !shown_at(48, 176);
+    manager.set_open(element, false);
+  }
+  bool const hiding_elements_are_the_rest = (TuiSideRail::hiding_elements | TuiOpenElement::SlashPalette | TuiOpenElement::FileReferencePalette |
+                                             TuiOpenElement::PathPalette) == ~TuiOpenElement::None;
+
+  static_cast<void>(Context::resizeterm(static_cast<int>(original_size.height()), static_cast<int>(original_size.width())));
+  expect(idle_rules, "without actionable data the side rail needs a terminal of at least 16 rows and 176 columns");
+  expect(actionable_rules, "with actionable data the side rail needs a terminal of at least 16 rows and 144 columns");
+  expect(palettes_do_not_hide && every_other_element_hides && hiding_elements_are_the_rest,
+         "every open element except the palettes of the composer must hide the side rail");
+}
+
 // Protect selector dismissal and repaint ordering before an authority-bearing callback runs.
 void test_tui_selector_authority_dispatch_paints_before_callback()
 {
@@ -2294,4 +2465,8 @@ void run_tui_runtime_dispatch_tests()
 {
   test_tui_active_nonblocking_command_lane();
   test_tui_selector_authority_dispatch_paints_before_callback();
+  test_tui_open_elements_follow_open_and_close();
+  test_tui_actionable_elements_follow_live_sidebar();
+  test_tui_running_activity_is_held_until_the_run_ends();
+  test_side_rail_should_display();
 }

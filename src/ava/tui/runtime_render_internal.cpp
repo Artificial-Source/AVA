@@ -141,13 +141,16 @@ RuntimeRenderer::RuntimeRenderer(std::function<void()> frame_due, RuntimePresent
       transcript_(presentation, composer, autoscroll_timer_),
       frame_scheduler_(std::move(frame_due)),
       main_column_(core::Application::tui_frontend().window_manager().add_column()),
+      side_rail_column_(core::Application::tui_frontend().window_manager().add_column()),
       screen_window_(core::Application::tui_frontend().window_manager(), *this),
+      side_rail_(core::Application::tui_frontend().window_manager(), presentation),
       scrollbar_(presentation, screen_window_),
       scrollbar_timer_([this]() { scrollbar_timed_out(); }),
       autoscroll_timer_([this]() { autoscroll_due(); })
 {
   TuiWindowManager& window_manager = core::Application::tui_frontend().window_manager();
   window_manager.push_to_column(main_column_, screen_window_);
+  window_manager.push_to_column(side_rail_column_, side_rail_);
   lay_out_columns();
   window_manager.set_default_focus(screen_window_);
   // Showing, laying out and focusing the screen window must not request a frame; nothing is painted until something else
@@ -470,20 +473,32 @@ bool RuntimeRenderer::paint_for_handoff()
 {
   if (frame_scheduler_.failed())
     return false;
-  // Before discarding the pending frame: this requests one if the terminal was resized.
+  // Before discarding the pending frame: these request one.
   lay_out_columns();
+  request_render();
   // This paint replaces the pending frame, if any.
-  screen_window_.mark_content_dirty();
   frame_scheduler_.discard_pending();
   pending_thaw_ = false;
   return paint_frame(false);
 }
 
-// Called before every paint, so that the columns follow the size of the terminal whatever caused the paint.
+// Called before every paint, so that the columns follow the size of the terminal, the open elements and the actionable data
+// whatever caused the paint.
 void RuntimeRenderer::lay_out_columns()
 {
-  auto const [width, height] = terminal_size();
-  core::Application::tui_frontend().window_manager().set_column_area(main_column_, {{0, 0}, {static_cast<uint32_t>(height), static_cast<uint32_t>(width)}});
+  TuiWindowManager& window_manager = core::Application::tui_frontend().window_manager();
+  auto const [terminal_width, terminal_height] = terminal_size();
+  uint32_t const height = static_cast<uint32_t>(terminal_height);
+  uint32_t main_width = static_cast<uint32_t>(terminal_width);
+  if (TuiSideRail::should_display(window_manager))
+  {
+    main_width -= TuiSideRail::width;
+    window_manager.set_column_area(side_rail_column_, {{0, main_width}, {height, TuiSideRail::width}});
+    side_rail_.show();
+  }
+  else
+    side_rail_.hide();
+  window_manager.set_column_area(main_column_, {{0, 0}, {height, main_width}});
 }
 
 bool RuntimeRenderer::paint_frame(bool freeze_transcript_layout)
@@ -507,6 +522,10 @@ detail::DrawnScreen RuntimeRenderer::draw_frame_cells(terminal::BasicWindow& win
     transcript_.begin_frame();
     auto const [width, height] = terminal_size();
     presentation_.publish_dimensions(width, height);
+    // Paranoia check: lay_out_columns and the geometry of the snapshot must agree on whether there is a side rail, or the frame
+    // does not fit its window. If not, then something was opened, closed or changed without recording that with
+    // TuiWindowManager::set_open or set_actionable.
+    ASSERT(composer_canvas_layout(snapshot).side_rail_visible == side_rail_.is_shown());
     auto const compact_spacing = detail::composer_layout_policy(snapshot, height).compact_transcript_spacing;
     auto const presentation_settings_compatible = transcript_layout_cache_.valid && transcript_layout_cache_.tool_presentation == snapshot.tool_presentation &&
                                                   transcript_layout_cache_.thinking_visible == snapshot.thinking_visible &&
@@ -567,8 +586,11 @@ detail::DrawnScreen RuntimeRenderer::draw_frame_cells(terminal::BasicWindow& win
 
 void RuntimeRenderer::request_render()
 {
-  // Every frame request goes through the screen window: it redraws the whole frame (minimizing the rows written).
+  // The screen window redraws its whole frame (minimizing the rows written).
   screen_window_.mark_content_dirty();
+  //FIXME: mark the side rail dirty where the data that it shows changes, instead of here. The data that comes from the frontend (the git
+  // branch, the token count and so on) can not do that yet: it only reports a change to whoever reads it first.
+  side_rail_.mark_content_dirty();
 }
 
 void RuntimeRenderer::paint_ready_frame()

@@ -51,6 +51,7 @@ class SelectorHost final
 
   // TUI thread: replace kind and view within one dispatch; callers must retire
   // any previous feature preview before another owner observes the replacement.
+  // Records in the TuiWindowManager that the selector of kind `kind` is open, instead of the previous one (see TuiOpenElement).
   void open(ActiveSelectList kind, SelectListView view);
   // TUI thread: replace rows for an already open kind; all previous row borrows expire.
   void replace(SelectListView view);
@@ -58,6 +59,7 @@ class SelectorHost final
   void replace_preserving_selection(SelectListView view, std::size_t selected_index, std::string query);
   // TUI thread: retire the published view and kind. Feature-specific preview cleanup
   // belongs to the caller; close alone does not notify a previous feature owner.
+  // Records in the TuiWindowManager that the selector is closed.
   void close();
   // TUI thread: close the selector and show pending_status, then call render and, if that succeeded, callback.
   //

@@ -2,6 +2,7 @@
 
 #include "ava/app/terminal_text.h"
 #include "ava/tui/composer.h"
+#include "ava/tui/terminal_style.h"
 #include "ava/core/NoLogString.h"
 
 #include <array>
@@ -116,18 +117,17 @@ inline constexpr std::size_t kProcessingIndicatorBarBytes = 3;
   return elapsed > std::chrono::steady_clock::duration::zero() ? static_cast<std::size_t>(elapsed / interval) : 0;
 }
 
-enum class NcursesColorRole
-{
-  Text,
-  Muted,
-  Success,
-  Warning,
-  Error,
-  Accent,
-};
-
 // Maps AVA's truecolor SGR values to the semantic ncurses palette roles.
 [[nodiscard]] NcursesColorRole ncurses_color_role_for_sgr(std::string_view sgr);
+
+// Return true iff todo `item` is pending or in progress.
+[[nodiscard]] bool todo_is_active(agent::TodoItem const& item) noexcept;
+
+// Return the one-column symbol that represents todo status `status`.
+[[nodiscard]] std::string todo_status_marker(agent::TodoStatus status);
+
+// Return the title of a list of the todos `todos`: the number of active ones, or how many have each status if `active_only_title` is false.
+[[nodiscard]] std::string format_todo_counts_header(std::vector<agent::TodoItem> const& todos, bool active_only_title);
 
 // Ordinary dock gutters inherit the screen/transcript background. Elevated palette
 // surfaces pass kSgrComposerBg so their left rail stays on the composer panel.
@@ -347,7 +347,7 @@ struct DrawnScreen
   std::vector<TerminalGraphicOverlay> graphics;                         // The terminal graphics of the frame.
   std::vector<std::string> surfaces;                                    // The surface of every row, for screen_cache.
   std::string style_key;                                                // The style that the rows were drawn with.
-  std::size_t width = 0;                                                // The size of the screen that was drawn.
+  std::size_t width = 0;                                                // The size of the part of the screen that was drawn: without the side rail.
   std::size_t height = 0;
 
   // The rows contain message bodies.
@@ -564,7 +564,8 @@ inline void refresh_transcript_layout_cache(TranscriptLayoutCache& cache, std::v
 // Draw the rows of the screen of `snapshot` that changed since `screen_cache` was last committed into `window`, and move the
 // cursor of `window` to the input cursor if that is visible. Nothing is staged and nothing is sent to the terminal.
 //
-// `window` must start at the top-left of the screen and cover the screen of `snapshot`: rows and the cursor outside of it are clipped.
+// `window` must start at the top-left of the screen and cover the screen of `snapshot`, except for the columns of the side rail
+// when that is visible (see composer_canvas_layout): rows and the cursor outside of `window` are clipped.
 //
 // The other parameters are as for render_composer_frame_cached. Pass the result to write_screen_direct_output after the
 // next doupdate.

@@ -540,6 +540,7 @@ void TuiSession::terminal_resized()
   if (refresh_geometry_from_kernel())
   {
     TuiFrontEnd& frontend = core::Application::tui_frontend();
+    frontend.window_manager().terminal_resized();
     frontend.terminal_input_handler().maybe_have_pending_input();
     // Plugin surfaces that no longer fit must be removed.
     frontend.run_plugin_ui_wakeup().notify();
