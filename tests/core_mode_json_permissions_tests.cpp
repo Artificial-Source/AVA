@@ -317,6 +317,12 @@ void test_json_escape_control_characters()
 {
   auto const escaped = ava::session::json_escape(std::string("a\x01\b\f", 4));
   expect(escaped == "a\\u0001\\b\\f", "json_escape escapes all JSON control characters");
+
+  // The core serializer is separate from the session export helper above.
+  std::string const text = "score:\t\xF0\x9D\x84\x9E\fnext page";
+  auto const object = R"({"text":")" + ava::core::json::escape(text) + R"("})";
+  expect(ava::core::json::is_valid_object(object) && ava::core::json::string_field(object, "text") == text,
+         "core JSON preserves tabs, a four-byte musical symbol and form feed across a round trip");
 }
 
 void test_json_invalid_utf8_replacement()

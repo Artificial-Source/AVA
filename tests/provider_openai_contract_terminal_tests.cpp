@@ -25,13 +25,15 @@ void exercise_contract_terminal_parsing(ava::provider::OpenAIProvider const& pro
          "OpenAI SSE parser suppresses duplicate done marker after response.completed");
   auto completed_with_usage = ava::provider::parse_openai_sse(
       "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":11,"
-      "\"output_tokens\":7,\"total_tokens\":18,\"input_tokens_details\":{\"cached_tokens\":3},"
+      "\"output_tokens\":7,\"total_tokens\":18,\"input_tokens_details\":{\"cached_tokens\":3,\"cache_creation_tokens\":5},"
       "\"output_tokens_details\":{\"reasoning_tokens\":2}}}}\n\n");
-  expect(completed_with_usage && completed_with_usage->size() == 1 && (*completed_with_usage)[0].usage &&
-             (*completed_with_usage)[0].usage->input_tokens == 11 && (*completed_with_usage)[0].usage->output_tokens == 7 &&
-             (*completed_with_usage)[0].usage->total_tokens == 18 && (*completed_with_usage)[0].usage->cache_read_tokens == 3 &&
-             (*completed_with_usage)[0].usage->reasoning_tokens == 2,
-         "OpenAI response.completed event preserves Responses API usage details");
+  if (require(completed_with_usage && completed_with_usage->size() == 1, "OpenAI response.completed emits one event with usage"))
+  {
+    auto const& usage = completed_with_usage->front().usage;
+    expect(usage && usage->input_tokens == 11 && usage->output_tokens == 7 && usage->total_tokens == 18 && usage->reasoning_tokens == 2,
+           "OpenAI response.completed preserves token totals and reasoning usage");
+    expect(usage && usage->cache_read_tokens == 3 && usage->cache_write_tokens == 5, "OpenAI response.completed keeps cache read and write counts separate");
+  }
   auto incomplete = ava::provider::parse_openai_sse(
       "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\","
       "\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n");

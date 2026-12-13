@@ -194,7 +194,11 @@ void test_timed_out_paste_survives_prompt_flush()
 {
   NativePasteInput input;
   input.write_bytes(std::string(kPasteStart) + "retained");
+  auto const started = std::chrono::steady_clock::now();
   auto prefix = read_stdscr_input();
+  // The normal one-second paste wait must not be replaced by the short keyboard
+  // delay. Leave a wide margin and no upper bound for scheduling under load.
+  expect(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(500), "a slow paste gets more time than a keyboard escape sequence");
   if (!ava::tests::require(prefix.kind == InputPollKind::Input && prefix.input.bracketed_paste && prefix.input.text == "retained",
                            "paste timeout returns its retained prefix as one paste event"))
     return;

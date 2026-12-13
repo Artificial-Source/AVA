@@ -462,9 +462,9 @@ void test_compaction_config_and_thresholds()
             "\"max_summary_bytes\":2048}";
   }
   auto loaded = ava::session::load_compaction_config(paths);
-  expect(loaded && loaded->auto_threshold_tokens == 4096 && loaded->keep_recent_tokens == 512 && loaded->keep_recent_messages == 7 &&
+  expect(loaded && loaded->auto_threshold_tokens == 4096 && loaded->keep_recent_tokens == 512 && loaded->keep_recent_messages == 7 && loaded->model_explicit &&
              loaded->model_id == "gpt-5.5-compact" && loaded->max_summary_bytes == 2048,
-         "compaction config parses token budgets and model id from XDG file");
+         "the legacy compaction_model key selects an explicit model instead of inheriting the active model");
 
   expect(ava::session::estimate_tokens("") == 0 && ava::session::estimate_tokens("abcd") == 1 && ava::session::estimate_tokens("abcde") == 2,
          "compaction token estimate uses deterministic chars over four heuristic");
@@ -508,6 +508,13 @@ void test_compaction_config_and_thresholds()
              percent->keep_recent_turns == 3 && percent->model_explicit && percent->model_id == "summary-model" &&
              ava::session::effective_auto_threshold_tokens(*percent, 200'000) == 150'000,
          "compaction config parses percentage, turn, and same-provider model selection");
+  auto const upper = ava::session::parse_compaction_config(R"({"auto_threshold_percent":95})");
+  if (ava::tests::require(upper.has_value(), "95 percent is a valid compaction threshold"))
+  {
+    // 95% of 32,768 is 31,129.6. Rounding up would leave less than the requested headroom.
+    ava::tests::expect_eq(ava::session::effective_auto_threshold_tokens(*upper, 32'768), std::size_t{31'129},
+                          "percentage thresholds round down to a whole token");
+  }
   auto cross_provider = ava::session::parse_compaction_config(R"({"provider":"anthropic","model":"claude-sonnet-4-5"})");
   expect(cross_provider && cross_provider->provider_explicit && cross_provider->model_explicit && cross_provider->provider_id == "anthropic",
          "compaction config parses explicit cross-provider selection");
@@ -561,6 +568,8 @@ void test_compaction_config_and_thresholds()
   expect(active && active->size() == 2 && active->front().id == "boundary" && active->back().id == "new" && active_tokens &&
              *active_tokens < ava::session::estimate_session_tokens(compacted_entries).value_or(0),
          "active compaction projection excludes physical history replaced by the latest valid boundary");
+  auto const retained_tokens = ava::session::estimate_tokens(compacted_entries[1].data_json) + ava::session::estimate_tokens(compacted_entries[2].data_json);
+  expect(active_tokens && *active_tokens == retained_tokens, "the active context charges both the retained summary and the newer message");
 }
 
 void test_compaction_context_reconstruction()

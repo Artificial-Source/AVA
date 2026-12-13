@@ -456,6 +456,18 @@ void test_openai_documented_message_reconciliation()
              resolved_phase(resolved_non_stream_turn) == ava::provider::AssistantPhase::FinalAnswer,
          "OpenAI stream completion resolves an initially unknown message phase to the same canonical phase as non-stream capture");
 
+  auto const delta_phase = ava::provider::parse_openai_sse(
+      "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"msg_delta_phase\",\"type\":\"message\"}}\n\n"
+      "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_delta_phase\",\"phase\":\"final_answer\",\"delta\":\"Monday\"}\n\n"
+      "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"msg_delta_phase\",\"type\":\"message\"}}\n\n"
+      "data: [DONE]\n\n");
+  if (ava::tests::require(delta_phase.has_value(), "parse a message whose phase appears only on a delta"))
+  {
+    auto const turn = ava::agent::parse_assistant_turn(*delta_phase, {});
+    expect(turn && turn->text == "Monday" && resolved_phase(turn) == ava::provider::AssistantPhase::FinalAnswer,
+           "the completed turn retains a final-answer phase supplied only on a text delta");
+  }
+
   auto const suffix = ava::provider::parse_openai_sse(
       "data: "
       "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"msg_suffix\",\"type\":\"message\",\"phase\":\"final_answer\"}}\n\n"

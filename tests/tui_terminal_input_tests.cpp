@@ -857,6 +857,17 @@ void run_tui_terminal_input_tests_part_2()
   expect(ava::tui::normalize_composer_paste_text(std::string("a\x01\tb\n", 5) + "\xC3\xA9") == std::string("a\tb\n", 4) + "\xC3\xA9",
          "tui paste strips controls while preserving tabs, newlines, and utf-8 bytes");
   ava::tui::ComposerDraftState paste_draft;
+  for (auto const& inline_paste : {std::string("1\n2\n3\n4\n5\n6\n7\n8\n9\n10"), std::string(1998, 'x') + "\xC3\xA9"})
+  {
+    ava::tui::reset_composer_draft(paste_draft);
+    expect(ava::tui::insert_composer_paste_text(paste_draft, inline_paste) && paste_draft.text == inline_paste,
+           "a paste at exactly ten lines or 2,000 bytes stays editable as ordinary text");
+  }
+  ava::tui::reset_composer_draft(paste_draft);
+  expect(ava::tui::insert_composer_paste_text(paste_draft, "x") && ava::tui::insert_composer_draft_text(paste_draft, "y") &&
+             ava::tui::apply_composer_draft_action(paste_draft, ava::tui::TuiAction::Undo) && paste_draft.text == "x",
+         "undoing typing immediately after a one-character paste leaves the paste intact");
+  ava::tui::reset_composer_draft(paste_draft);
   expect(ava::tui::insert_composer_paste_text(paste_draft, "one\ntwo") && paste_draft.text == "one\ntwo" &&
              ava::tui::expanded_composer_draft_text(paste_draft) == "one\ntwo",
          "tui small bracketed paste remains literal in the draft and submitted text");
@@ -963,6 +974,9 @@ void run_tui_terminal_input_tests_part_2()
   expect(ava::tui::insert_composer_paste_text(paste_draft, long_single_line) && paste_draft.text == "[paste #1 2001 chars]" &&
              ava::tui::expanded_composer_draft_text(paste_draft) == long_single_line,
          "tui large single-line paste collapses by byte count and expands for submit");
+  expect(ava::tui::insert_composer_paste_text(paste_draft, large_paste) && paste_draft.text == "[paste #1 2001 chars][paste #2 +11 lines]" &&
+             ava::tui::expanded_composer_draft_text(paste_draft) == long_single_line + large_paste,
+         "adjacent large pastes have distinct labels and expand in the order pasted");
 
   // Wave A editor fidelity: cluster-aware editing, typing undo groups, kill accumulation.
   auto const combining_acute = std::string("\xCC\x81");
