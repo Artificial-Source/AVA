@@ -1,3 +1,4 @@
+#include "tests/support/case_batch.h"
 #include "tests/support/process_group_test_support.h"
 #include "tests/support/process_test_support.h"
 #include "tests/support/syscall_errno_injection.h"
@@ -8,15 +9,21 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
+#include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -623,6 +630,204 @@ void test_child_runner_accepts_an_explicit_watchdog_deadline()
       "an explicit child-runner deadline overrides the default and still reaps the timed-out child");
 }
 
+void test_case_batch_reports_checks_without_restarting()
+{
+  run_harness_probe(
+      [](std::ostringstream&) {
+        using ava::tests::CaseOutcome;
+        using ava::tests::CaseResult;
+        constexpr std::string_view markers = "#begin 2\n#end 2 pass\nno newline";
+        for (bool const fail : {false, true})
+        {
+          std::size_t reports = 0;
+          bool exact = true;
+          auto const summary = ava::tests::run_case_batch({
+              .size = 3,
+              .timeout = std::chrono::seconds(2),
+              .run =
+                  [&](std::size_t index) {
+                    if (index == 1)
+                    {
+                      if (!write_all_to_descriptor_for_test(STDERR_FILENO, markers.data(), markers.size()))
+                        ::_exit(2);
+                      return !fail;
+                    }
+                    return true;
+                  },
+              .report =
+                  [&](std::size_t index, CaseResult const& result) {
+                    auto const expected = fail && index == 1 ? CaseOutcome::failed : CaseOutcome::passed;
+                    exact &= index == reports && result.outcome == expected && result.output == (index == 1 ? markers : std::string_view{});
+                    ++reports;
+                  },
+              .output = ava::tests::CaseOutput::all,
+          });
+          if (!exact || reports != 3 || summary.child_processes != 1 || summary.child_failures != 0 || (summary.exit_code != 0) != fail)
+            return false;
+        }
+        return ::waitpid(-1, nullptr, WNOHANG) == -1 && errno == ECHILD;
+      },
+      "one healthy worker reports passes and ordinary failures, independent of marker-like diagnostics, and exits nonzero for any failure");
+}
+
+void test_case_batch_restarts_after_interrupted_cases()
+{
+  run_harness_probe(
+      [](std::ostringstream&) {
+        using ava::tests::CaseOutcome;
+        constexpr std::array expected{CaseOutcome::passed, CaseOutcome::aborted, CaseOutcome::passed, CaseOutcome::crashed, CaseOutcome::passed};
+        std::size_t reports = 0;
+        bool exact = true;
+        auto const summary = ava::tests::run_case_batch({
+            .size = expected.size(),
+            .timeout = std::chrono::seconds(2),
+            .run =
+                [](std::size_t index) {
+                  auto const message = std::to_string(index);
+                  if (!write_all_to_descriptor_for_test(STDOUT_FILENO, message.data(), message.size()))
+                    ::_exit(2);
+                  if (index == 1)
+                  {
+                    // Piped core handlers can ignore RLIMIT_CORE. Never send this intentional abort to one.
+                    if (::prctl(PR_SET_DUMPABLE, 0L, 0L, 0L, 0L) != 0 || ::prctl(PR_GET_DUMPABLE, 0L, 0L, 0L, 0L) != 0)
+                      ::_exit(3);
+                    std::abort();
+                  }
+                  if (index == 3)
+                    ::_exit(0);  // Not a successful case: no end record.
+                  return true;
+                },
+            .report =
+                [&](std::size_t index, ava::tests::CaseResult const& result) {
+                  exact &= index == reports && result.outcome == expected.at(index) &&
+                           result.output == (result.outcome == CaseOutcome::passed ? std::string{} : std::to_string(index));
+                  ++reports;
+                },
+            .output = ava::tests::CaseOutput::failures,
+        });
+        return exact && reports == expected.size() && summary.child_processes == 3 && summary.child_failures == 0 && summary.exit_code != 0 &&
+               ::waitpid(-1, nullptr, WNOHANG) == -1 && errno == ECHILD;
+      },
+      "aborted and prematurely exited cases fail by exact index, are reaped, and restart only the remaining cases");
+}
+
+void test_case_batch_limits_hang_recovery_to_the_batch_deadline()
+{
+  run_harness_probe(
+      [](std::ostringstream& output) {
+        ScopedEnvVar const ordinary_timeout("AVA_DEBUG_NO_TIMEOUT", std::nullopt);
+        using ava::tests::CaseOutcome;
+        for (bool const limited : {false, true})
+        {
+          std::size_t reports = 0;
+          bool exact = true;
+          auto const summary = ava::tests::run_case_batch({
+              .size = 3,
+              // In the limited run only the batch deadline can rescue the probe before its own watchdog.
+              .timeout = limited ? std::chrono::seconds(10) : std::chrono::milliseconds(150),
+              .run =
+                  [](std::size_t index) {
+                    if (index == 0)
+                    {
+                      if (!write_all_to_descriptor_for_test(STDERR_FILENO, "stalled", 7))
+                        ::_exit(2);
+                      for (;;)
+                        static_cast<void>(::pause());
+                    }
+                    return true;
+                  },
+              .report =
+                  [&](std::size_t index, ava::tests::CaseResult const& result) {
+                    exact &= index == reports && result.outcome == (index == 0 ? CaseOutcome::timed_out : CaseOutcome::passed) &&
+                             result.output == (index == 0 ? "stalled" : "");
+                    ++reports;
+                  },
+              .output = ava::tests::CaseOutput::failures,
+              .deadline = limited ? ava::tests::now_plus_seconds(std::chrono::milliseconds(200)) : std::chrono::steady_clock::time_point::max(),
+          });
+          if (!exact || reports != (limited ? 1U : 3U) || summary.child_processes != (limited ? 1 : 2) || summary.child_failures != 0 ||
+              summary.not_run != (limited ? 2U : 0U) || summary.exit_code == 0 || output.view().contains("2 of 3 cases not run") != limited)
+            return false;
+        }
+        return ::waitpid(-1, nullptr, WNOHANG) == -1 && errno == ECHILD;
+      },
+      "a hung worker is reaped and the remaining cases resume only if the batch still has time");
+}
+
+void test_case_batch_bounds_output_during_capture()
+{
+  run_harness_probe(
+      [](std::ostringstream&) {
+        using ava::tests::CaseOutcome;
+        constexpr auto limit = std::size_t{4} * 1024 * 1024;
+        std::size_t reports = 0;
+        bool exact = true;
+        auto const summary = ava::tests::run_case_batch({
+            .size = 2,
+            .timeout = std::chrono::seconds(2),
+            .run =
+                [](std::size_t index) {
+                  if (index == 1)
+                    return write_all_to_descriptor_for_test(STDOUT_FILENO, "next", 4);
+                  std::array<char, 16384> block{};
+                  if (!write_all_to_descriptor_for_test(STDERR_FILENO, "first", 5))
+                    ::_exit(2);
+                  for (std::size_t written = 0; written < 2 * limit; written += block.size())
+                    if (!write_all_to_descriptor_for_test(STDOUT_FILENO, block.data(), block.size()))
+                      ::_exit(2);
+                  // A replay-only limit still lets the worker fill an arbitrarily large temporary file.
+                  struct stat sink{};
+                  if (::fstat(STDOUT_FILENO, &sink) != 0 || std::cmp_greater(sink.st_size, limit) ||
+                      !write_all_to_descriptor_for_test(STDERR_FILENO, "failed check", 12))
+                    ::_exit(2);
+                  return false;
+                },
+            .report =
+                [&](std::size_t index, ava::tests::CaseResult const& result) {
+                  exact &= index == reports++;
+                  if (index == 0)
+                    exact &= result.outcome == CaseOutcome::failed && result.output.size() <= limit && result.output.starts_with("first") &&
+                             result.output.contains("[case output truncated]") && result.output.ends_with("failed check");
+                  else
+                    exact &= result.outcome == CaseOutcome::passed && result.output == "next";
+                },
+            .output = ava::tests::CaseOutput::all,
+        });
+        return exact && reports == 2 && summary.child_processes == 1 && summary.child_failures == 0 && summary.exit_code != 0;
+      },
+      "excessive output stays bounded during capture, preserves the failure and never spills into the next case");
+}
+
+void test_case_batch_requires_successful_teardown()
+{
+  run_harness_probe(
+      [](std::ostringstream& output) {
+        std::size_t passed = 0;
+        auto const summary = ava::tests::run_case_batch({
+            .size = 2,
+            .timeout = std::chrono::seconds(2),
+            .run = [](std::size_t) { return write_all_to_descriptor_for_test(STDOUT_FILENO, "during", 6); },
+            .report =
+                [&](std::size_t, ava::tests::CaseResult const& result) {
+                  if (result.outcome == ava::tests::CaseOutcome::passed && result.output == "during")
+                    ++passed;
+                },
+            .with_fixture =
+                [](std::function<void()> const& run) {
+                  if (!write_all_to_descriptor_for_test(STDOUT_FILENO, "setup", 5))
+                    return false;
+                  run();
+                  if (!write_all_to_descriptor_for_test(STDERR_FILENO, "failed teardown", 15))
+                    ::_exit(2);
+                  return false;
+                },
+            .output = ava::tests::CaseOutput::all,
+        });
+        return passed == 2 && summary.child_failures == 1 && summary.exit_code != 0 && output.view().contains("failed teardown");
+      },
+      "fixture teardown failure fails the batch without blaming or rerunning completed cases");
+}
+
 void test_timeout_policy_matrix_and_small_harness_utilities()
 {
   {
@@ -690,6 +895,14 @@ void run_test_harness_tests()
   test_shared_pipe_reader_preserves_bytes_and_enforces_bounds();
   test_owned_child_wait_and_live_process_observation();
   test_child_runner_accepts_an_explicit_watchdog_deadline();
+  if constexpr (!ava::tests::kRunningUnderTSan)
+  {
+    test_case_batch_reports_checks_without_restarting();
+    test_case_batch_restarts_after_interrupted_cases();
+    test_case_batch_limits_hang_recovery_to_the_batch_deadline();
+    test_case_batch_bounds_output_during_capture();
+    test_case_batch_requires_successful_teardown();
+  }
   test_timeout_policy_matrix_and_small_harness_utilities();
   test_root_reuse_and_missing_owned_directory_cleanup();
 }

@@ -13,6 +13,7 @@ add_library(ava_test_support
   "support/agent_loop_test_support.cpp"
   "support/app_rpc_test_support.cpp"
   "support/app_runtime_support.cpp"
+  "support/case_batch.cpp"
   "support/fake_transport.cpp"
   "support/session_test_support.cpp"
   "support/test_harness.cpp"
@@ -370,7 +371,11 @@ set(CURSES_NEED_WIDE TRUE)
 find_package(Curses REQUIRED)
 add_executable(ava_tui_window_resize_tests "tui_window_resize_tests.cpp" "support/screen_cells.cpp")
 target_include_directories(ava_tui_window_resize_tests PRIVATE ${CMAKE_SOURCE_DIR} ${CURSES_INCLUDE_DIRS})
-target_link_libraries(ava_tui_window_resize_tests PRIVATE AVA::tui AVA::terminal ${CURSES_LIBRARIES})
+target_link_libraries(ava_tui_window_resize_tests PRIVATE ava_tui_test_support ava_test_support AVA::tui AVA::terminal ${CURSES_LIBRARIES})
+if(OptionEnableLibcwd)
+  # Shared fixture support pulls in the same debug printer cycle as the other test helpers.
+  target_link_libraries(ava_tui_window_resize_tests PRIVATE "$<LINK_GROUP:RESCAN,${AVA_TEST_DEBUG_LINK_GROUP}>")
+endif()
 ava_apply_warnings(ava_tui_window_resize_tests)
 ava_apply_sanitizers(ava_tui_window_resize_tests)
 add_test(NAME ava_tests.tui_window_resize COMMAND ava_tui_window_resize_tests)

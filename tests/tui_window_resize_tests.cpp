@@ -30,7 +30,9 @@
 // stops at the ASSERT (otherwise the scenarios run in a child process and the parent reports ABORT).
 
 #include "sys.h"
+#include "tests/support/case_batch.h"
 #include "tests/support/screen_cells.h"
+#include "tests/support/terminal_test_support.h"
 #include "ava/tui/TuiWindow.h"
 #include "ava/tui/TuiWindowManager.h"
 #include "ava/tui/TuiWindowPad.h"
@@ -40,8 +42,8 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
-#include <csignal>
+#include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -54,9 +56,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-#include <sys/resource.h>
-#include <sys/wait.h>
-#include <unistd.h>
 #include "debug.h"
 
 namespace {
@@ -1062,11 +1061,6 @@ std::vector<Scenario> const scenarios = {
 //-----------------------------------------------------------------------------
 // Running the scenarios.
 
-// The lines that a child process writes between the output of the scenarios, to tell the parent where it is.
-// Both markers are followed by the index of the scenario in the selection; scenario_end_marker then by " pass" or " fail".
-constexpr std::string_view scenario_begin_marker = "#begin ";
-constexpr std::string_view scenario_end_marker = "#end ";
-
 // Construct the application with an ncurses terminal that reads from and writes to temporary files, then call `body`.
 //
 // Returns false, after printing why, if the temporary files could not be created; `body` is not called then.
@@ -1083,6 +1077,7 @@ bool with_test_terminal(std::function<void()> const& body)
   else
   {
     TestApplication application;
+    prepare_xterm_test_input(*input);
     application.initialize_terminal_context(output, input);
     body();
   }
@@ -1102,184 +1097,33 @@ int run_in_this_process(Scenario const& scenario)
   return s_failures == 0 ? 0 : 1;
 }
 
-// Run the scenarios selected[first], selected[first + 1], ... in this child process, one after another in the same terminal,
-// and exit. All output, including the begin and end markers of every scenario, is written to `output_fd`.
-//
-// The exit code is 0 if the child got to the end, also when checks failed (the end markers report those).
-[[noreturn]] void run_child(std::vector<Scenario const*> const& selected, std::size_t first, int output_fd)
+ava::tests::CaseBatchSummary run_scenarios(std::vector<Scenario const*> const& selected, bool verbose)
 {
-  ::dup2(output_fd, STDOUT_FILENO);
-  ::dup2(output_fd, STDERR_FILENO);
-  ::close(output_fd);
-  // Do not leave a core file behind for every scenario that asserts.
-  rlimit const no_core{0, 0};
-  static_cast<void>(::setrlimit(RLIMIT_CORE, &no_core));
-  bool const ran = with_test_terminal([&] {
-    for (std::size_t i = first; i < selected.size(); ++i)
-    {
-      std::cout << scenario_begin_marker << i << std::endl;
-      // Stop a scenario that hangs.
-      ::alarm(30);
-      s_failures = 0;
-      // Every scenario starts with a blank screen, so that what the previous one drew can not pass a check of this one.
-      clear_screen();
-      selected[i]->run();
-      std::cout << scenario_end_marker << i << (s_failures == 0 ? " pass" : " fail") << std::endl;
-    }
-    ::alarm(0);
+  return ava::tests::run_case_batch({
+      .size = selected.size(),
+      .timeout = std::chrono::seconds(30),
+      .run =
+          [&](std::size_t index) {
+            s_failures = 0;
+            // What the previous scenario drew must not pass a check of this one.
+            clear_screen();
+            selected[index]->run();
+            return s_failures == 0;
+          },
+      .report =
+          [&](std::size_t index, ava::tests::CaseResult const& result) {
+            auto const& scenario = *selected[index];
+            bool const passed = result.outcome == ava::tests::CaseOutcome::passed;
+            std::cout << result.verdict << (result.verdict.size() == 4 ? "  " : " ") << scenario.name;
+            if (!passed)
+              std::cout << ": " << scenario.description;
+            std::cout << '\n';
+            if (!passed || verbose)
+              std::cout << result.output << '\n';
+          },
+      .with_fixture = with_test_terminal,
+      .output = verbose ? ava::tests::CaseOutput::all : ava::tests::CaseOutput::failures,
   });
-  std::cout.flush();
-  std::cerr.flush();
-  ::_exit(ran ? 0 : 1);
-}
-
-enum class Result
-{
-  passed,
-  failed,
-  aborted,
-  crashed,
-  timed_out
-};
-
-// What the parent counts: the results of the scenarios, and failures of a child process outside of a scenario.
-struct Summary
-{
-  std::array<int, 5> counts{};          // The number of scenarios per Result.
-  int child_processes = 0;              // The number of child processes that were started.
-  int child_failures = 0;               // The number of child processes that failed outside of a scenario.
-
-  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
-};
-
-// Print `verdict` for scenario `scenario`, followed by its output `output` if `result` is not passed, or if `verbose`.
-void report(Scenario const& scenario, Result result, std::string const& verdict, std::string const& output, bool verbose)
-{
-  std::cout << verdict << " " << scenario.name;
-  if (result != Result::passed)
-    std::cout << ": " << scenario.description;
-  std::cout << '\n';
-  if (result != Result::passed || verbose)
-    std::cout << output << '\n';
-}
-
-// Return the result and the verdict of a scenario that did not end, from the wait status `status` of the child process that ran it.
-std::pair<Result, std::string> result_of_death(int status)
-{
-  if (WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT)
-    return {Result::aborted, "ABORT"};
-  if (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM)
-    return {Result::timed_out, "HANG "};
-  if (WIFSIGNALED(status))
-    return {Result::crashed, std::string("CRASH (") + ::strsignal(WTERMSIG(status)) + ")"};
-  return {Result::crashed, "CRASH (exit code " + std::to_string(WEXITSTATUS(status)) + ")"};
-}
-
-// Return the scenario index that follows `marker` at the start of `line`, or nothing if `line` does not start with `marker`.
-std::optional<std::size_t> marker_index(std::string_view line, std::string_view marker)
-{
-  if (!line.starts_with(marker))
-    return std::nullopt;
-  line.remove_prefix(marker.size());
-  std::size_t index = 0;
-  auto const [end, error] = std::from_chars(line.data(), line.data() + line.size(), index);
-  if (error != std::errc{} || end == line.data())
-    return std::nullopt;
-  return index;
-}
-
-// Start a child process that runs the scenarios selected[first], selected[first + 1], ...; print the result of every scenario
-// that it begins, and count it in `summary`.
-//
-// Returns the index of the scenario to continue with: the one after the scenario that did not end, or selected.size() when
-// the child process got to the end, or stopped outside of a scenario.
-std::size_t run_children_from(std::vector<Scenario const*> const& selected, std::size_t first, bool verbose, Summary& summary)
-{
-  std::array<int, 2> pipe_fds{};
-  if (::pipe(pipe_fds.data()) != 0)
-  {
-    std::perror("pipe");
-    std::exit(2);
-  }
-  std::cout.flush();
-  pid_t const pid = ::fork();
-  if (pid < 0)
-  {
-    std::perror("fork");
-    std::exit(2);
-  }
-  if (pid == 0)
-  {
-    ::close(pipe_fds[0]);
-    run_child(selected, first, pipe_fds[1]);
-  }
-  ::close(pipe_fds[1]);
-  ++summary.child_processes;
-
-  std::optional<std::size_t> current;   // The scenario that the child began and did not end (yet).
-  std::size_t next = first;             // The scenario after the last one that ended.
-  std::string output;                   // The output of `current`, or that of the child outside of a scenario.
-  auto process_line = [&](std::string_view line) {
-    if (std::optional<std::size_t> const begun = marker_index(line, scenario_begin_marker); begun && *begun < selected.size())
-    {
-      current = begun;
-      output.clear();
-    }
-    else if (std::optional<std::size_t> const ended = marker_index(line, scenario_end_marker); ended && ended == current)
-    {
-      bool const passed = line.ends_with(" pass");
-      Result const result = passed ? Result::passed : Result::failed;
-      report(*selected[*current], result, passed ? "PASS " : "FAIL ", output, verbose);
-      ++summary.counts.at(static_cast<std::size_t>(result));
-      next = *current + 1;
-      current.reset();
-      output.clear();
-    }
-    else
-      output.append(line).append(1, '\n');
-  };
-
-  std::string pending;                  // Read output that does not end on a new-line yet.
-  std::array<char, 4096> buffer{};
-  for (;;)
-  {
-    ssize_t const n = ::read(pipe_fds[0], buffer.data(), buffer.size());
-    if (n > 0)
-    {
-      pending.append(buffer.data(), static_cast<std::size_t>(n));
-      std::size_t start = 0;
-      for (std::size_t newline; (newline = pending.find('\n', start)) != std::string::npos; start = newline + 1)
-        process_line(std::string_view{pending}.substr(start, newline - start));
-      pending.erase(0, start);
-    }
-    else if (n == 0 || errno != EINTR)
-      break;
-  }
-  ::close(pipe_fds[0]);
-  output += pending;
-  int status = 0;
-  while (::waitpid(pid, &status, 0) < 0 && errno == EINTR)
-    ;
-
-  if (current)
-  {
-    auto const [result, verdict] = result_of_death(status);
-    report(*selected[*current], result, verdict, output, verbose);
-    ++summary.counts.at(static_cast<std::size_t>(result));
-    return *current + 1;
-  }
-  bool const exited_normally = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-  if (next < selected.size() || !exited_normally)
-  {
-    ++summary.child_failures;
-    std::cout << "ERROR: the child process " << (exited_normally ? "exited" : "failed") << " after "
-              << (next == first ? "no scenario" : std::string("scenario ") + selected[next - 1]->name);
-    if (!exited_normally)
-      std::cout << " (" << result_of_death(status).second << ")";
-    std::cout << ":\n" << output << '\n';
-    // Scenarios that were not begun are not counted.
-  }
-  return selected.size();
 }
 
 void usage(char const* program)
@@ -1345,14 +1189,12 @@ int main(int argc, char* argv[])
   }
 
   // Normally one child process runs all scenarios; a new one is only started after a scenario that did not end.
-  Summary summary;
-  for (std::size_t next = 0; next < selected.size();)
-    next = run_children_from(selected, next, verbose, summary);
+  auto const summary = run_scenarios(selected, verbose);
   auto const [passed, failed, aborted, crashed, timed_out] = summary.counts;
   std::cout << selected.size() << " scenarios: " << passed << " passed, " << failed << " failed a check, " << aborted << " aborted, " << crashed << " crashed, "
             << timed_out << " hung; " << summary.child_processes << " child process" << (summary.child_processes == 1 ? "" : "es");
   if (summary.child_failures > 0)
     std::cout << ", of which " << summary.child_failures << " failed outside of a scenario";
   std::cout << ".\n";
-  return passed == static_cast<int>(selected.size()) && summary.child_failures == 0 ? 0 : 1;
+  return summary.exit_code;
 }

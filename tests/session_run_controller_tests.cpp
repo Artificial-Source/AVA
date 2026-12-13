@@ -1,7 +1,7 @@
 #include "sys.h"
 #include "tests/support/app_runtime_support.h"
+#include "tests/support/case_batch.h"
 #include "tests/support/session_test_support.h"
-#include "tests/support/syscall_errno_injection.h"
 #include "tests/support/test_env.h"
 #include "tests/support/test_harness.h"
 #include "tests/support/test_timeout.h"
@@ -14,6 +14,7 @@
 #include "ava/core/thread.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <barrier>
 #include <cerrno>
@@ -26,6 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -134,64 +136,39 @@ ava::core::Result<std::shared_ptr<ava::session::SessionAppendTarget>> persistent
   return ava::session::SessionAppendTarget::create_persistent(store, lease, ava::session::SessionReadLimits{});
 }
 
-// A ThreadSanitizer runtime keeps its own background thread, so forking the
-// instrumented parent can leave the child waiting on a runtime lock that no
-// thread will release. Run the cases inline there; CTest's timeout remains the
-// watchdog for that configuration.
-#if defined(__SANITIZE_THREAD__)
-constexpr bool kForkControllerCases = false;
-#elif defined(__has_feature)
-constexpr bool kForkControllerCases = !__has_feature(thread_sanitizer);
-#else
-constexpr bool kForkControllerCases = true;
-#endif
+struct ControllerCase
+{
+  constexpr ControllerCase(void (*function)(), char const* description) : body(function), name(description) { }
 
-bool run_controller_case_body(void (*body)(), std::string const& name)
+  void (*body)();
+  char const* name;
+
+  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+};
+
+bool run_controller_case(ControllerCase test, std::filesystem::path const& root)
 {
   auto const previous_failures = ava::tests::failures();
   try
   {
-    body();
+    auto directory = ScopedTestDirectory::create_unique(root, "case-");
+    ScopedEnvVar tmpdir("TMPDIR", directory.path().string());
+    test.body();
   }
   catch (std::exception const& error)
   {
-    expect(false, name + ": " + error.what());
+    expect(false, std::string(test.name) + ": " + error.what());
   }
   catch (...)
   {
-    expect(false, name + ": unexpected exception");
+    expect(false, std::string(test.name) + ": unexpected exception");
   }
+  // Forget this child's cached temp roots as well as its files. Never purge the suite's own roots when running inline.
+  if constexpr (!ava::tests::kRunningUnderTSan)
+    static_cast<void>(cleanup_owned_test_directories());
   return ava::tests::failures() == previous_failures;
 }
 
-// Keep closed gates and blocking joins inside one process; the parent owns
-// termination and the complete temporary namespace even when a regression hangs.
-[[nodiscard]] bool run_controller_case(void (*body)(), std::string const& name)
-{
-  auto directory = ScopedTestDirectory::create_unique(temp_root(), "controller-case-");
-  ScopedEnvVar tmpdir("TMPDIR", directory.path().string());
-  if constexpr (!kForkControllerCases)
-  {
-    // The suite process owns every directory here; its exit cleanup removes them.
-    return run_controller_case_body(body, name);
-  }
-  auto const child = ::fork();
-  if (!ava::tests::require(child >= 0, name + ": fork watchdog case"))
-    return false;
-  if (child == 0)
-  {
-    bool const passed = run_controller_case_body(body, name);
-    static_cast<void>(cleanup_owned_test_directories());
-    ::_exit(passed ? 0 : 1);
-  }
-  ava::tests::ScopedChild owner(child);
-  // Durable appends synchronize the session file, so one case can take tens of
-  // seconds on an unoptimized CI runner; the suite's CTest timeout is 180 s.
-  auto const status = owner.wait_until(ava::tests::now_plus_seconds(120));
-  ava::tests::expect_child_success(status ? std::expected<int, int>(*status) : std::expected<int, int>(std::unexpected(errno)), name);
-  // Do not accumulate hung cases until the outer suite watchdog intervenes.
-  return status.has_value() && WIFEXITED(*status);
-}
 void test_session_run_controller_transitions_and_guard_release()
 {
   ava::app::SessionRunController controller(ephemeral_controller_target());
@@ -2682,79 +2659,71 @@ void test_session_run_controller_bounds_and_reentrant_snapshot()
          "snapshot is reentrant and observes controller state without callback locking");
 }
 
+constexpr auto controller_cases = std::to_array<ControllerCase>({
+    {test_session_run_controller_transitions_and_guard_release, "test_session_run_controller_transitions_and_guard_release"},
+    {test_session_run_controller_concurrent_admit_wake_stop, "test_session_run_controller_concurrent_admit_wake_stop"},
+    {test_session_run_controller_distinct_concurrent_admissions_have_one_winner, "distinct concurrent admissions"},
+    {test_session_run_controller_generation_and_cancel_precedence, "test_session_run_controller_generation_and_cancel_precedence"},
+    {test_session_run_controller_committed_append_generation_rejects_stale_publication,
+     "test_session_run_controller_committed_append_generation_rejects_stale_publication"},
+    {test_session_run_controller_owner_and_generation_routes, "test_session_run_controller_owner_and_generation_routes"},
+    {test_runtime_session_destruction_does_not_own_background_coordinator, "test_runtime_session_destruction_does_not_own_background_coordinator"},
+    {test_session_run_controller_admission_inspection_and_join, "test_session_run_controller_admission_inspection_and_join"},
+    {test_session_run_controller_stable_join_and_command_kinds, "test_session_run_controller_stable_join_and_command_kinds"},
+    {test_session_run_controller_join_survives_outcome_eviction, "test_session_run_controller_join_survives_outcome_eviction"},
+    {test_session_run_controller_reused_id_joins_active_generation, "test_session_run_controller_reused_id_joins_active_generation"},
+    {test_session_run_controller_effective_failure_and_stop_reentry, "test_session_run_controller_effective_failure_and_stop_reentry"},
+    {test_session_run_controller_recovers_persistent_and_ephemeral_targets, "test_session_run_controller_recovers_persistent_and_ephemeral_targets"},
+    {test_session_run_controller_failed_and_inflight_recovery, "test_session_run_controller_failed_and_inflight_recovery"},
+    {test_session_run_controller_shutdown_during_recovery_and_queued_append, "test_session_run_controller_shutdown_during_recovery_and_queued_append"},
+    {test_session_run_controller_cross_thread_observer_shutdown_is_nonblocking, "test_session_run_controller_cross_thread_observer_shutdown_is_nonblocking"},
+    {test_session_run_controller_observer_reset_is_immediate_for_unrelated_observer,
+     "test_session_run_controller_observer_reset_is_immediate_for_unrelated_observer"},
+    {test_session_run_controller_nested_controller_membership_is_stack_aware, "test_session_run_controller_nested_controller_membership_is_stack_aware"},
+    {test_session_run_controller_unrelated_observer_shutdown_without_active_append,
+     "test_session_run_controller_unrelated_observer_shutdown_without_active_append"},
+    {test_session_run_controller_conditional_rejections_do_not_latch, "test_session_run_controller_conditional_rejections_do_not_latch"},
+    {test_session_run_controller_conditional_append_failures_latch_by_commit_state,
+     "test_session_run_controller_conditional_append_failures_latch_by_commit_state"},
+    {test_session_run_controller_failure_drains_tickets_with_exact_accounting, "test_session_run_controller_failure_drains_tickets_with_exact_accounting"},
+    {test_session_run_controller_batch_is_one_ticket_and_latches_failure, "test_session_run_controller_batch_is_one_ticket_and_latches_failure"},
+    {test_session_run_controller_concurrent_fifo_appends, "test_session_run_controller_concurrent_fifo_appends"},
+    {test_session_run_controller_routes_release_target_on_shutdown, "test_session_run_controller_routes_release_target_on_shutdown"},
+    {test_session_run_controller_exclusive_maintenance_reservation, "test_session_run_controller_exclusive_maintenance_reservation"},
+    {test_session_run_controller_authority_retirement_is_permanent, "test_session_run_controller_authority_retirement_is_permanent"},
+    {test_session_run_controller_compaction_compare_and_append, "test_session_run_controller_compaction_compare_and_append"},
+    {test_session_run_controller_compaction_snapshot_lane, "test_session_run_controller_compaction_snapshot_lane"},
+    {test_session_run_controller_bounds_and_reentrant_snapshot, "test_session_run_controller_bounds_and_reentrant_snapshot"},
+});
+
 }  // namespace
 
 void run_session_run_controller_tests()
 {
-  if (!run_controller_case(test_session_run_controller_transitions_and_guard_release, "test_session_run_controller_transitions_and_guard_release"))
+  // The parent owns the entire namespace even if a worker blocks at a gate or dies before cleaning up its case.
+  auto const directory = ScopedTestDirectory::create_unique(temp_root(), "controller-");
+  if constexpr (ava::tests::kRunningUnderTSan)
+  {
+    // CTest's suite timeout remains the watchdog for ThreadSanitizer.
+    for (auto const& test : controller_cases)
+      static_cast<void>(run_controller_case(test, directory.path()));
     return;
-  if (!run_controller_case(test_session_run_controller_concurrent_admit_wake_stop, "test_session_run_controller_concurrent_admit_wake_stop"))
-    return;
-  if (!run_controller_case(test_session_run_controller_distinct_concurrent_admissions_have_one_winner, "distinct concurrent admissions"))
-    return;
-  if (!run_controller_case(test_session_run_controller_generation_and_cancel_precedence, "test_session_run_controller_generation_and_cancel_precedence"))
-    return;
-  if (!run_controller_case(test_session_run_controller_committed_append_generation_rejects_stale_publication,
-                           "test_session_run_controller_committed_append_generation_rejects_stale_publication"))
-    return;
-  if (!run_controller_case(test_session_run_controller_owner_and_generation_routes, "test_session_run_controller_owner_and_generation_routes"))
-    return;
-  if (!run_controller_case(test_runtime_session_destruction_does_not_own_background_coordinator,
-                           "test_runtime_session_destruction_does_not_own_background_coordinator"))
-    return;
-  if (!run_controller_case(test_session_run_controller_admission_inspection_and_join, "test_session_run_controller_admission_inspection_and_join"))
-    return;
-  if (!run_controller_case(test_session_run_controller_stable_join_and_command_kinds, "test_session_run_controller_stable_join_and_command_kinds"))
-    return;
-  if (!run_controller_case(test_session_run_controller_join_survives_outcome_eviction, "test_session_run_controller_join_survives_outcome_eviction"))
-    return;
-  if (!run_controller_case(test_session_run_controller_reused_id_joins_active_generation, "test_session_run_controller_reused_id_joins_active_generation"))
-    return;
-  if (!run_controller_case(test_session_run_controller_effective_failure_and_stop_reentry, "test_session_run_controller_effective_failure_and_stop_reentry"))
-    return;
-  if (!run_controller_case(test_session_run_controller_recovers_persistent_and_ephemeral_targets,
-                           "test_session_run_controller_recovers_persistent_and_ephemeral_targets"))
-    return;
-  if (!run_controller_case(test_session_run_controller_failed_and_inflight_recovery, "test_session_run_controller_failed_and_inflight_recovery"))
-    return;
-  if (!run_controller_case(test_session_run_controller_shutdown_during_recovery_and_queued_append,
-                           "test_session_run_controller_shutdown_during_recovery_and_queued_append"))
-    return;
-  if (!run_controller_case(test_session_run_controller_cross_thread_observer_shutdown_is_nonblocking,
-                           "test_session_run_controller_cross_thread_observer_shutdown_is_nonblocking"))
-    return;
-  if (!run_controller_case(test_session_run_controller_observer_reset_is_immediate_for_unrelated_observer,
-                           "test_session_run_controller_observer_reset_is_immediate_for_unrelated_observer"))
-    return;
-  if (!run_controller_case(test_session_run_controller_nested_controller_membership_is_stack_aware,
-                           "test_session_run_controller_nested_controller_membership_is_stack_aware"))
-    return;
-  if (!run_controller_case(test_session_run_controller_unrelated_observer_shutdown_without_active_append,
-                           "test_session_run_controller_unrelated_observer_shutdown_without_active_append"))
-    return;
-  if (!run_controller_case(test_session_run_controller_conditional_rejections_do_not_latch, "test_session_run_controller_conditional_rejections_do_not_latch"))
-    return;
-  if (!run_controller_case(test_session_run_controller_conditional_append_failures_latch_by_commit_state,
-                           "test_session_run_controller_conditional_append_failures_latch_by_commit_state"))
-    return;
-  if (!run_controller_case(test_session_run_controller_failure_drains_tickets_with_exact_accounting,
-                           "test_session_run_controller_failure_drains_tickets_with_exact_accounting"))
-    return;
-  if (!run_controller_case(test_session_run_controller_batch_is_one_ticket_and_latches_failure,
-                           "test_session_run_controller_batch_is_one_ticket_and_latches_failure"))
-    return;
-  if (!run_controller_case(test_session_run_controller_concurrent_fifo_appends, "test_session_run_controller_concurrent_fifo_appends"))
-    return;
-  if (!run_controller_case(test_session_run_controller_routes_release_target_on_shutdown, "test_session_run_controller_routes_release_target_on_shutdown"))
-    return;
-  if (!run_controller_case(test_session_run_controller_exclusive_maintenance_reservation, "test_session_run_controller_exclusive_maintenance_reservation"))
-    return;
-  if (!run_controller_case(test_session_run_controller_authority_retirement_is_permanent, "test_session_run_controller_authority_retirement_is_permanent"))
-    return;
-  if (!run_controller_case(test_session_run_controller_compaction_compare_and_append, "test_session_run_controller_compaction_compare_and_append"))
-    return;
-  if (!run_controller_case(test_session_run_controller_compaction_snapshot_lane, "test_session_run_controller_compaction_snapshot_lane"))
-    return;
-  if (!run_controller_case(test_session_run_controller_bounds_and_reentrant_snapshot, "test_session_run_controller_bounds_and_reentrant_snapshot"))
-    return;
+  }
+
+  // Durable appends synchronize the session file, so one case can take tens of seconds on an unoptimized CI runner.
+  auto const summary = ava::tests::run_case_batch({
+      .size = controller_cases.size(),
+      .timeout = std::chrono::seconds(120),
+      .run = [&](std::size_t index) { return run_controller_case(controller_cases.at(index), directory.path()); },
+      .report =
+          [](std::size_t index, ava::tests::CaseResult const& result) {
+            auto const name = controller_cases.at(index).name;
+            if (result.outcome == ava::tests::CaseOutcome::passed)
+              expect(true, name);
+            else
+              expect(false, std::string(name) + ": " + result.verdict);
+          },
+      .deadline = ava::tests::now_plus_seconds(150),  // Leave time for cleanup and reporting before CTest's 180 s limit.
+  });
+  expect(summary.child_failures == 0 && summary.not_run == 0, "controller watchdog runs every case and exits normally outside cases");
 }
