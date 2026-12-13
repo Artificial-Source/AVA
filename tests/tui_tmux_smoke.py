@@ -9,10 +9,12 @@ import pathlib
 import shutil
 import signal
 import sys
+from importlib import import_module
+from typing import Callable
 
 from test_timing_trace import configure_test_timing, timing_span
 from tui_smoke_helpers import SKIP, SmokeContext, enabled
-from tui_tmux_scenarios import SCENARIOS, SCENARIO_HANDLERS
+from tui_tmux_scenarios import SCENARIOS
 
 
 def main() -> int:
@@ -24,6 +26,20 @@ def main() -> int:
     parser.add_argument("--root", required=True)
     args = parser.parse_args()
 
+    # Each CTest launches a fresh interpreter. Load only its allowlisted
+    # scenario, still checking the handler even when tmux is disabled.
+    module = import_module(f"tui_tmux_scenarios.{args.scenario}")
+    run_scenario = getattr(module, f"scenario_{args.scenario}")
+
+    # Keep the original traceback for module and handler loading failures.
+    try:
+        return _run(args, run_scenario)
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _run(args: argparse.Namespace, run_scenario: Callable[[SmokeContext], None]) -> int:
     if not enabled(os.environ.get("AVA_TUI_TMUX_SMOKE")):
         print("skipping tmux TUI smoke; set AVA_TUI_TMUX_SMOKE=1 to run")
         return SKIP
@@ -70,7 +86,7 @@ def main() -> int:
                 fake_mermaid_helper_exe=fake_mermaid_helper_exe,
                 tmux_exe=tmux_exe,
             )
-            SCENARIO_HANDLERS[args.scenario](context)
+            run_scenario(context)
         timing_outcome = "success"
     finally:
         if hasattr(signal, "SIGALRM"):
@@ -83,8 +99,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except Exception as exc:
-        print(str(exc), file=sys.stderr)
-        raise SystemExit(1)
+    raise SystemExit(main())

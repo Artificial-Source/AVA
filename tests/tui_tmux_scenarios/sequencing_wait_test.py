@@ -8,6 +8,7 @@ real sleeps.
 from __future__ import annotations
 
 import pathlib
+import subprocess
 import sys
 import types
 import unittest
@@ -179,6 +180,48 @@ def _harness(pane: object, on_send=None) -> tuple[FakeTmux, FakeTime, ExitStack]
     stack.enter_context(mock.patch.object(tui_smoke_helpers, "tmux", fake_tmux))
     stack.enter_context(mock.patch.object(tui_smoke_helpers, "time", clock))
     return fake_tmux, clock, stack
+
+
+class CaptureFailureTests(unittest.TestCase):
+    def test_exit_during_modal_close_is_not_a_successful_absence(self) -> None:
+        # The session exits during the second capture, not before the poll.
+        pane = mock.Mock(side_effect=[CTRLC_OVERLAY, RuntimeError("pane gone")])
+
+        def session_status(*args, **kwargs):
+            return types.SimpleNamespace(returncode=int(pane.call_count >= 2))
+
+        with (
+            mock.patch.object(tui_smoke_helpers, "time", FakeTime()),
+            mock.patch.object(tui_smoke_helpers, "capture", pane),
+            mock.patch.object(tui_smoke_helpers, "tmux", session_status),
+            self.assertRaises(RuntimeError) as raised,
+        ):
+            tui_smoke_helpers.wait_for_absent(CLIENT, SESSION, "Command /plugin", "plugin close")
+        self.assertIn("tmux session exited before plugin close", str(raised.exception))
+        self.assertIn(f"last screen:\n{CTRLC_OVERLAY}", str(raised.exception))
+        self.assertIn("pane gone", str(raised.exception))
+
+    def test_failed_styled_capture_retains_original_stderr_without_pane_contents(self) -> None:
+        client = tui_smoke_helpers.TmuxClient("tmux", pathlib.Path("tmux.sock"), {})
+
+        def fail(argv, **kwargs):
+            if "capture-pane" in argv:
+                return subprocess.CompletedProcess(argv, 1, "\x1b[31mprivate partial frame", "capture transport closed")
+            return subprocess.CompletedProcess(argv, 1, "", "no server running")
+
+        with mock.patch.object(subprocess, "run", fail), self.assertRaises(RuntimeError) as raised:
+            tui_smoke_helpers.wait_for_styled_screen_change(client, SESSION, "private prior frame", "theme update")
+        message = str(raised.exception)
+        self.assertIn("tmux session exited before theme update", message)
+        self.assertIn("capture transport closed", message)
+        self.assertNotIn("private", message)
+        self.assertNotIn("\x1b", message)
+
+    def test_live_session_capture_error_is_not_masked_by_an_absence_check(self) -> None:
+        pane = mock.Mock(side_effect=RuntimeError("capture-pane failed"))
+        _, _, stack = _harness(pane)
+        with stack, self.assertRaisesRegex(RuntimeError, "capture-pane failed"):
+            tui_smoke_helpers.assert_screen_absent_for(CLIENT, SESSION, "Command /plugin", "plugin closed")
 
 
 class PluginCommandSettlementTests(unittest.TestCase):

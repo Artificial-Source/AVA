@@ -161,17 +161,23 @@ void test_notification_before_wait_and_simultaneous_input()
   // A fallback deadline bounds a regressed lost notification without requiring
   // another thread or a sleep to establish that publication preceded the wait.
   fallback.start(2s);
+  auto const notification_deadline = fallback.get_expiration_point();
   wake.notify();
   copied_wake.notify();
   wake.notify();
   event_loop.wait();
   tui_timeout_handler.expire(Clock::now());
-  if (!ava::tests::require(fallback_ticks == 0 && event_loop.notified(),
-                           "notifications published before wait wake it without reaching the fallback deadline"))
+  if (!ava::tests::require(fallback_ticks == 0 && event_loop.notified(), "notifications published before wait wake it without reaching the fallback deadline"))
     return;
 
-  // No input is readable. If the first wait left duplicate wake hints behind,
-  // this wait would return before the armed deadline becomes due.
+  // Only the first wait needs a long watchdog. With the notification already
+  // consumed, even a short real deadline must be the next reason to wake up.
+  if (!ava::tests::require(
+          notification_deadline && fallback.get_expiration_point() == notification_deadline && tui_timeout_handler.next_deadline() == notification_deadline,
+          "the first wake preserves the pending watchdog deadline"))
+    return;
+  fallback.force_idle();
+  fallback.start(50ms);
   event_loop.wait();
   tui_timeout_handler.expire(Clock::now());
   if (!ava::tests::require(fallback_ticks == 1 && !event_loop.notified(), "repeated notifications coalesce and are consumed by one wait"))
@@ -180,12 +186,18 @@ void test_notification_before_wait_and_simultaneous_input()
   if (!ava::tests::require(pipe.publish(), "publish a final byte alongside a fresh notification"))
     return;
   fallback.start(2s);
+  auto const input_deadline = fallback.get_expiration_point();
   copied_wake.notify();
   event_loop.wait();
   tui_timeout_handler.expire(Clock::now());
   if (!ava::tests::require(fallback_ticks == 1 && event_loop.notified() && pipe.consume(),
                            "simultaneous input and a fresh wake return together without consuming the input byte"))
     return;
+  if (!ava::tests::require(input_deadline && fallback.get_expiration_point() == input_deadline && tui_timeout_handler.next_deadline() == input_deadline,
+                           "simultaneous readiness preserves the pending watchdog deadline"))
+    return;
+  fallback.force_idle();
+  fallback.start(50ms);
   event_loop.wait();
   tui_timeout_handler.expire(Clock::now());
   expect(fallback_ticks == 2 && !event_loop.notified(), "simultaneous fd readiness does not leave its notification pending for another wait");

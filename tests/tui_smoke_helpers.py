@@ -105,9 +105,12 @@ class TmuxClient:
             env=self.environment,
         )
         if check and result.returncode != 0:
+            # A failed capture can still return partial, styled pane contents.
+            # Keep tmux's diagnostic, never the failed capture's stdout.
+            output = "" if args[0] == "capture-pane" else f"stdout:\n{result.stdout}\n"
             raise RuntimeError(
                 f"tmux command failed ({result.returncode}): {' '.join(args)}\n"
-                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+                f"{output}stderr:\n{result.stderr}"
             )
         return result
 
@@ -121,13 +124,28 @@ def tmux(tmux_client: TmuxClient, *args: str, check: bool = True) -> subprocess.
 
 
 def capture(tmux_client: TmuxClient, session: str) -> str:
-    result = tmux(tmux_client, "capture-pane", "-t", session, "-p")
+    # An exact session target also proves liveness. A bare pane target can
+    # resolve to a window of the same name after the session has exited.
+    result = tmux(tmux_client, "capture-pane", "-t", f"={session}:", "-p")
     lines = [line.rstrip() for line in result.stdout.splitlines()]
     return "\n".join(lines)
 
 
 def capture_styled(tmux_client: TmuxClient, session: str) -> str:
-    return tmux(tmux_client, "capture-pane", "-e", "-t", session, "-p").stdout
+    return tmux(tmux_client, "capture-pane", "-e", "-t", f"={session}:", "-p").stdout
+
+
+def _poll_screen(tmux_client: TmuxClient, session: str, label: str, last: str, *, styled: bool = False) -> str:
+    timing_poll()
+    try:
+        return capture_styled(tmux_client, session) if styled else capture(tmux_client, session)
+    except RuntimeError as exc:
+        # Only pay for a second tmux client to distinguish session exit from
+        # capture failure. A failed read must never count as an empty screen.
+        if tmux(tmux_client, "has-session", "-t", f"={session}", check=False).returncode == 0:
+            raise
+        detail = "" if styled else f"\nlast screen:\n{last}"
+        raise RuntimeError(f"tmux session exited before {label}{detail}\n{exc}") from exc
 
 
 def save_evidence(root: pathlib.Path, name: str, screen: str) -> None:
@@ -147,11 +165,7 @@ def wait_for(tmux_client: TmuxClient, session: str, pattern: str, label: str, ti
     deadline = time.monotonic() + timeout
     last = ""
     while time.monotonic() < deadline:
-        timing_poll()
-        status = tmux(tmux_client, "has-session", "-t", session, check=False)
-        if status.returncode != 0:
-            raise RuntimeError(f"tmux session exited before {label}\nlast screen:\n{last}")
-        last = capture(tmux_client, session)
+        last = _poll_screen(tmux_client, session, label, last)
         if compiled.search(last):
             return last
         time.sleep(POLL_INTERVAL)
@@ -166,11 +180,7 @@ def wait_for_count(
     deadline = time.monotonic() + timeout
     last = ""
     while time.monotonic() < deadline:
-        timing_poll()
-        status = tmux(tmux_client, "has-session", "-t", session, check=False)
-        if status.returncode != 0:
-            raise RuntimeError(f"tmux session exited before {label}\nlast screen:\n{last}")
-        last = capture(tmux_client, session)
+        last = _poll_screen(tmux_client, session, label, last)
         if len(compiled.findall(last)) >= expected_count:
             return last
         time.sleep(POLL_INTERVAL)
@@ -185,11 +195,7 @@ def wait_for_absent(tmux_client: TmuxClient, session: str, pattern: str, label: 
     deadline = time.monotonic() + timeout
     last = ""
     while time.monotonic() < deadline:
-        timing_poll()
-        status = tmux(tmux_client, "has-session", "-t", session, check=False)
-        if status.returncode != 0:
-            raise RuntimeError(f"tmux session exited before {label}\nlast screen:\n{last}")
-        last = capture(tmux_client, session)
+        last = _poll_screen(tmux_client, session, label, last)
         if not compiled.search(last):
             return last
         time.sleep(POLL_INTERVAL)
@@ -205,11 +211,7 @@ def wait_for_screen_change(
     deadline = time.monotonic() + timeout
     last = previous
     while time.monotonic() < deadline:
-        timing_poll()
-        status = tmux(tmux_client, "has-session", "-t", session, check=False)
-        if status.returncode != 0:
-            raise RuntimeError(f"tmux session exited before {label}\nlast screen:\n{last}")
-        last = capture(tmux_client, session)
+        last = _poll_screen(tmux_client, session, label, last)
         if last != previous:
             return last
         time.sleep(POLL_INTERVAL)
@@ -229,11 +231,7 @@ def wait_for_styled_screen_change(
     deadline = time.monotonic() + timeout
     last = previous
     while time.monotonic() < deadline:
-        timing_poll()
-        status = tmux(tmux_client, "has-session", "-t", session, check=False)
-        if status.returncode != 0:
-            raise RuntimeError(f"tmux session exited before {label}")
-        last = capture_styled(tmux_client, session)
+        last = _poll_screen(tmux_client, session, label, last, styled=True)
         if last != previous:
             return last
         time.sleep(POLL_INTERVAL)
@@ -253,11 +251,7 @@ def wait_for_screen_state(
     deadline = time.monotonic() + timeout
     last = ""
     while time.monotonic() < deadline:
-        timing_poll()
-        status = tmux(tmux_client, "has-session", "-t", session, check=False)
-        if status.returncode != 0:
-            raise RuntimeError(f"tmux session exited before {label}\nlast screen:\n{last}")
-        last = capture(tmux_client, session)
+        last = _poll_screen(tmux_client, session, label, last)
         if predicate(last):
             return last
         time.sleep(POLL_INTERVAL)
@@ -274,11 +268,7 @@ def assert_screen_absent_for(
     deadline = time.monotonic() + duration
     last = ""
     while time.monotonic() < deadline:
-        timing_poll()
-        status = tmux(tmux_client, "has-session", "-t", session, check=False)
-        if status.returncode != 0:
-            raise RuntimeError(f"tmux session exited before {label}\nlast screen:\n{last}")
-        last = capture(tmux_client, session)
+        last = _poll_screen(tmux_client, session, label, last)
         if compiled.search(last):
             raise RuntimeError(f"{label}; unexpectedly matched /{pattern}/\nscreen:\n{last}")
         time.sleep(POLL_INTERVAL)
@@ -295,11 +285,7 @@ def assert_screen_present_for(
     deadline = time.monotonic() + duration
     last = ""
     while time.monotonic() < deadline:
-        timing_poll()
-        status = tmux(tmux_client, "has-session", "-t", session, check=False)
-        if status.returncode != 0:
-            raise RuntimeError(f"tmux session exited before {label}\nlast screen:\n{last}")
-        last = capture(tmux_client, session)
+        last = _poll_screen(tmux_client, session, label, last)
         if not compiled.search(last):
             raise RuntimeError(f"{label}; expected /{pattern}/\nscreen:\n{last}")
         time.sleep(POLL_INTERVAL)
