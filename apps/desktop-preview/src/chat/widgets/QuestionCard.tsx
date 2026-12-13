@@ -21,10 +21,15 @@ type QuestionCardProps = {
 };
 type RequestGate = Readonly<{ submitted: boolean; claim: () => boolean }>;
 
-export function QuestionCard({ request, value, onChange, onAnswer, onCancel, onRetry, titled = true }: QuestionCardProps) {
+// Changing the form clears its presentation and dialog draft, not the card's intent history.
+export function questionFormKey(request: QuestionView) {
+  return JSON.stringify([request.id, request.version, request.state, request.custom]);
+}
+
+export function QuestionCard({ request, titled = true, ...props }: QuestionCardProps) {
   const gate = useRequestIntent(request);
-  // Key only request-local presentation state; parent-supplied answers stay controlled.
-  return <QuestionForm key={JSON.stringify([request.id, request.version])} request={request} value={value} onChange={onChange} onAnswer={onAnswer} onCancel={onCancel} onRetry={onRetry} titled={titled} gate={gate} />;
+  const retry = useRequestIntent(request);
+  return <QuestionForm key={questionFormKey(request)} request={request} {...props} titled={titled} gate={gate} retry={retry} />;
 }
 
 function stateMessage(request: QuestionView, usable: boolean, sent: boolean) {
@@ -39,16 +44,13 @@ function stateMessage(request: QuestionView, usable: boolean, sent: boolean) {
   return '';
 }
 
-function QuestionForm({ request, value, onChange, onAnswer, onCancel, onRetry, titled, gate }: QuestionCardProps & { titled: boolean; gate: RequestGate }) {
+function QuestionForm({ request, value, onChange, onAnswer, onCancel, onRetry, titled, gate, retry }: QuestionCardProps & { titled: boolean; gate: RequestGate; retry: RequestGate }) {
   const id = useId();
   const customInput = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   // Choosing "Other…" is visible state even before anything is typed.
   const [otherChosen, setOtherChosen] = useState(false);
-  // One retry per version (this form is keyed by version), separate from the answer gate.
-  const [retried, setRetried] = useState(false);
-  const retrying = useRef(false);
   const valid = validQuestion(request);
   const enabled = valid && request.state === 'ready' && !gate.submitted;
   const answerValid = validAnswer(request, value);
@@ -68,12 +70,10 @@ function QuestionForm({ request, value, onChange, onAnswer, onCancel, onRetry, t
       {titled ? <h3 id={`${id}-title`} className={styles.title}>{request.title}</h3> : null}
       <p className={styles.description}>{request.description}</p>
       {failed ? <div className={styles.requestFailure}>
-        <p className={styles.runLine} role="status">{retried ? <span className={styles.failureMessage}>Retry requested.</span> : <><Status status="failed" /><span className={styles.failureMessage}>{status}</span></>}</p>
+        <p className={styles.runLine} role="status">{retry.submitted ? <span className={styles.failureMessage}>Retry requested.</span> : <><Status status="failed" /><span className={styles.failureMessage}>{status}</span></>}</p>
         {/* Stays mounted (aria-disabled, not disabled) after a retry so keyboard focus isn't dropped. */}
-        {onRetry ? <Button aria-disabled={retried || undefined} onClick={() => {
-          if (retrying.current) return;
-          retrying.current = true; setRetried(true);
-          onRetry({ id: request.id, version: request.version });
+        {onRetry ? <Button aria-disabled={retry.submitted || undefined} onClick={() => {
+          if (retry.claim()) onRetry({ id: request.id, version: request.version });
         }}>Retry</Button> : null}
       </div> : <form aria-label={request.title} noValidate onSubmit={(event) => {
         event.preventDefault();

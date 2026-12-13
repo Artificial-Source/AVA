@@ -249,6 +249,22 @@ describe('request dialogs', () => {
     await user.dblClick(within(dialog).getByRole('button', { name: 'Retry' }));
     expect(onRetry).toHaveBeenCalledTimes(1); expect(onIntent).not.toHaveBeenCalled();
   });
+  it('remembers Retry when an earlier question version returns after a reload', async () => {
+    const user = userEvent.setup(); const onRetry = vi.fn(); const onIntent = vi.fn();
+    const dialog = (scenario: string, version: number) => <QuestionDialog {...chrome} request={questionCase(scenario, version)} onIntent={onIntent} onRetry={onRetry} />;
+    const { rerender } = render(dialog('error', 1));
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    rerender(dialog('pending', 1));
+    rerender(dialog('error', 2));
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetry).toHaveBeenCalledTimes(2);
+    rerender(dialog('error', 1));
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    expect(screen.getByRole('status')).toHaveTextContent('Retry requested.');
+    expect(retry).toHaveAttribute('aria-disabled', 'true');
+    await user.click(retry);
+    expect(onRetry).toHaveBeenCalledTimes(2); expect(onIntent).not.toHaveBeenCalled();
+  });
   it('clears secret drafts when the supplied state goes stale without changing identity', async () => {
     const user = userEvent.setup(); const onIntent = vi.fn(); const request = questionCase('secret', 1);
     const result = render(<QuestionDialog {...chrome} request={request} onIntent={onIntent} />);

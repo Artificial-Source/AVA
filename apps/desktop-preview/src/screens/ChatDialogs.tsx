@@ -6,7 +6,7 @@ import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/csr/MagnifyingGl
 import type { PermissionView, QuestionAnswer, QuestionView, RunView, ToolView } from '../chat/contracts';
 import { validAnswer, validChoices, validIdentity, validPermission, validQuestion } from '../chat/requestValidation';
 import { PermissionCard } from '../chat/widgets/PermissionCard';
-import { QuestionCard } from '../chat/widgets/QuestionCard';
+import { QuestionCard, questionFormKey } from '../chat/widgets/QuestionCard';
 import { RunNotice } from '../chat/widgets/RunNotice';
 import { ToolActivityGroup } from '../chat/widgets/ToolActivityGroup';
 import { ChatStatus } from '../components/ChatStatus';
@@ -265,22 +265,27 @@ export function QuestionDialog({ request, onIntent, onRetry, ...chrome }: Dialog
   const focus = useDialogTransitionFocus(chrome.onDismiss);
   return <DialogFrame {...chrome} onDismiss={focus.dismiss} title={typeof request.title === 'string' && request.title.trim() ? request.title : 'Question'} description="Closing leaves this question unanswered.">
     <div {...focus.content}>
-      <QuestionBody key={JSON.stringify([request.id, request.version, request.state, request.custom])} request={request} onIntent={(intent) => { focus.capture(); onIntent(intent); }}
+      <QuestionBody request={request} onIntent={(intent) => { focus.capture(); onIntent(intent); }}
         onRetry={onRetry ? () => { focus.capture(); onRetry(); } : undefined} />
       <div className={styles.actions}><Button onClick={focus.dismiss}>Answer later</Button></div>
     </div>
   </DialogFrame>;
 }
 function QuestionBody({ request, onIntent, onRetry }: { request: QuestionView; onIntent: (intent: RequestReceipt) => void; onRetry?: () => void }) {
-  const [value, setValue] = useState<QuestionAnswer>({ selectedIds: [], customText: '' });
+  const key = questionFormKey(request);
+  const [draft, setDraft] = useState<{ key: string; value: QuestionAnswer } | null>(null);
   const gate = useViewGuard(JSON.stringify(request));
-  return <QuestionCard titled={false} request={request} value={value} onChange={(next) => { if (gate.valid() && request.state === 'ready' && validQuestion(request)) setValue(next); }} onAnswer={(intent) => {
+  // Drop even secret drafts on a scope change, without remounting the card and losing Retry receipts.
+  if (draft && draft.key !== key) setDraft(null);
+  return <QuestionCard titled={false} request={request} value={draft?.value ?? { selectedIds: [], customText: '' }} onChange={(value) => {
+    if (gate.valid() && request.state === 'ready' && validQuestion(request)) setDraft({ key, value });
+  }} onAnswer={(intent) => {
     if (!validAnswer(request, intent.answer) || request.state !== 'ready' || intent.id !== request.id || intent.version !== request.version || !gate.claim()) return;
-    setValue({ selectedIds: [], customText: '' });
+    setDraft(null);
     onIntent({ id: request.id, version: request.version, kind: 'question-answer' });
   }} onCancel={(identity) => {
     if (!validQuestion(request) || request.state !== 'ready' || identity.id !== request.id || identity.version !== request.version || !gate.claim()) return;
-    setValue({ selectedIds: [], customText: '' });
+    setDraft(null);
     onIntent({ ...identity, kind: 'question-cancel' });
   }} onRetry={onRetry ? (identity) => {
     if (request.state !== 'error' || identity.id !== request.id || identity.version !== request.version || !gate.claim()) return;

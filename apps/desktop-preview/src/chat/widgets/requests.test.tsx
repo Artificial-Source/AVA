@@ -207,9 +207,29 @@ describe('controlled question forms', () => {
     expect(retry).toHaveAttribute('aria-disabled', 'true'); expect(retry).toHaveFocus(); expect(screen.getByRole('status')).toHaveTextContent('Retry requested.');
     rerender(<QuestionCard request={{ ...failed, version: 2 }} {...props} onRetry={onRetry} />);
     await user.click(screen.getByRole('button', { name: 'Retry' })); expect(onRetry).toHaveBeenLastCalledWith({ id: 'opaque-question', version: 2 });
+    rerender(<QuestionCard request={failed} {...props} onRetry={onRetry} />);
+    const previous = screen.getByRole('button', { name: 'Retry' });
+    await user.click(previous);
+    expect(previous).toHaveAttribute('aria-disabled', 'true'); expect(screen.getByRole('status')).toHaveTextContent('Retry requested.');
+    expect(onRetry).toHaveBeenCalledTimes(2);
     rerender(<QuestionCard request={{ ...failed, version: 3, error: undefined }} {...props} />);
     expect(screen.queryByRole('button')).not.toBeInTheDocument(); expect(screen.getByRole('status')).toHaveTextContent('This question couldn’t be completed.');
     expect(onAnswer).not.toHaveBeenCalled(); expect(onCancel).not.toHaveBeenCalled(); expect(onRetry).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps Retry independent of answers and other questions with the same version', async () => {
+    const user = userEvent.setup(); const onRetry = vi.fn(); const onAnswer = vi.fn();
+    const props = { value: { selectedIds: ['a'], customText: '' }, onChange: vi.fn(), onRetry, onAnswer };
+    const { rerender } = render(<QuestionCard request={question} {...props} />);
+    await user.click(screen.getByRole('button', { name: 'Submit answer' }));
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    for (const id of [question.id, 'another-question']) {
+      rerender(<QuestionCard request={{ ...question, id, state: 'error' }} {...props} />);
+      expect(screen.getByRole('status')).toHaveTextContent('Failed');
+      await user.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(onRetry).toHaveBeenLastCalledWith({ id, version: 1 });
+    }
+    expect(onRetry).toHaveBeenCalledTimes(2);
   });
 
   it('masks custom secrets, never echoes them, and clears single-choice IDs for a custom answer', async () => {
