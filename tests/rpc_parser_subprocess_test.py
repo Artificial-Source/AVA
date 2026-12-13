@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
-from cli_test_support import isolated_environment
+from cli_test_support import isolated_environment, require
 from timeout_support import test_timeout
 
 
@@ -59,18 +59,21 @@ def main():
     payload = deep + b"".join(duplicate_records) + b'{"id":"usable","type":"get_protocol","future":{"unique":true}}\n'
     try:
         stdout, stderr = process.communicate(input=payload, timeout=test_timeout(5))
-        assert process.returncode == 0, (process.returncode, stderr)
+        require(process.returncode == 0, f"RPC process exited {process.returncode}: {stderr!r}")
         lines = stdout.splitlines()
-        assert len(lines) == 7, f"expected seven complete responses, got {stdout!r}; stderr={stderr!r}"
-        assert stdout.endswith(b"\n"), f"unterminated RPC response: {stdout!r}"
+        require(len(lines) == 7, f"expected seven complete responses, got {stdout!r}; stderr={stderr!r}")
+        require(stdout.endswith(b"\n"), f"unterminated RPC response: {stdout!r}")
         responses = [json.loads(line) for line in lines]
-        assert responses[0]["id"] == "deep"
-        assert responses[0]["error"]["code"] == "invalid_request"
-        for response in responses[1:6]:
-            assert response["success"] is False
-            assert response["error"]["code"] == "invalid_request"
-        assert responses[6]["id"] == "usable" and responses[6]["success"] is True
-        assert stderr == b"", stderr
+        deep_response = responses[0]
+        require(deep_response["id"] == "deep" and deep_response["success"] is False
+                and deep_response["error"]["code"] == "invalid_request",
+                f"deep request was not rejected correctly: {deep_response}")
+        for index, response in enumerate(responses[1:6], start=1):
+            require(response["success"] is False and response["error"]["code"] == "invalid_request",
+                    f"duplicate-key case {index} was not rejected correctly: {response}")
+        require(responses[6]["id"] == "usable" and responses[6]["success"] is True,
+                f"RPC parser did not recover: {responses[6]}")
+        require(stderr == b"", f"unexpected RPC stderr: {stderr!r}")
     finally:
         if process.poll() is None:
             process.kill()

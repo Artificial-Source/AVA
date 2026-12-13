@@ -16,7 +16,7 @@ import time
 from typing import Any
 
 from fake_provider import FakeProvider, launch_fake_provider
-from cli_test_support import isolated_environment
+from cli_test_support import isolated_environment, require
 from timeout_support import test_timeout
 
 
@@ -113,14 +113,16 @@ def main() -> int:
         env = base_environment(case)
         client = track_client(AvaRpcClient([str(args.ava), "--rpc", "--offline"], cwd=str(case / "workspace"), env=env))
         protocol = client.request("get_protocol", request_id="protocol", timeout=test_timeout(5))
-        assert protocol["protocol_version"] == 1 and protocol["event_schema_version"] == 1
-        assert client.process.stdin is not None
+        require(protocol["protocol_version"] == 1 and protocol["event_schema_version"] == 1,
+                "expected RPC protocol and event schema version 1")
+        require(client.process.stdin is not None, "RPC client has no stdin pipe")
         client.process.stdin.write(b"not-json\n")
         client.process.stdin.flush()
         initial = client.request("get_state", request_id="state", timeout=test_timeout(5))
         created = client.request("new_session", request_id="new", timeout=test_timeout(5))
-        assert initial["session_id"] != created["session_id"] and created["created"] is True
-        assert client.close(timeout=test_timeout(5)) == 0
+        require(initial["session_id"] != created["session_id"] and created["created"] is True,
+                "new_session did not create a distinct session after malformed input")
+        require(client.close(timeout=test_timeout(5)) == 0, "offline client did not exit cleanly")
 
         # Real streaming provider turn and event correlation.
         case = root / "stream"
@@ -128,8 +130,9 @@ def main() -> int:
         client = track_client(AvaRpcClient([str(args.ava), "--rpc"], cwd=str(case / "workspace"), env=env))
         result = client.request("prompt", request_id="stream-prompt", message="stream please", timeout=test_timeout(8))
         names = [event["name"] for event in client.events_by_request["stream-prompt"]]
-        assert result["final_text"] == "rpc stream" and "message_update" in names and "done" in names
-        assert client.close(timeout=test_timeout(5)) == 0
+        require(result["final_text"] == "rpc stream" and "message_update" in names and "done" in names,
+                f"stream result or correlated events incomplete: {result}, {names}")
+        require(client.close(timeout=test_timeout(5)) == 0, "streaming client did not exit cleanly")
         finish_provider(provider)
 
         # Tool execution plus permission hook/reply.
@@ -148,14 +151,17 @@ def main() -> int:
         result = client.request("prompt", request_id="tool-prompt", message="write target", timeout=test_timeout(8))
         # The shared provider uses the same terminal text for allow and deny;
         # the created file, not that canned text, proves execution was allowed.
-        assert result["final_text"] == "after permission deny" and target.read_text(encoding="utf-8") == "rpc new\n"
-        assert permission_events and permission_events[0]["payload"]["operation"] == "edit"
+        require(result["final_text"] == "after permission deny", f"unexpected permission prompt result: {result}")
+        require(target.read_text(encoding="utf-8") == "rpc new\n", "approved write did not persist expected content")
+        require(bool(permission_events) and permission_events[0]["payload"]["operation"] == "edit",
+                f"expected an edit permission request: {permission_events}")
         try:
             client.reply_permission(permission_events[0], "allow", timeout=test_timeout(5))
             raise AssertionError("duplicate resolver reply unexpectedly succeeded")
         except RpcError as error:
-            assert error.error["code"] == "invalid_request" and "no matching pending request" in error.error["message"]
-        assert client.close(timeout=test_timeout(5)) == 0
+            require(error.error["code"] == "invalid_request" and "no matching pending request" in error.error["message"],
+                    f"duplicate reply returned the wrong error: {error}")
+        require(client.close(timeout=test_timeout(5)) == 0, "permission client did not exit cleanly")
         finish_provider(provider)
 
         # Structured question hook/reply.
@@ -171,8 +177,9 @@ def main() -> int:
             AvaRpcClient([str(args.ava), "--rpc"], cwd=str(case / "workspace"), env=env, on_question=answer_question)
         )
         result = client.request("prompt", request_id="question-prompt", message="ask", timeout=test_timeout(8))
-        assert result["final_text"] == "after question reply" and question_events
-        assert client.close(timeout=test_timeout(5)) == 0
+        require(result["final_text"] == "after question reply" and bool(question_events),
+                f"question hook did not complete the prompt: {result}, {question_events}")
+        require(client.close(timeout=test_timeout(5)) == 0, "question client did not exit cleanly")
         finish_provider(provider)
 
         # Cooperative cancellation while the real provider subprocess is delayed.
@@ -193,17 +200,21 @@ def main() -> int:
         provider.wait_for_request(0, "delayed cancel provider request", timeout=test_timeout(5))
         canceled = client.request("cancel", request_id="cancel", timeout=test_timeout(5))
         prompt_thread.join(timeout=test_timeout(8))
-        assert not prompt_thread.is_alive() and canceled["active_run"] is True
-        assert prompt_outcome and isinstance(prompt_outcome[0], RpcError)
+        require(not prompt_thread.is_alive() and canceled["active_run"] is True,
+                f"active prompt did not settle while provider was gated: {canceled}")
+        require(len(prompt_outcome) == 1 and isinstance(prompt_outcome[0], RpcError),
+                f"expected cancellation RPC error: {prompt_outcome}")
         prompt_error = prompt_outcome[0].error
-        assert prompt_error["category"] == "unknown" and prompt_error["code"] == "canceled"
-        assert prompt_error["message"] == "agent loop canceled"
-        assert prompt_error["details"] == "unknown: agent loop canceled\n  boundary: during_provider_request"
+        require(prompt_error["category"] == "unknown" and prompt_error["code"] == "canceled",
+                f"unexpected cancellation error category or code: {prompt_error}")
+        require(prompt_error["message"] == "agent loop canceled", f"wrong cancellation message: {prompt_error}")
+        require(prompt_error["details"] == "unknown: agent loop canceled\n  boundary: during_provider_request",
+                f"wrong cancellation boundary: {prompt_error}")
         cancel_events = client.events_by_request["cancel-prompt"]
-        assert any(event["name"] == "canceled" for event in cancel_events)
-        assert all(event["name"] != "done" for event in cancel_events)
+        require(any(event["name"] == "canceled" for event in cancel_events), "prompt lacked a canceled event")
+        require(all(event["name"] != "done" for event in cancel_events), "canceled prompt emitted done")
         provider.release_request(0)
-        assert client.close(timeout=test_timeout(5)) == 0
+        require(client.close(timeout=test_timeout(5)) == 0, "canceled prompt client did not exit cleanly")
         finish_provider(provider)
 
         # Compaction is a joinable worker: stdin remains live and cancellation
@@ -212,7 +223,7 @@ def main() -> int:
         provider, env = start_provider(case, "compact-delayed")
         client = track_client(AvaRpcClient([str(args.ava), "--rpc"], cwd=str(case / "workspace"), env=env))
         seeded = client.request("prompt", request_id="compact-seed", message="seed compaction", timeout=test_timeout(5))
-        assert seeded["final_text"] == "before compact"
+        require(seeded["final_text"] == "before compact", f"unexpected compaction seed: {seeded}")
         compact_outcome: list[BaseException | dict[str, Any]] = []
 
         def run_compact() -> None:
@@ -227,12 +238,13 @@ def main() -> int:
         provider.wait_for_request(1, "delayed compact provider request", timeout=test_timeout(5))
         canceled = client.request("cancel", request_id="compact-cancel-request", timeout=test_timeout(2))
         compact_thread.join(timeout=test_timeout(5))
-        assert canceled["active_run"] is True
-        assert not compact_thread.is_alive(), "compaction cancellation waited for the still-gated provider response"
-        assert len(compact_outcome) == 1 and isinstance(compact_outcome[0], RpcError)
-        assert compact_outcome[0].error["code"] == "canceled"
+        require(canceled["active_run"] is True, f"cancel missed active compaction: {canceled}")
+        require(not compact_thread.is_alive(), "compaction cancellation waited for the still-gated provider response")
+        require(len(compact_outcome) == 1 and isinstance(compact_outcome[0], RpcError),
+                f"expected compaction RPC error: {compact_outcome}")
+        require(compact_outcome[0].error["code"] == "canceled", f"wrong compaction error: {compact_outcome[0]}")
         provider.release_request(1)
-        assert client.close(timeout=test_timeout(5)) == 0
+        require(client.close(timeout=test_timeout(5)) == 0, "canceled compaction client did not exit cleanly")
         provider.stop()
         return 0
     finally:

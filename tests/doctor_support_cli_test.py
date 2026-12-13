@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-from cli_test_support import isolated_environment, run_owned
+from cli_test_support import isolated_environment, require, run_owned
 from timeout_support import test_timeout
 import json
 from pathlib import Path
@@ -52,7 +52,7 @@ def snapshot(root: Path) -> dict[str, tuple[int, int, str]]:
 def assert_clean_output(completed: subprocess.CompletedProcess[str]) -> None:
     combined = completed.stdout + completed.stderr
     for forbidden in (CANARY, REMOTE, "marker-provider", "marker-plugin", "marker-mcp", "marker-lsp"):
-        assert forbidden not in combined, f"private canary escaped CLI output: {forbidden}"
+        require(forbidden not in combined, f"private canary escaped CLI output: {forbidden}")
 
 
 def seeded_environment(root: Path) -> tuple[dict[str, str], Path, socket.socket]:
@@ -207,17 +207,19 @@ def test_doctor_and_support(ava: Path, root: Path) -> None:
         before = snapshot(root)
 
         human = run(ava, ["doctor"], env, workspace)
-        assert human.returncode == 0, human.stderr
-        assert human.stdout.startswith("AVA doctor\n")
-        assert "version_platform" in human.stdout and "summary pass=" in human.stdout
+        require(human.returncode == 0, f"doctor exited {human.returncode}: {human.stderr}")
+        require(human.stdout.startswith("AVA doctor\n"), "missing human doctor heading")
+        require("version_platform" in human.stdout and "summary pass=" in human.stdout,
+                "human doctor output omitted version or summary")
         assert_clean_output(human)
-        assert snapshot(root) == before, "passive human doctor mutated the filesystem"
+        require(snapshot(root) == before, "passive human doctor mutated the filesystem")
 
         machine = run(ava, ["doctor", "--json"], env, workspace)
-        assert machine.returncode == 0, machine.stderr
+        require(machine.returncode == 0, f"JSON doctor exited {machine.returncode}: {machine.stderr}")
         report = json.loads(machine.stdout)
-        assert set(report) == {"schema_version", "checks", "summary"}
-        assert [check["label"] for check in report["checks"]] == [
+        require(set(report) == {"schema_version", "checks", "summary"}, "unexpected doctor report fields")
+        labels = [check["label"] for check in report["checks"]]
+        require(labels == [
             "version_platform",
             "config_root",
             "state_root",
@@ -229,17 +231,20 @@ def test_doctor_and_support(ava: Path, root: Path) -> None:
             "lsp_configuration",
             "lsp_builtin_clangd",
             "permission_rules",
-        ]
+        ], f"unexpected doctor checks or order: {labels}")
         checks = {check["label"]: check for check in report["checks"]}
-        assert checks["plugin_configuration"]["items"] == 1 and checks["plugin_configuration"]["errors"] == 0
-        assert checks["mcp_configuration"]["items"] == 1 and checks["mcp_configuration"]["enabled"] == 1
-        assert checks["lsp_configuration"]["items"] == 1 and checks["lsp_configuration"]["enabled"] == 1
-        assert checks["lsp_builtin_clangd"]["enabled"] == 1
-        assert checks["lsp_builtin_clangd"]["code"] in {"ready", "missing_optional", "unsafe_metadata"}
-        assert checks["permission_rules"]["items"] == 1
-        assert checks["auth_metadata"]["code"] == "unsafe_metadata"
+        require(checks["plugin_configuration"]["items"] == 1 and checks["plugin_configuration"]["errors"] == 0,
+                "doctor did not count the valid plugin")
+        for label in ("mcp_configuration", "lsp_configuration"):
+            require(checks[label]["items"] == 1 and checks[label]["enabled"] == 1,
+                    f"doctor did not report one enabled server for {label}")
+        require(checks["lsp_builtin_clangd"]["enabled"] == 1, "builtin clangd not reported as enabled")
+        require(checks["lsp_builtin_clangd"]["code"] in {"ready", "missing_optional", "unsafe_metadata"},
+                "unexpected builtin clangd diagnostic")
+        require(checks["permission_rules"]["items"] == 1, "doctor did not count the permission rule")
+        require(checks["auth_metadata"]["code"] == "unsafe_metadata", "doctor missed unsafe auth metadata")
         assert_clean_output(machine)
-        assert snapshot(root) == before, "passive JSON doctor mutated the filesystem"
+        require(snapshot(root) == before, "passive JSON doctor mutated the filesystem")
 
         try:
             listener.accept()
@@ -248,38 +253,42 @@ def test_doctor_and_support(ava: Path, root: Path) -> None:
             pass
 
         for marker in ("marker-provider", "marker-plugin", "marker-mcp", "marker-lsp"):
-            assert not (workspace / marker).exists(), f"doctor launched configured process: {marker}"
-        assert not (root / "state" / "ava" / "sessions").exists(), "doctor created a session"
+            require(not (workspace / marker).exists(), f"doctor launched configured process: {marker}")
+        require(not (root / "state" / "ava" / "sessions").exists(), "doctor created a session")
 
         first = run(ava, ["support", "export"], env, workspace)
         second = run(ava, ["support", "export"], env, workspace)
-        assert first.returncode == second.returncode == 0
         prefix = "Support artifact created: "
-        assert first.stdout.startswith(prefix) and first.stdout.endswith("\n")
-        assert second.stdout.startswith(prefix) and second.stdout.endswith("\n")
-        assert first.stdout != second.stdout
-        assert first.stderr == second.stderr == ""
-        assert_clean_output(first)
+        for export in (first, second):
+            require(export.returncode == 0, f"support export exited {export.returncode}")
+            require(export.stdout.startswith(prefix) and export.stdout.endswith("\n"),
+                    "support export did not report a newline-terminated artifact path")
+            require(export.stderr == "", "support export emitted stderr")
+            assert_clean_output(export)
+        require(first.stdout != second.stdout, "support export reused an artifact path")
         support_dir = root / "state" / "ava" / "support"
         artifacts = sorted(support_dir.glob("ava-support-v1-*.json"))
         reported = {Path(first.stdout[len(prefix):].strip()), Path(second.stdout[len(prefix):].strip())}
-        assert set(artifacts) == reported, "support export did not report its exact unique no-replace files"
-        assert len(artifacts) == 2, "support export did not publish unique no-replace files"
+        require(set(artifacts) == reported, "support export did not report its exact unique no-replace files")
+        require(len(artifacts) == 2, "support export did not publish unique no-replace files")
         for artifact_path in artifacts:
             metadata = artifact_path.stat()
-            assert stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1
-            artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
-            assert set(artifact) == {"schema_version", "generated_at", "ava", "doctor", "trace", "last_failure"}
-            assert set(artifact["ava"]) == {"version", "os", "arch"}
-            assert artifact["trace"] == {"schema_version": 1, "state": "malformed"}
-            assert artifact["last_failure"] == {"schema_version": 1, "state": "malformed"}
+            require(stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1,
+                    "support artifact must be private and singly linked")
             text = artifact_path.read_text(encoding="utf-8")
-            assert CANARY not in text and REMOTE not in text
-        assert stat.S_IMODE(support_dir.stat().st_mode) == 0o700
-        assert not list(support_dir.glob(".support-tmp-*")), "partial support publication remained"
-        assert not (root / "state" / "ava" / "sessions").exists(), "support export created a session"
+            require(CANARY not in text and REMOTE not in text, "private canary escaped into support artifact")
+            artifact = json.loads(text)
+            require(set(artifact) == {"schema_version", "generated_at", "ava", "doctor", "trace", "last_failure"},
+                    "unexpected support artifact fields")
+            require(set(artifact["ava"]) == {"version", "os", "arch"}, "unexpected support platform fields")
+            for field in ("trace", "last_failure"):
+                require(artifact[field] == {"schema_version": 1, "state": "malformed"},
+                        f"support artifact did not isolate malformed {field}")
+        require(stat.S_IMODE(support_dir.stat().st_mode) == 0o700, "support directory must be private")
+        require(not any(support_dir.glob(".support-tmp-*")), "partial support publication remained")
+        require(not (root / "state" / "ava" / "sessions").exists(), "support export created a session")
         for marker in ("marker-provider", "marker-plugin", "marker-mcp", "marker-lsp"):
-            assert not (workspace / marker).exists(), f"support export launched configured process: {marker}"
+            require(not (workspace / marker).exists(), f"support export launched configured process: {marker}")
         try:
             listener.accept()
             raise AssertionError("support export accessed the provider network endpoint")
@@ -307,29 +316,32 @@ def test_usage_and_required_failure(ava: Path, root: Path) -> None:
         "LIBCWD_RCFILE_NAME": str(libcwd_rcfile),
     })
     logical = run(ava, ["doctor", "--json"], env, workspace)
-    assert logical.returncode == 0
+    require(logical.returncode == 0, f"doctor failed for a safe symlink: {logical.stderr}")
     logical_report = json.loads(logical.stdout)
     logical_config = next(check for check in logical_report["checks"] if check["label"] == "config_root")
-    assert logical_config["status"] == "pass" and logical_config["code"] == "ready"
+    require(logical_config["status"] == "pass" and logical_config["code"] == "ready",
+            "doctor rejected a safe symlink target")
 
     target.chmod(0o755)
     failed = run(ava, ["doctor", "--json"], env, workspace)
-    assert failed.returncode == 1
+    require(failed.returncode == 1, f"unsafe config target returned {failed.returncode} instead of 1")
     report = json.loads(failed.stdout)
     config_check = next(check for check in report["checks"] if check["label"] == "config_root")
-    assert config_check["status"] == "fail" and config_check["code"] == "unsafe_metadata"
-    assert str(target) not in failed.stdout + failed.stderr
+    require(config_check["status"] == "fail" and config_check["code"] == "unsafe_metadata",
+            "doctor did not flag unsafe config target metadata")
+    require(str(target) not in failed.stdout + failed.stderr, "doctor exposed the config symlink target")
 
     for args in (["doctor", "--unknown"], ["doctor", "--json", "--json"], ["support"], ["support", "export", "--json"], ["support", "unknown"]):
         completed = run(ava, list(args), env, workspace)
-        assert completed.returncode == 2, (args, completed.returncode, completed.stdout, completed.stderr)
-        assert completed.stdout == ""
-        assert completed.stderr.startswith(f"{ava}: usage: {ava} ")
+        require(completed.returncode == 2, f"{args} returned {completed.returncode}: {completed.stdout!r} {completed.stderr!r}")
+        require(completed.stdout == "", f"{args} usage failure wrote to stdout")
+        require(completed.stderr.startswith(f"{ava}: usage: {ava} "), f"{args} did not report usage on stderr")
 
     outside_cwd = run(ava, ["--cwd", f"{workspace}-sibling", "--rpc"], env, workspace)
-    assert outside_cwd.returncode == 2
-    assert outside_cwd.stdout == ""
-    assert outside_cwd.stderr == f"{ava}: --cwd must be equal to or inside the workspace directory\n"
+    require(outside_cwd.returncode == 2, f"invalid --cwd returned {outside_cwd.returncode} instead of 2")
+    require(outside_cwd.stdout == "", "invalid --cwd wrote to stdout")
+    require(outside_cwd.stderr == f"{ava}: --cwd must be equal to or inside the workspace directory\n",
+            f"unexpected invalid --cwd diagnostic: {outside_cwd.stderr!r}")
 
 
 def main() -> int:

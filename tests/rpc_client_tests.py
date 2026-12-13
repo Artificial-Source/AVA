@@ -10,6 +10,7 @@ import queue
 import sys
 import threading
 import tempfile
+from cli_test_support import require
 from fake_provider import RpcTombstoneServer
 from timeout_support import test_timeout
 from typing import Any
@@ -37,9 +38,10 @@ def test_timeout_tombstone(AvaRpcClient: type[Any]) -> None:
                     pass
                 server.release_response()
                 event = client.events.get(timeout=test_timeout(5))
-                assert event["name"] == "late_response_sent"
-                assert client.request("get_state", request_id="reused", timeout=test_timeout(5)) == {"generation": 2}
-                assert client.close(timeout=test_timeout(5)) == 0
+                require(event["name"] == "late_response_sent", f"expected late response marker: {event}")
+                reused = client.request("get_state", request_id="reused", timeout=test_timeout(5))
+                require(reused == {"generation": 2}, f"reused id received the wrong generation: {reused}")
+                require(client.close(timeout=test_timeout(5)) == 0, "tombstone server did not exit cleanly")
             finally:
                 if client.process.poll() is None:
                     client.process.kill()
@@ -81,7 +83,7 @@ while True:
 
     def permission_hook(_event: dict[str, Any]) -> str:
         hook_started.set()
-        assert release_hook.wait(test_timeout(5))
+        require(release_hook.wait(test_timeout(5)), "permission hook was not released after cancellation")
         return "allow"
 
     client = AvaRpcClient(fake_command(server), on_permission=permission_hook)
@@ -104,22 +106,20 @@ while True:
     other_thread = threading.Thread(target=unrelated_request)
     try:
         prompt_thread.start()
-        assert hook_started.wait(test_timeout(5))
+        require(hook_started.wait(test_timeout(5)), "permission hook did not start")
         other_thread.start()
         canceled = client.request("cancel", request_id="cancel", timeout=test_timeout(5))
-        assert canceled["active_run"] is True
+        require(canceled["active_run"] is True, f"cancel did not find the active prompt: {canceled}")
         release_hook.set()
         prompt_thread.join(test_timeout(5))
         other_thread.join(test_timeout(5))
-        assert not prompt_thread.is_alive() and not other_thread.is_alive()
-        assert prompt_result and isinstance(prompt_result[0], RpcError)
-        assert other_result == [{"protocol_version": 1}]
-        try:
-            client.hook_errors.get_nowait()
-            raise AssertionError("benign late resolver rejection was reported as a hook error")
-        except queue.Empty:
-            pass
-        assert client.close(timeout=test_timeout(5)) == 0
+        require(not prompt_thread.is_alive() and not other_thread.is_alive(), "RPC requests did not settle after cancel")
+        require(len(prompt_result) == 1 and isinstance(prompt_result[0], RpcError),
+                f"canceled prompt did not return an RPC error: {prompt_result}")
+        require(other_result == [{"protocol_version": 1}], f"cancel affected unrelated request: {other_result}")
+        # The unrelated response can arrive before the resolver processes its rejection. Close joins the resolver.
+        require(client.close(timeout=test_timeout(5)) == 0, "cancellation server did not exit cleanly")
+        require(client.hook_errors.empty(), "benign late resolver rejection was reported as a hook error")
     finally:
         release_hook.set()
         if prompt_thread.ident is not None:
@@ -152,11 +152,13 @@ print(json.dumps({"id": prompt["id"], "type": "response", "success": True, "resu
 
     client = AvaRpcClient(fake_command(server), on_question=broken_hook, on_hook_error=on_hook_error)
     try:
-        assert client.request("prompt", request_id="prompt", message="ask", timeout=test_timeout(5))["final_text"] == "still completed"
+        result = client.request("prompt", request_id="prompt", message="ask", timeout=test_timeout(5))
+        require(result["final_text"] == "still completed", f"hook failure affected prompt: {result}")
         error = client.hook_errors.get(timeout=test_timeout(5))
-        assert callback_completed.wait(test_timeout(5)), "hook error callback did not complete"
-        assert isinstance(error, ValueError) and callback_errors == [error]
-        assert client.close(timeout=test_timeout(5)) == 0
+        require(callback_completed.wait(test_timeout(5)), "hook error callback did not complete")
+        require(isinstance(error, ValueError) and callback_errors == [error],
+                f"callback errors {callback_errors} did not match queued hook error {error!r}")
+        require(client.close(timeout=test_timeout(5)) == 0, "hook failure server did not exit cleanly")
     finally:
         if client.process.poll() is None:
             client.process.kill()
@@ -188,12 +190,13 @@ json.loads(sys.stdin.readline())
         except queue.Empty:
             pass
         worker.start()
-        assert client.events.get(timeout=test_timeout(5))["name"] == "pending_received"
+        require(client.events.get(timeout=test_timeout(5))["name"] == "pending_received",
+                "server did not acknowledge the pending request")
         client.send({"id": "release-eof", "type": "exit"})
         worker.join(test_timeout(5))
-        assert not worker.is_alive(), "EOF left a pending request blocked"
-        assert len(outcome) == 1 and isinstance(outcome[0], EOFError), outcome
-        assert client.close(timeout=test_timeout(5)) == 0
+        require(not worker.is_alive(), "EOF left a pending request blocked")
+        require(len(outcome) == 1 and isinstance(outcome[0], EOFError), f"expected EOF for pending request: {outcome}")
+        require(client.close(timeout=test_timeout(5)) == 0, "EOF server did not exit cleanly")
         for request_id in ("timed-out", "fresh"):
             try:
                 client.request("get_state", request_id=request_id, timeout=test_timeout(5))
@@ -216,13 +219,13 @@ print(json.dumps({"name": "stdin_closed", "type": "stdin_closed", "payload": {}}
 '''
     client = AvaRpcClient(fake_command(server))
     try:
-        assert client.events.get(timeout=test_timeout(5))["name"] == "stdin_closed"
+        require(client.events.get(timeout=test_timeout(5))["name"] == "stdin_closed", "server did not close stdin")
         try:
             client.request("get_state", request_id="broken-pipe", timeout=test_timeout(5))
             raise AssertionError("request write succeeded after the server closed stdin")
         except BrokenPipeError:
             pass
-        assert client.close(timeout=test_timeout(5)) == 0
+        require(client.close(timeout=test_timeout(5)) == 0, "broken-pipe server did not exit cleanly")
     finally:
         if client.process.poll() is None:
             client.process.kill()
