@@ -1171,8 +1171,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
         def git_identity_run(command, **_kwargs):
             if "status" in command:
                 return subprocess.CompletedProcess(command, 2, "", "status failed")
-            value = "a" * 40 if command[-1] == "HEAD" else "b" * 40
-            return subprocess.CompletedProcess(command, 0, value + "\n", "")
+            return subprocess.CompletedProcess(command, 0, "a" * 40 + "\n" + "b" * 40 + "\n", "")
 
         with mock.patch.object(self.module.subprocess, "run", side_effect=git_identity_run):
             identity = self.module.git_identity(pathlib.Path("/test/repository"))
@@ -1188,14 +1187,9 @@ class BenchmarkHarnessTests(unittest.TestCase):
             "commit_with_state": "a" * 40,
         }
 
-        def provenance_git(_repository, *arguments):
-            if arguments[0] == "status":
-                return "unknown"
-            return "a" * 40 if arguments[-1].endswith("^{commit}") else "b" * 40
-
         with (
             mock.patch.object(self.module, "git_identity", return_value=clean_identity),
-            mock.patch.object(self.module, "_git", side_effect=provenance_git),
+            mock.patch.object(self.module, "_git", return_value="unknown"),
             mock.patch.object(
                 self.module.subprocess,
                 "run",
@@ -1300,6 +1294,14 @@ class BenchmarkHarnessTests(unittest.TestCase):
             self.assertEqual(after_provenance["measured_checkout"]["repository"], str(after_root))
             self.assertEqual(after_provenance["measured_checkout"]["commit"], after_commit)
             self.assertEqual(after_provenance["measured_checkout"]["tree"], after_tree)
+            earlier = self.module.process_source_provenance(after_root, harness_repository, before_commit)
+            self.assertEqual(earlier["runtime_reference"]["commit"], before_commit)
+            self.assertEqual(earlier["runtime_reference"]["tree"], before_tree)
+            self.assertIs(earlier["runtime_reference"]["exact_production_path_equality"], False)
+            missing = self.module.process_source_provenance(after_root, harness_repository, "absent-tag")
+            self.assertEqual(missing["runtime_reference"]["commit"], "unknown")
+            self.assertEqual(missing["runtime_reference"]["tree"], "unknown")
+            self.assertIsNone(missing["runtime_reference"]["exact_production_path_equality"])
             self.assertNotIn(
                 "src/ava/plugin/runner_io.cpp",
                 {entry["path"] for entry in before_families["plugin"]["entries"]},

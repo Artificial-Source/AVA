@@ -803,8 +803,8 @@ def git_identity(repository: Path) -> dict[str, Any]:
             return "unknown"
         return completed.stdout.strip()
 
-    commit = git("rev-parse", "HEAD")
-    tree = git("rev-parse", "HEAD^{tree}")
+    revision = git("rev-parse", "HEAD^{commit}", "HEAD^{tree}").splitlines()
+    commit, tree = revision if len(revision) == 2 else ("unknown", "unknown")
     status = git("status", "--porcelain", "--untracked-files=normal")
     dirty = None if status == "unknown" else bool(status)
     if dirty is None:
@@ -2031,15 +2031,22 @@ def process_source_provenance(
     measured_source_root: Path, harness_repository: Path, runtime_reference: str
 ) -> dict[str, Any]:
     checkout = git_identity(measured_source_root)
-    harness = git_identity(harness_repository)
+    harness = checkout if measured_source_root == harness_repository else git_identity(harness_repository)
     harness_script = harness_repository / "scripts" / "benchmark-backend.py"
     production_paths = PROCESS_PRODUCTION_SOURCE_PATHS
-    reference_commit = _git(measured_source_root, "rev-parse", f"{runtime_reference}^{{commit}}")
-    reference_tree = (
-        _git(measured_source_root, "rev-parse", f"{runtime_reference}^{{tree}}")
-        if reference_commit != "unknown"
-        else "unknown"
-    )
+    # Bind HEAD and its full object ID to this checkout snapshot. Still
+    # probe tracked differences and untracked files independently below.
+    if runtime_reference == "HEAD" or (_is_full_git_object_id(runtime_reference) and runtime_reference == checkout["commit"]):
+        reference_commit, reference_tree = checkout["commit"], checkout["tree"]
+    else:
+        revision = _git(
+            measured_source_root, "rev-parse", "--revs-only", "--end-of-options",
+            f"{runtime_reference}^{{commit}}", f"{runtime_reference}^{{tree}}", "--",
+        ).splitlines()
+        if len(revision) == 2 and all(_is_full_git_object_id(value) for value in revision):
+            reference_commit, reference_tree = revision
+        else:
+            reference_commit = reference_tree = "unknown"
     if reference_commit == "unknown":
         production_equal: bool | None = None
     else:
