@@ -1579,6 +1579,90 @@ class BenchmarkHarnessTests(unittest.TestCase):
         checks = {check["name"]: check["passed"] for check in self.module.process_smoke_checks(document["results"], capabilities)}
         self.assertFalse(checks["application_startup_not_catastrophic"])
 
+    def smoke_gate(self, result, name="all_measured_correctness_checks"):
+        document = self.valid_process_document()
+        index = self.module.PROCESS_EXPECTED_RESULT_IDS.index(result["id"])
+        document["results"][index] = result
+        capabilities = {"process_supervisor": True, "platform_backend": "posix"}
+        checks = self.module.process_smoke_checks(document["results"], capabilities)
+        return {check["name"]: check["passed"] for check in checks}[name]
+
+    def test_process_smoke_requires_every_concurrent_observation_and_cleanup(self) -> None:
+        result_id = "supervisor_concurrent_records_64"
+        checks = {
+            "children_released": True, "confirmed_exec": True, "immediate_child_guard": True,
+            "latency_bounded": True, "live_records_zero": True, "natural_exit": True,
+            "records_finished": True, "settlement_once": True, "shutdown_complete": True,
+        }
+        samples = [
+            {**self.process_sample(checks=checks.copy()), "observation": n,
+             "metrics": {"batch_spawn_commit_ns": 10, "record_count": 64, "helper_invocation_ns": 20}}
+            for n in range(1, 65)
+        ]
+
+        def passes(batch):
+            # Recompute the count and statistics, just as for a short but
+            # syntactically valid response from the helper.
+            return self.smoke_gate(self.module.process_measured_result(result_id, batch, 1))
+
+        self.assertTrue(passes(samples))
+        self.assertFalse(passes(samples[:1]))
+        del samples[-1]["checks"]["settlement_once"]
+        self.assertFalse(passes(samples))
+        samples[-1]["checks"]["settlement_once"] = 1
+        self.assertFalse(passes(samples))
+
+    def test_process_smoke_rejects_cold_or_mislabeled_warm_spawns(self) -> None:
+        sample = self.process_sample(checks={
+            "confirmed_exec": True, "immediate_child_guard": True, "live_records_zero": True,
+            "natural_exit": True, "records_finished": True, "settlement_once": True, "shutdown_complete": True,
+        })
+
+        def passes(warmups, iterations):
+            sample["metrics"].update(warmup_count=warmups, iteration_count=iterations)
+            result = self.module.process_measured_result("supervisor_warm_sequential_spawn_commit", [sample], 1)
+            return self.smoke_gate(result)
+
+        self.assertTrue(passes(1, 1))
+        self.assertFalse(passes(0, 1))
+        self.assertFalse(passes(1, 2))
+
+    def test_process_smoke_requires_the_full_monitor_workload(self) -> None:
+        sample = self.process_sample(checks={
+            "backend_exact": True, "children_ready": True, "endpoint_eof": True,
+            "immediate_child_guard": True, "live_records_zero": True, "logarithmic_buckets": True,
+            "one_second_cap": True, "records_finished": True, "settlement_once": True,
+            "shutdown_complete": True, "zero_periodic_fallback": True,
+        })
+        sample["metrics"].update(record_count=64, hold_milliseconds=500, wall_time_ns=500_000_000, fallback_probes_delta=0)
+
+        def passes(backend="posix_fallback", **changes):
+            changed = {**sample, "metrics": {**sample["metrics"], **changes}}
+            result = self.module.process_measured_result(
+                "monitor_idle_posix_fallback_64", [changed], 1, {"monitor_backend": backend}
+            )
+            return self.smoke_gate(result)
+
+        self.assertTrue(passes())
+        self.assertFalse(passes(backend="automatic_pidfd"))
+        self.assertFalse(passes(record_count=1))
+        self.assertFalse(passes(hold_milliseconds=1))
+        self.assertFalse(passes(wall_time_ns=499_999_999))
+        del sample["checks"]["endpoint_eof"]
+        self.assertFalse(passes())
+
+    def test_process_smoke_bounds_negative_rss_deltas_across_runs(self) -> None:
+        def passes(first_delta):
+            samples = [
+                {**self.process_sample(), "run": n, "metrics": {"rss_delta_kib": delta}}
+                for n, delta in enumerate((first_delta, 1), 1)
+            ]
+            result = self.module.process_measured_result("supervisor_idle_scope_startup", samples, 2)
+            return self.smoke_gate(result, "idle_scope_rss_not_catastrophic")
+
+        self.assertTrue(passes(-1))
+        self.assertFalse(passes(-256 * 1024))
+
     def comparison_documents(self):
         before = self.valid_process_document()
         after = self.valid_process_document()

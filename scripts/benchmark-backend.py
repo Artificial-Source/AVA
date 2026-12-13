@@ -2529,6 +2529,77 @@ def run_capability_probe(
     return dict(metrics)
 
 
+# Check what the smoke requested, not just what a helper chose to emit.
+# Historical artifacts and process-baseline have separate sample contracts.
+_SMOKE_HOLD_MS = 500
+_SETTLED = {"shutdown_complete", "immediate_child_guard", "records_finished", "settlement_once"}
+_FINISHED = _SETTLED | {"live_records_zero"}
+_SPAWNED = _FINISHED | {"confirmed_exec", "natural_exit"}
+_SMOKE_CASE_CHECKS = {
+    "application_warm_startup": {"return_code_zero"},
+    "application_idle_rss": {"snapshots_present"},
+    "process-idle-scope": {
+        "monitor_not_started", "live_records_zero", "final_live_records_zero",
+        "shutdown_complete", "linux_thread_delta_zero", "immediate_child_delta_zero",
+    },
+    "process-first-spawn": _SPAWNED,
+    "process-warm-sequential": _SPAWNED,
+    "process-concurrent": _SPAWNED | {"children_released", "latency_bounded"},
+    "process-natural-exit": _FINISHED | {"expected_reason"},
+    "process-leader-first-descendant": _FINISHED | {
+        "descendant_ready", "expected_reason", "leader_exit_phase", "inherited_endpoint_eof",
+    },
+    "process-term-refusal": _FINISHED | {"child_ready", "expected_reason", "expected_escalation", "endpoint_eof"},
+    "process-shared-shutdown": _SETTLED | {"children_ready", "expected_reason", "endpoint_eof"},
+}
+_MONITOR_CHECKS = _FINISHED | {
+    "children_ready", "endpoint_eof", "backend_exact", "zero_periodic_fallback", "logarithmic_buckets", "one_second_cap",
+}
+_FAMILY_CHECKS = {"expected_response", "protocol_compatible", "shutdown_complete", "immediate_child_guard"}
+
+
+def _smoke_evidence_complete(result: dict[str, Any]) -> bool:
+    spec = PROCESS_RESULT_SPECS[result["id"]]
+    case = spec.get("case", result["id"])
+    if spec["family"] == "monitor":
+        expected_backend = "automatic_pidfd" if case == "process-monitor-pidfd" else "posix_fallback"
+        if result.get("metadata", {}).get("monitor_backend") != expected_backend:
+            return False
+        required = _MONITOR_CHECKS
+    elif result["id"].startswith("family_"):
+        required = _FAMILY_CHECKS
+        if result["authority"] == "supervised":
+            required = required | {"supervisor_record_finished", "supervisor_settlement_once"}
+    else:
+        required = _SMOKE_CASE_CHECKS[case]
+
+    # The schema also requires contiguous ordinals per run. A truncated
+    # batch must not pass simply by recomputing statistics on fewer samples.
+    per_run = spec["records"] if case == "process-concurrent" else 1
+    if len(result["samples"]) != result["repetitions"] * per_run:
+        return False
+    for sample in result["samples"]:
+        checks = sample["checks"]
+        if sample["observation"] > per_run or not all(checks.get(name) is True for name in required):
+            return False
+        if any(value is False for value in checks.values()):
+            return False
+        metrics = sample["metrics"]
+        if case == "process-warm-sequential":
+            for key in ("warmup_count", "iteration_count"):
+                if not _is_number(metrics.get(key)) or metrics[key] != 1:
+                    return False
+        if "records" in spec:
+            count = metrics.get("record_count")
+            if not _is_number(count) or count != spec["records"]:
+                return False
+        if spec["family"] == "monitor":
+            wall = metrics.get("wall_time_ns")
+            if metrics.get("hold_milliseconds") != _SMOKE_HOLD_MS or not _is_number(wall) or wall < _SMOKE_HOLD_MS * 1_000_000:
+                return False
+    return True
+
+
 def process_smoke_checks(results: Sequence[dict[str, Any]], capabilities: dict[str, Any]) -> list[dict[str, Any]]:
     by_id = {result["id"]: result for result in results}
     checks: list[dict[str, Any]] = []
@@ -2575,9 +2646,12 @@ def process_smoke_checks(results: Sequence[dict[str, Any]], capabilities: dict[s
         )
         add("pidfd_cases_honest", pidfd_valid, "measured automatic pidfd or pidfd_unavailable")
         scope = maximum("supervisor_idle_scope_startup")
-        scope_rss = maximum("supervisor_idle_scope_startup", "rss_delta_kib")
+        scope_samples = by_id["supervisor_idle_scope_startup"]["samples"]
+        scope_deltas = (sample["metrics"].get("rss_delta_kib") for sample in scope_samples)
         add("idle_scope_not_catastrophic", scope is not None and scope < 5_000_000_000, "< 5 seconds")
-        add("idle_scope_rss_not_catastrophic", scope_rss is not None and abs(scope_rss) < 256 * 1024, "absolute RSS delta < 256 MiB")
+        add("idle_scope_rss_not_catastrophic", bool(scope_samples) and all(
+            _is_number(delta) and abs(delta) < 256 * 1024 for delta in scope_deltas
+        ), "absolute RSS delta < 256 MiB")
         concurrent = maximum("supervisor_concurrent_records_64", "batch_spawn_commit_ns")
         add("concurrent_64_not_catastrophic", concurrent is not None and concurrent < 30_000_000_000, "batch < 30 seconds")
         for result_id in ("supervisor_leader_first_descendant_cleanup", "supervisor_term_refusal_escalation"):
@@ -2610,15 +2684,11 @@ def process_smoke_checks(results: Sequence[dict[str, Any]], capabilities: dict[s
         if "helper_invocation_ns" in sample.get("metrics", {})
     ]
     add("helper_invocations_not_catastrophic", bool(helper_times) and max(helper_times) < 30_000_000_000, "each helper invocation < 30 seconds")
-    measured_checks = [
-        value
-        for result in results
-        if result["status"] == "measured"
-        for sample in result["samples"]
-        for value in sample["checks"].values()
-        if isinstance(value, bool)
-    ]
-    add("all_measured_correctness_checks", bool(measured_checks) and all(measured_checks), "every emitted correctness and cleanup check is true")
+    measured_results = [result for result in results if result["status"] == "measured"]
+    incomplete = [result["id"] for result in measured_results if not _smoke_evidence_complete(result)]
+    add("all_measured_correctness_checks", bool(measured_results) and not incomplete,
+        "complete workload and successful correctness and cleanup checks"
+        + (f"; invalid: {', '.join(incomplete)}" if incomplete else ""))
     family_measured = all(by_id[result_id]["status"] == "measured" for result_id in PROCESS_EXPECTED_RESULT_IDS[-5:])
     add("all_legacy_family_lifecycles_measured", family_measured, "all five current-family drivers measured")
     return checks
@@ -2645,7 +2715,7 @@ def execute_process(args: argparse.Namespace) -> dict[str, Any]:
         shutdown_deadline_milliseconds = 10000 if args.suite == "process-smoke" else 2000
         common = ["--deadline-ms", str(shutdown_deadline_milliseconds), "--grace-ms", "75"]
         sequential_iterations = 1 if args.suite == "process-smoke" else 20
-        hold_milliseconds = 500 if args.suite == "process-smoke" else 2000
+        hold_milliseconds = _SMOKE_HOLD_MS if args.suite == "process-smoke" else 2000
         parallel_smoke = args.suite == "process-smoke" and args.runs == 1 and sys.platform.startswith("linux")
 
         def group(*cases: tuple[str, Sequence[str]]) -> None:
