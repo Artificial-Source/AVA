@@ -6,7 +6,10 @@
 #include "ava/plugin/discovery.h"
 #include "ava/plugin/manifest.h"
 #include "ava/plugin/runner.h"
+#include "ava/session/record.h"
 #include "ava/session/session_store.h"
+#include "ava/session/session_store_internal.h"
+#include "ava/session/validation.h"
 
 #include <cerrno>
 #include <chrono>
@@ -267,7 +270,50 @@ ava::session::SessionStore create_session_fixture(std::filesystem::path const& r
   auto lease = ava::session::SessionLease::create_and_acquire(store.session_path());
   if (!lease)
     fail(lease.error().format());
-  auto appended = store.append_validated_copy(*lease, session_entries(records));
+  auto entries = session_entries(records);
+  std::string prefix;
+  if (entries.size() > 1)
+  {
+    // Preflight the complete fixture in memory, without warming the measured
+    // file reader. Only the entry ID varies across these user messages.
+    auto const replay = ava::session::validate_session_replay(entries);
+    if (!replay.issues.empty())
+      fail("invalid benchmark history at entry " + replay.issues.front().entry_id);
+    for (std::size_t index = 0; index + 1 < entries.size(); ++index)
+    {
+      auto const& entry = entries[index];
+      auto const line = ava::session::serialize_session_entry_line(entry);
+      if (!line)
+        fail(line.error().format());
+      auto const parsed = ava::session::detail::parse_strict_session_record(*line, lease->canonical_path(), false);
+      if (!parsed)
+        fail(parsed.error().format());
+      if (parsed->id != entry.id || parsed->parent_id != entry.parent_id || parsed->type != entry.type || parsed->timestamp != entry.timestamp ||
+          parsed->data_json != entry.data_json || parsed->version != entry.version)
+        fail("benchmark session entry changed during serialization");
+      if (index == 0)
+        prefix.reserve((entries.size() - 1) * (line->size() - entry.id.size() + entries.back().id.size() + 1));
+      prefix += *line;
+      prefix += '\n';
+    }
+
+    // Write the prefix on the final append's checked descriptor, under the
+    // creating lease and path lock. One durability barrier covers both writes.
+    // Keep progress across short writes and the store's EINTR retries.
+    entries.erase(entries.begin(), std::prev(entries.end()));
+    store.set_append_write_for_test([remaining = std::string_view(prefix)](int fd, std::string_view last) mutable -> ssize_t {
+      while (!remaining.empty())
+      {
+        auto const written = ::write(fd, remaining.data(), remaining.size());
+        if (written <= 0)
+          return written;
+        remaining.remove_prefix(static_cast<std::size_t>(written));
+      }
+      return ::write(fd, last.data(), last.size());
+    });
+  }
+  auto appended = store.append_validated_copy(*lease, entries);
+  store.set_append_write_for_test({});
   if (!appended)
     fail(appended.error().format());
   return store;
