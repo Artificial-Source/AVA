@@ -7,6 +7,7 @@
 #include "ava/app/mermaid_render_coordinator.h"
 #include "ava/app/tui/mermaid_tui_bridge.h"
 #include "ava/app/tui/tui_display_settings.h"
+#include "ava/core/thread.h"
 
 #include <algorithm>
 #include <atomic>
@@ -153,6 +154,9 @@ class HelperReadiness
     args.insert(args.end(), std::make_move_iterator(mode.begin()), std::make_move_iterator(mode.end()));
     return helper_config(epoch, std::move(args));
   }
+
+  // Keep both PID files in this helper's private directory, independent of the shared logical test root.
+  [[nodiscard]] std::filesystem::path descendant_pid_file() const { return root_ / "child.pid"; }
 
   std::optional<pid_t> wait_ready(bool descendant = false)
   {
@@ -393,9 +397,8 @@ void test_typed_process_and_output_failures()
 
 void test_timeout_group_cleanup_cancel_reconfigure_and_shutdown()
 {
-  auto const root = create_empty_root("mermaid-lifecycle");
-  auto const child_pid_file = root / "child.pid";
   HelperReadiness timeout_helper;
+  auto const child_pid_file = timeout_helper.descendant_pid_file();
   auto coordinator = ava::app::MermaidRenderCoordinator::create(timeout_helper.configuration(1, {"group-timeout", child_pid_file.string()}));
   if (!ava::tests::require(coordinator.has_value(), coordinator ? "lifecycle coordinator starts" : coordinator.error().format()))
     return;
@@ -722,9 +725,13 @@ void run_mermaid_render_coordinator_tests()
   test_completion_notification_publication_registration_and_unregister();
   test_display_settings_mermaid_schema_and_preservation();
   test_no_shell_environment_and_descriptor_launch();
+
+  // After the environment overrides retire, overlap the real helper timeout with independent process and cache cases.
+  auto lifecycle = ava::core::make_async("mermaid_lifecycle", [] { test_timeout_group_cleanup_cancel_reconfigure_and_shutdown(); });
   test_typed_process_and_output_failures();
-  test_timeout_group_cleanup_cancel_reconfigure_and_shutdown();
   test_queue_deduplication_cache_and_bounds();
+  lifecycle.get();
+
   test_tui_bridge_epoch_reload_and_callback_lifetime();
   test_configuration_and_immediate_request_bounds();
 }

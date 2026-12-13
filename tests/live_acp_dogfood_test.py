@@ -227,7 +227,9 @@ import sys
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
     print("Zed 1.9.0 {ZED_COMMIT}")
     raise SystemExit(0)
-sys.stdout.write("x" * (17 * 1024 * 1024))
+chunk = b"x" * (1024 * 1024)
+for _ in range(17):
+    sys.stdout.buffer.write(chunk)
 sys.stdout.flush()
 signal.pause()
 """,

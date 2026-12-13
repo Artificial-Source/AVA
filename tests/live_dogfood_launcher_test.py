@@ -2,6 +2,7 @@
 """Offline destructive-root and privacy regressions for live dogfood launchers."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from cli_test_support import isolated_environment, owned_popen, run_owned
 from timeout_support import test_timeout
@@ -397,10 +398,18 @@ while True:
 def assert_launcher_checks(source, root):
     fake_ava = root / "fake-ava.py"
     create_fake_ava(fake_ava)
-    for launcher in LAUNCHERS:
+
+    def check_launcher(launcher):
         assert_success_and_parent_survival(source, fake_ava, root, launcher)
         assert_rejections_precede_execution(source, fake_ava, root, launcher)
         assert_setup_failure_stops_execution(source, fake_ava, root, launcher)
+
+    # Each launcher owns separate case directories. Keep the same two-launch
+    # bound as the matrix and join both before starting it.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        checks = [pool.submit(check_launcher, launcher) for launcher in LAUNCHERS]
+        for check in checks:
+            check.result()
     assert_parallel_matrix_integration(source, fake_ava, root)
     shutil.rmtree(root / "matrix", ignore_errors=False)
 

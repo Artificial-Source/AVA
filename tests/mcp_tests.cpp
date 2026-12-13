@@ -1957,6 +1957,8 @@ void test_mcp_supervisor_lifecycle()
   }
   auto live_records = mcp_records(*live_authority->supervisor);
   expect(live_records.size() == 1 && mcp_completely_settled(live_records.front()), "live MCP shutdown produces one complete Supervisor settlement");
+  expect(live_records.size() == 1 && live_records.front().reason == ava::process::TerminationReasonV1::NaturalExit,
+         "a cooperative MCP server exits on stdin EOF during the natural shutdown grace");
   finish_mcp_supervisor(*live_authority);
 
   auto descendant_authority = make_mcp_test_authority();
@@ -2008,7 +2010,9 @@ void test_mcp_supervisor_lifecycle()
   refusal_server.command = refusal_script.string();
   auto refusal = ava::mcp::McpStdioClient::start(refusal_server, fake_client_options(workspace, refusal_authority->run));
   expect(refusal.has_value(), "MCP TERM-refusal fixture initializes only after installing its signal disposition");
-  auto refusal_shutdown = refusal ? shutdown_for_test(**refusal) : ava::core::VoidResult(std::unexpected(refusal.error()));
+  // The initialization reply proves the TERM trap is installed. Exercise expiry of the client's
+  // default EOF grace before TERM-to-KILL escalation instead of extending it to five seconds.
+  auto refusal_shutdown = refusal ? (*refusal)->shutdown() : ava::core::VoidResult(std::unexpected(refusal.error()));
   expect(refusal_shutdown.has_value(), "MCP shutdown completes for a ready TERM-refusing child");
   auto refusal_records = mcp_records(*refusal_authority->supervisor);
   ava::tests::expect_all(
