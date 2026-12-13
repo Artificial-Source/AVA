@@ -225,8 +225,8 @@ void test_settled_status_requires_complete_cleanup()
 void test_pre_reservation_deadline_is_unavailable_without_record()
 {
   ClipboardFixture fixture("pre-reservation-deadline");
-  auto result = ava::app::testing::ClipboardImageTestAccess::capture_list_after_preparation_delay(fixture.scope, AVA_FAKE_CLIPBOARD_CHILD_PATH,
-                                                                                                  "pre-reservation-deadline", fixture.log, 1100ms);
+  auto result = ava::app::testing::ClipboardImageTestAccess::capture_list_with_elapsed_preparation(fixture.scope, AVA_FAKE_CLIPBOARD_CHILD_PATH,
+                                                                                                   "pre-reservation-deadline", fixture.log, 1100ms);
   auto const snapshot = fixture.snapshot();
   ava::tests::expect_all("preparation exhausting the helper deadline is unavailable before any process authority is created",
                          {{"unavailable", result && !*result},

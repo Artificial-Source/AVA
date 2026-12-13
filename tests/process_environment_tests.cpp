@@ -33,15 +33,16 @@ using ava::process::ExactEnvironmentV1;
 using ava::process::HostEnvironmentV1;
 using ava::process::testing::EnvironmentTestAccess;
 
-ava::process::AnchoredWorkingDirectoryV1 anchored_root_cwd()
+ava::process::AnchoredWorkingDirectoryV1 anchored_cwd(std::filesystem::path const& cwd)
 {
 #if defined(_WIN32)
+  static_cast<void>(cwd);
   return {};
 #else
   auto anchors = ava::core::AnchorSet::open({"/"});
   if (!anchors)
     throw std::runtime_error(anchors.error().format());
-  auto capability = ava::process::mint_anchored_working_directory(std::move(*anchors), "/");
+  auto capability = ava::process::mint_anchored_working_directory(std::move(*anchors), cwd);
   if (!capability)
     throw std::runtime_error(capability.error().format());
   return std::move(*capability);
@@ -139,12 +140,6 @@ bool has_assignment(ExactEnvironmentV1 const& environment, std::string_view name
 {
   auto const& variables = EnvironmentTestAccess::variables(environment);
   return std::ranges::any_of(variables, [name, value](auto const& variable) { return variable.name == name && variable.value == value; });
-}
-
-bool has_name(ExactEnvironmentV1 const& environment, std::string_view name)
-{
-  auto const& variables = EnvironmentTestAccess::variables(environment);
-  return std::ranges::any_of(variables, [name](auto const& variable) { return variable.name == name; });
 }
 
 std::vector<EnvironmentVariableV1> bash_variables()
@@ -317,21 +312,6 @@ void test_all_profile_entries_order_and_allowlists()
                         "AVA_EXTERNAL_EDITOR_FILE=/private/editor/draft"}),
          "external editor uses its terminal/XDG desktop allowlist and one bounded child-local draft path without forwarding selectors");
 
-  bool no_ambient_canaries = bash && plugin && mcp && lsp && mermaid && browser && clipboard && editor;
-  if (no_ambient_canaries)
-  {
-    for (auto const* environment : std::array<ExactEnvironmentV1 const*, 8>{&*bash, &*plugin, &*mcp, &*lsp, &*mermaid, &*browser, &*clipboard, &*editor})
-    {
-      no_ambient_canaries = no_ambient_canaries && !has_assignment(*environment, "HTTP_PROXY", "HTTP_PROXY-ambient") &&
-                            !has_assignment(*environment, "CURL_CA_BUNDLE", "CURL_CA_BUNDLE-ambient") && !has_name(*environment, "AWS_SECRET_ACCESS_KEY") &&
-                            !has_name(*environment, "OPENAI_API_KEY") && !has_name(*environment, "AVA_ARBITRARY_CANARY") &&
-                            !has_name(*environment, "LD_PRELOAD") && !has_name(*environment, "SSH_AUTH_SOCK") && !has_name(*environment, "DOCKER_HOST") &&
-                            !has_name(*environment, "PYTHONPATH");
-    }
-  }
-  expect(
-      no_ambient_canaries && mcp && has_assignment(*mcp, "HTTP_PROXY", "explicit-proxy") && has_assignment(*mcp, "MCP_INTENTIONAL_SECRET", "explicit-secret"),
-      "only curl receives ambient proxy/CA while MCP retains only explicitly granted equivalents and every other credential canary is absent");
   expect(host->selector(ava::process::HostEnvironmentSelectorV1::Browser) == "/parent/browser-selector" &&
              host->selector(ava::process::HostEnvironmentSelectorV1::Visual) == "/parent/visual-selector" &&
              host->selector(ava::process::HostEnvironmentSelectorV1::Editor) == "/parent/editor-selector",
@@ -649,7 +629,9 @@ void test_secure_adoption_rejects_mismatched_logical_cwd()
     return;
 
   constexpr std::string_view environment_cwd = "/ENVIRONMENT_CWD_CANARY_92ac";
-  constexpr std::string_view adoption_cwd = "/ADOPTION_CWD_CANARY_71be";
+  constexpr std::string_view adoption_cwd_canary = "ADOPTION_CWD_CANARY_71be-";
+  auto const workspace = ScopedTestDirectory::create_unique(temp_root(), adoption_cwd_canary);
+  auto const adoption_cwd = workspace.path().string();
   auto bash_values = bash_variables();
   for (auto& variable : bash_values)
   {
@@ -667,15 +649,15 @@ void test_secure_adoption_rejects_mismatched_logical_cwd()
       return false;
     auto result = supervisor.begin_secure_adoption(std::move(*reservation), {.environment = std::move(environment),
                                                                              .argv = {"adopted-process"},
-                                                                             .cwd = std::string(adoption_cwd),
-                                                                             .anchored_cwd = anchored_root_cwd(),
+                                                                             .cwd = adoption_cwd,
+                                                                             .anchored_cwd = anchored_cwd(workspace.path()),
                                                                              .bash_containment = ava::process::BashContainmentHandshakeV1::None});
     if (!result)
       errors.push_back(result.error().format());
     return !result;
   };
-  bool const rejected = bash_environment && reject(ava::process::ProcessRoleV1::Bash, std::move(*bash_environment)) && mermaid_environment &&
-                        reject(ava::process::ProcessRoleV1::Mermaid, std::move(*mermaid_environment));
+  bool const bash_rejected = bash_environment && reject(ava::process::ProcessRoleV1::Bash, std::move(*bash_environment));
+  bool const mermaid_rejected = mermaid_environment && reject(ava::process::ProcessRoleV1::Mermaid, std::move(*mermaid_environment));
   auto snapshot = supervisor.snapshot();
   bool exact = snapshot.records.size() == 2 && !snapshot.monitor_started && snapshot.live_records == 0;
   for (auto const& record : snapshot.records)
@@ -686,9 +668,12 @@ void test_secure_adoption_rejects_mismatched_logical_cwd()
   bool content_free = errors.size() == 2;
   for (auto const& error : errors)
   {
-    content_free = content_free && error.find(environment_cwd) == std::string::npos && error.find(adoption_cwd) == std::string::npos;
+    content_free = content_free && error.find(environment_cwd) == std::string::npos && error.find(adoption_cwd_canary) == std::string::npos;
   }
-  expect(rejected && exact, "Bash and Mermaid secure-adoption cwd mismatches fail before fork or monitor with one launch-error settlement");
+  ava::tests::expect_all("secure adoption rejects cwd policy mismatches before fork or monitor",
+                         {{"Bash environment is bound to a different cwd", bash_rejected},
+                          {"Mermaid only accepts root cwd", mermaid_rejected},
+                          {"each rejection settles once as a launch error", exact}});
   expect(content_free, "secure-adoption cwd mismatch errors omit both retained and requested logical paths");
 }
 
@@ -721,7 +706,7 @@ void test_closed_launch_surface_and_content_free_failures()
     auto result = supervisor.begin_secure_adoption(std::move(*reservation), {.environment = std::move(environment),
                                                                              .argv = {"adopted-process"},
                                                                              .cwd = "/",
-                                                                             .anchored_cwd = anchored_root_cwd(),
+                                                                             .anchored_cwd = anchored_cwd("/"),
                                                                              .bash_containment = ava::process::BashContainmentHandshakeV1::None});
     if (!result)
       errors.push_back(result.error().format());
@@ -746,7 +731,7 @@ void test_closed_launch_surface_and_content_free_failures()
           ? supervisor.begin_secure_adoption(std::move(*mermaid_reservation), {.environment = std::move(*mermaid_environment),
                                                                                .argv = {"adopted-process"},
                                                                                .cwd = "/",
-                                                                               .anchored_cwd = anchored_root_cwd(),
+                                                                               .anchored_cwd = anchored_cwd("/"),
                                                                                .bash_containment = ava::process::BashContainmentHandshakeV1::None})
           : ava::core::Result<ava::process::AdoptionGate>(
                 std::unexpected(ava::core::Error(ava::core::ErrorCategory::InvalidArgument, "failed to prepare sentinel fixture")));

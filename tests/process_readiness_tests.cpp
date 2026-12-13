@@ -588,52 +588,29 @@ void test_invalid_watches_are_rejected()
                                                                                                     {"child settled", status.has_value()}});
 }
 
-void test_completion_creation_races_repeat()
+bool observe_completion_channel_before_final(ava::process::Supervisor& supervisor, ava::process::OwnerPathV1 const& application)
 {
-  auto application = application_owner();
-  ava::process::Supervisor supervisor;
-  SupervisorFallback fallback(supervisor);
-  bool final_before_create = true;
-  bool create_before_final = true;
-
-  for (int iteration = 0; iteration < 6; ++iteration)
+  auto gated = spawn_fake(supervisor, application, "input-gate", ava::process::StreamModeV1::Capture, ava::process::StreamModeV1::Discard,
+                          ava::process::StreamModeV1::Discard);
+  auto latch = std::make_shared<Latch>();
+  ava::process::testing::SupervisorTestAccess::set_after_completion_channel_create_hook(supervisor, [latch] { latch->arrive_and_wait(); });
+  std::optional<ProcessActivityV1> observed;
+  std::thread waiter;
+  if (gated)
   {
-    auto finished = spawn_fake(supervisor, application, "normal", ava::process::StreamModeV1::Discard, ava::process::StreamModeV1::Discard,
-                               ava::process::StreamModeV1::Discard);
-    auto status = finished ? wait_status(supervisor, finished->handle) : std::nullopt;
-    auto activity = finished ? supervisor.wait_for_activity(finished->handle, std::span<PipeWatchV1 const>{}, ava::tests::now_plus_seconds(1s))
-                             : ava::core::Result<ProcessActivityV1>(std::unexpected(finished.error()));
-    final_before_create = final_before_create && status && activity && activity->process_finished && !activity->deadline_expired;
-
-    auto gated = spawn_fake(supervisor, application, "input-gate", ava::process::StreamModeV1::Capture, ava::process::StreamModeV1::Discard,
-                            ava::process::StreamModeV1::Discard);
-    auto latch = std::make_shared<Latch>();
-    ava::process::testing::SupervisorTestAccess::set_after_completion_channel_create_hook(supervisor, [latch] { latch->arrive_and_wait(); });
-    std::optional<ProcessActivityV1> observed;
-    bool observation_failed = false;
-    std::thread waiter;
-    if (gated)
-    {
-      waiter = std::thread([&] {
-        auto activity = supervisor.wait_for_activity(gated->handle, std::span<PipeWatchV1 const>{}, ava::tests::now_plus_seconds(2s));
-        if (activity)
-          observed.emplace(std::move(*activity));
-        else
-          observation_failed = true;
-      });
-    }
-    bool const created = gated && latch->wait_until(ava::tests::now_plus_seconds(2s));
-    bool const released = created && gated->standard_input && write_text(*gated->standard_input, "X", ava::tests::now_plus_seconds(1s));
-    latch->release();
-    if (waiter.joinable())
-      waiter.join();
-    ava::process::testing::SupervisorTestAccess::clear_after_completion_channel_create_hook(supervisor);
-    create_before_final =
-        create_before_final && created && released && observed && !observation_failed && observed->process_finished && !observed->deadline_expired;
+    waiter = std::thread([&] {
+      auto activity = supervisor.wait_for_activity(gated->handle, std::span<PipeWatchV1 const>{}, ava::tests::now_plus_seconds(2s));
+      if (activity)
+        observed.emplace(std::move(*activity));
+    });
   }
-
-  expect(final_before_create && create_before_final,
-         "final-before-channel and channel-before-final publication orders repeat without a lost completion wakeup");
+  bool const created = gated && latch->wait_until(ava::tests::now_plus_seconds(2s));
+  bool const released = created && gated->standard_input && write_text(*gated->standard_input, "X", ava::tests::now_plus_seconds(1s));
+  latch->release();
+  if (waiter.joinable())
+    waiter.join();
+  ava::process::testing::SupervisorTestAccess::clear_after_completion_channel_create_hook(supervisor);
+  return created && released && observed && observed->process_finished && !observed->deadline_expired;
 }
 
 void test_completion_descriptor_hygiene_and_bounds()
@@ -691,7 +668,8 @@ void test_completion_descriptor_hygiene_and_bounds()
       gated->standard_input.reset();
     }
 
-    bool records_ok = released && gated_status.has_value();
+    bool final_before_create = true;
+    bool create_before_final = true;
     for (int iteration = 0; iteration < 20; ++iteration)
     {
       auto child = spawn_fake(supervisor, application, "normal", ava::process::StreamModeV1::Discard, ava::process::StreamModeV1::Discard,
@@ -699,13 +677,18 @@ void test_completion_descriptor_hygiene_and_bounds()
       auto status = child ? wait_status(supervisor, child->handle) : std::nullopt;
       auto activity = child ? supervisor.wait_for_activity(child->handle, std::span<PipeWatchV1 const>{}, ava::tests::now_plus_seconds(1s))
                             : ava::core::Result<ProcessActivityV1>(std::unexpected(child.error()));
-      records_ok = records_ok && status && activity && activity->process_finished;
+      final_before_create = final_before_create && status && activity && activity->process_finished && !activity->deadline_expired;
+      if (iteration < 6)
+        create_before_final = observe_completion_channel_before_final(supervisor, application) && create_before_final;
     }
     auto const cycle = ava::process::testing::SupervisorTestAccess::pulse_monitor(supervisor);
     static_cast<void>(ava::process::testing::SupervisorTestAccess::wait_for_monitor_cycle(supervisor, cycle, ava::tests::now_plus_seconds(1s)));
     auto monitor = ava::process::testing::SupervisorTestAccess::monitor_snapshot(supervisor);
     auto after_records = descriptor_count();
-    expect(records_ok, "the gated child and all subsequent records complete");
+    ava::tests::expect_all("both completion-channel publication orders repeat without a lost wakeup",
+                           {{"initial gated child released and settled", released && gated_status.has_value()},
+                            {"final before channel", final_before_create},
+                            {"channel before final", create_before_final}});
     expect(monitor.counters.current_watches == 0, "completed records leave no monitor watches");
     expect_descriptor_growth(baseline, after_records, monitor.counters.current_wake_descriptors, "completed records leave only the monitor wake descriptors");
   }
@@ -738,7 +721,6 @@ void run_process_readiness_tests()
   test_absolute_deadline_survives_eintr();
   test_early_poll_timeout_preserves_activity_deadline();
   test_invalid_watches_are_rejected();
-  test_completion_creation_races_repeat();
   test_completion_descriptor_hygiene_and_bounds();
   test_public_header_has_no_native_identity_accessor();
 #endif

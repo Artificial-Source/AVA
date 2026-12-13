@@ -100,10 +100,10 @@ std::optional<ava::process::ProcessSnapshotV1> wait_for_snapshot(ava::process::S
 {
   while (Clock::now() < deadline)
   {
+    auto const cycle = SupervisorTestAccess::monitor_cycle(supervisor);
     auto snapshot = supervisor.snapshot();
     if (predicate(snapshot))
       return snapshot;
-    auto const cycle = SupervisorTestAccess::monitor_cycle(supervisor);
     static_cast<void>(SupervisorTestAccess::wait_for_monitor_cycle(supervisor, cycle, deadline));
   }
   auto snapshot = supervisor.snapshot();
