@@ -557,14 +557,28 @@ void test_app_rpc_permission_reply_session_grant_flow()
   bool const requested = output_buffer.wait_contains("\"resolver_request_id\":\"permission_", std::chrono::seconds(2));
   auto const resolver_request_id = extract_json_string_field(output_buffer.str(), "resolver_request_id");
   expect(requested && !resolver_request_id.empty(), "RPC permission session grant test observes resolver request id");
+  // Queue the follow-up while p1 is still blocked; the reply can let the worker deactivate an empty queue.
+  input_buffer.push("{\"id\":\"p2\",\"type\":\"follow_up\",\"message\":\"read outside again\"}\n");
   input_buffer.push("{\"id\":\"reply\",\"type\":\"permission_reply\",\"request_id\":\"" + resolver_request_id +
                     "\",\"correlation_id\":\"p1\",\"decision\":\"allow_session\"}\n");
-  input_buffer.push("{\"id\":\"p2\",\"type\":\"follow_up\",\"message\":\"read outside again\"}\n");
   bool const first_completed = wait_for_rpc_response(output_buffer, "p1", std::chrono::seconds(2));
   input_buffer.push("{\"id\":\"grants\",\"type\":\"permission_grants\"}\n");
   bool const grant_listed = wait_for_rpc_response(output_buffer, "grants", std::chrono::seconds(2));
   bool const second_completed = wait_for_rpc_response(output_buffer, "p2", std::chrono::seconds(2));
   auto const grant_output = output_buffer.str();
+  auto const expect_prompt = [&](std::string_view id, std::string_view answer, std::string_view call_id) {
+    auto const response = rpc_response_line(grant_output, id).value_or("");
+    auto const success = ava::core::json::field_value_start(response, "success");
+    auto const prompt = ava::core::json::object_field(response, "result").value_or("");
+    auto const timeline = ava::core::json::strict_objects_in_array_field(prompt, "tool_timeline");
+    expect_all("RPC session grant prompt " + std::string(id),
+               {{"successful response", success && response.substr(*success).starts_with("true")},
+                {"expected answer", ava::core::json::string_field(prompt, "final_text") == answer},
+                {"successful read", timeline && timeline->size() == 1 && ava::core::json::string_field(timeline->front(), "call_id") == call_id &&
+                                        ava::core::json::string_field(timeline->front(), "status") == "success"}});
+  };
+  expect_prompt("p1", "first grant done", "call_read_first");
+  expect_prompt("p2", "second grant done", "call_read_second");
   auto const grant_response = rpc_response_line(grant_output, "grants").value_or("");
   auto const grant_id = extract_json_string_field(grant_response, "grant_id");
   expect(!grant_id.empty(), "RPC grant listing returns the grant identity for revocation");

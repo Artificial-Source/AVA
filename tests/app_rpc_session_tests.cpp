@@ -21,6 +21,7 @@
 #include "ava/session/validation.h"
 #include "ava/provider/openai_provider.h"
 #include "ava/core/error.h"
+#include "ava/core/json.h"
 #include "ava/core/result.h"
 #include "ava/core/thread.h"
 
@@ -41,6 +42,7 @@
 #include <sstream>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -443,9 +445,22 @@ void test_app_rpc_current_session_reads_reject_path_replacement()
 
   auto const jsonl = out.str();
   auto pathname_entries = session_r->store.load();
-  expect(result && replaced && jsonl.find("replaced") != std::string::npos && jsonl.find("RPC_REPLACEMENT_CANARY") == std::string::npos && pathname_entries &&
-             pathname_entries->size() == 1 && pathname_entries->front().data_json.find("RPC_REPLACEMENT_CANARY") != std::string::npos,
-         "current-session RPC messages, metadata, stats, and validation fail closed after authority binding without serializing replacement content");
+  expect(result && replaced && jsonl.find("RPC_REPLACEMENT_CANARY") == std::string::npos && pathname_entries && pathname_entries->size() == 1 &&
+             pathname_entries->front().data_json.find("RPC_REPLACEMENT_CANARY") != std::string::npos,
+         "current-session RPC reads do not serialize the replacement history present at the session path");
+  for (std::string_view const id : {"messages", "metadata", "stats", "validate"})
+  {
+    auto const response = rpc_response_line(jsonl, id).value_or("");
+    auto const success = ava::core::json::field_value_start(response, "success");
+    auto const error = ava::core::json::object_field(response, "error").value_or("");
+    // The hook swaps the file during get_messages. Later reads fail earlier, when binding the path to the lease.
+    std::string_view const diagnostic = id == "messages" ? "lease-bound session read target was replaced after snapshot"
+                                                         : "persistent read authority does not identify one regular leased inode";
+    expect_all("RPC " + std::string(id) + " rejects the replaced session",
+               {{"failed response", success && response.substr(*success).starts_with("false")},
+                {"session error", ava::core::json::string_field(error, "code") == "session_error"},
+                {"replacement diagnostic", ava::core::json::string_field(error, "message") == diagnostic}});
+  }
 }
 
 void test_app_rpc_session_metadata_name_and_labels()

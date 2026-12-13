@@ -26,6 +26,7 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -365,7 +366,11 @@ void test_agent_loop_parallel_read_search_preserves_provider_order_and_replay()
   expect(audits.size() == 2 && audit_id_0.starts_with("permreq_") && audit_id_1.starts_with("permreq_") && audit_id_0 != audit_id_1 &&
              ava::core::json::string_field(audits[0].data_json, "operation") == "search" &&
              ava::core::json::string_field(audits[1].data_json, "operation") == "search",
-         "parallel read/search commits unique buffered permission audit entries in provider order");
+         "parallel read/search commits unique buffered search permission audits");
+  expect(result && result->tool_timeline.size() == 2 && result->tool_timeline[0].permission_request_ids.size() == 1 &&
+             result->tool_timeline[0].permission_request_ids.front() == audit_id_0 && result->tool_timeline[1].permission_request_ids.size() == 1 &&
+             result->tool_timeline[1].permission_request_ids.front() == audit_id_1,
+         "parallel read/search commits each permission audit in the corresponding provider timeline slot");
 
   auto const projection = entries ? ava::session::classify_assistant_output(*entries) : ava::session::AssistantOutputProjection{};
   auto const committed_calls = entries ? agent_loop_test::committed_function_call_ids(*entries) : std::vector<std::string>{};
@@ -377,11 +382,31 @@ void test_agent_loop_parallel_read_search_preserves_provider_order_and_replay()
   expect(entries && projection.turns.size() == 2 && committed_calls == std::vector<std::string>({"glob_a", "glob_b"}) &&
              bound_results == std::vector<std::string>({"glob_a", "glob_b"}),
          "parallel read/search commits provider-ordered v4 functions and exact bound results");
-  auto const continuation = transport.requests().size() >= 2 ? transport.requests()[1].body : std::string{};
-  auto const continuation_a = continuation.find("glob_a");
-  auto const continuation_b = continuation.find("glob_b");
-  expect(transport.requests().size() == 2 && continuation_a != std::string::npos && continuation_b != std::string::npos && continuation_a < continuation_b,
-         "parallel read/search continuation replay keeps provider-order tool results");
+  if (!ava::tests::require(transport.requests().size() == 2, "parallel read/search sends exactly one continuation"))
+    return;
+  auto replay = ava::core::json::strict_objects_in_array_field(transport.requests()[1].body, "input");
+  if (!ava::tests::require(replay.has_value(), "parallel read/search continuation contains a valid input array"))
+    return;
+  std::erase_if(*replay, [](auto const& item) {
+    auto const type = ava::core::json::string_field(item, "type");
+    return type != "function_call" && type != "function_call_output";
+  });
+  if (!ava::tests::require(replay->size() == 4, "parallel read/search replays exactly two native calls and two outputs"))
+    return;
+  auto const matches_slot = [&](std::size_t slot, std::string_view type, std::string_view call_id) {
+    auto const& item = (*replay)[slot];
+    return ava::core::json::string_field(item, "type") == type && ava::core::json::string_field(item, "call_id") == call_id;
+  };
+  // The output byte budget can truncate the glob JSON. Check actual matched paths in the retained text, not the call arguments.
+  auto const output_a = ava::core::json::string_field((*replay)[2], "output").value_or("");
+  auto const output_b = ava::core::json::string_field((*replay)[3], "output").value_or("");
+  ava::tests::expect_all("parallel read/search replays ordered glob calls followed by their matching results",
+                         {{"first call", matches_slot(0, "function_call", "glob_a")},
+                          {"second call", matches_slot(1, "function_call", "glob_b")},
+                          {"first output", matches_slot(2, "function_call_output", "glob_a")},
+                          {"first matches", output_a.contains("/a/file_0.txt") && !output_a.contains("/b/file_")},
+                          {"second output", matches_slot(3, "function_call_output", "glob_b")},
+                          {"second matches", output_b.contains("/b/file_0.txt") && !output_b.contains("/a/file_")}});
 }
 
 void test_agent_loop_parallel_read_search_zero_max_workers_completes_turn()
