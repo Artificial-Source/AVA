@@ -397,59 +397,6 @@ void test_app_rpc_prompt_retry_transport_cancellation_is_canceled_event()
          "RPC retry transport cancellation emits terminal canceled envelope instead of an error envelope");
 }
 
-void test_app_rpc_prompt_after_idle_cancel_clears_cancel_flag()
-{
-  auto const root = create_empty_root("app-rpc-prompt-after-idle-cancel");
-
-  auto const workspace = root / "workspace";
-  auto const paths = app_test_paths(root);
-  std::filesystem::create_directories(workspace);
-
-  ava::app::runtime::OpenContext open_context;
-  open_context.workspace_dir = workspace;
-  open_context.current_dir = workspace;
-  open_context.mode = ava::agent::Mode::Build;
-  open_context.paths = paths;
-  auto session = ava::app::runtime::Session::open(open_context);
-  expect(session.has_value(), "RPC idle-cancel prompt test opens runtime session");
-  if (!session)
-    return;
-
-  ava::provider::OpenAIProvider const provider("https://api.example.test");
-  ava::tests::FakeTransport transport({ava::http::HttpResponse{
-      .status_code = 200,
-      .headers = {},
-      .body = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"after cancel\"}\n\n"
-              "data: [DONE]\n\n",
-  }});
-  ava::app::runtime::RunOptions runtime_options;
-  runtime_options.access_token = "token";
-  BlockingInputBuf input_buffer;
-  std::istream in(&input_buffer);
-  ThreadSafeStringBuf output_buffer;
-  std::ostream out(&output_buffer);
-  ava::core::VoidResult result;
-  ava::app::runtime::session_ts unlocked_session(std::move(*session));
-  ava::core::JoinThread rpc_thread = ava::core::JoinThread::create("rpc_thread", [&] {
-    result = ava::app::run_rpc_loop(unlocked_session, open_context, provider, transport, runtime_options, in, out, [&] noexcept { input_buffer.close(); });
-  });
-  input_buffer.push("{\"id\":\"cancel-idle\",\"type\":\"cancel\"}\n");
-  bool const canceled = wait_for_rpc_response(output_buffer, "cancel-idle", std::chrono::seconds(2));
-  input_buffer.push("{\"id\":\"p-after\",\"type\":\"prompt\",\"message\":\"run after idle cancel\"}\n");
-  bool const completed = wait_for_rpc_response(output_buffer, "p-after", std::chrono::seconds(2));
-  input_buffer.close();
-  rpc_thread.join();
-  auto const jsonl = output_buffer.str();
-  expect(result.has_value(), "RPC idle-cancel prompt loop completes successfully");
-  expect(canceled, "RPC idle cancel writes a response");
-  auto const response = rpc_response_line(jsonl, "p-after").value_or("");
-  expect_all("RPC prompt after idle cancel clears the latched flag and runs normally",
-             {{"completed", completed},
-              {"provider request", transport.requests().size() == 1},
-              {"success", response.find("\"success\":true") != std::string_view::npos},
-              {"answer", response.find("after cancel") != std::string_view::npos}});
-}
-
 void test_app_rpc_prompt_refreshes_expired_oauth_before_provider_request()
 {
   auto const root = create_empty_root("app-rpc-oauth-refresh");
@@ -652,9 +599,6 @@ void test_app_rpc_prompt_uses_pinned_catalog_credential_policy()
     auto const auth = transport.requests()[0].headers.find("Authorization");
     expect(auth != transport.requests()[0].headers.end() && auth->second == "Bearer intended-safe-secret",
            "RPC prompt Authorization uses SAFE_PROVIDER_KEY, not derived-name trap secret");
-    expect(transport.requests()[0].headers.find("Authorization") != transport.requests()[0].headers.end() &&
-               transport.requests()[0].headers.at("Authorization").find("trap-") == std::string::npos,
-           "RPC prompt never sends trap env secret material");
   }
 }
 

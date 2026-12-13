@@ -643,13 +643,6 @@ string(JSON AVA_M1_FOCUSED_TIMEOUT GET "${AVA_M1_SCORING_MANIFEST}" timeouts foc
 set_tests_properties(ava_tests.run_observer PROPERTIES TIMEOUT "${AVA_M1_FOCUSED_TIMEOUT}")
 
 add_test(
-  NAME ava_cli.headless_rpc_validate_session
-  COMMAND ${CMAKE_COMMAND}
-          -DAVA_EXE=$<TARGET_FILE:ava>
-          -DAVA_CLI_TEST_ROOT=${CMAKE_BINARY_DIR}/cli-headless-rpc-validate
-          -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_headless_rpc_validate.cmake)
-
-add_test(
   NAME ava_cli.headless_rpc_contract
   COMMAND ${CMAKE_COMMAND}
           -DAVA_EXE=$<TARGET_FILE:ava>

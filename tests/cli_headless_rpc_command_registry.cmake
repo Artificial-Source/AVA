@@ -17,20 +17,7 @@ endif()
 # Timeouts for this driver. Honors AVA_DEBUG_NO_TIMEOUT at runtime (this
 # script runs via `cmake -P`, so $ENV{...} is live) so a hung driver is not
 # killed -- and does not kill its `ava` subprocess via the driver's EXIT
-# trap -- before a debugger can be attached. Each AVA_TIMEOUT_<n> /
-# AVA_POLL_<n> defaults to its authored value; setting AVA_DEBUG_NO_TIMEOUT
-# stretches all of them to one hour (or AVA_DEBUG_NO_TIMEOUT_SECONDS). Poll
-# caps are scaled at 20 iterations/second to match the sleep 0.05 loops.
-set(AVA_TIMEOUT_30 30)
-set(AVA_POLL_200 200)
-if(DEFINED ENV{AVA_DEBUG_NO_TIMEOUT})
-  set(AVA_DEBUG_SECONDS 3600)
-  if(DEFINED ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS} AND "$ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS}" MATCHES "^[1-9][0-9]*$")
-    set(AVA_DEBUG_SECONDS "$ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS}")
-  endif()
-  set(AVA_TIMEOUT_30 "${AVA_DEBUG_SECONDS}")
-  math(EXPR AVA_POLL_200 "${AVA_DEBUG_SECONDS} * 20")
-endif()
+# trap -- before a debugger can be attached.
 
 include("${CMAKE_CURRENT_LIST_DIR}/cli_test_common.cmake")
 ava_cli_timeouts(30)
@@ -60,7 +47,7 @@ file(MAKE_DIRECTORY "${WORKSPACE}/.ava/commands" "${WORKSPACE}/.ava/skills/relea
                     "${CONFIG_DIR}/ava" "${STATE_DIR}/ava" "${DATA_DIR}")
 ava_cli_isolated_env(AVA_CLI_ENV "${TEST_ROOT}")
 ava_cli_shell_env(AVA_CLI_ENV_SHELL ${AVA_CLI_ENV})
-ava_cli_driver_support(AVA_CLI_DRIVER_SUPPORT "${TEST_ROOT}")
+ava_cli_driver_support(AVA_CLI_DRIVER_SUPPORT "${TEST_ROOT}" "${RPC_ERR}")
 file(CHMOD "${CONFIG_DIR}/ava" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 file(REAL_PATH "${WORKSPACE}" REAL_WORKSPACE)
 file(WRITE "${STATE_DIR}/ava/project-trust.json"
@@ -94,39 +81,14 @@ file(WRITE "${DRIVER_FILE}"
 "setsid env ${AVA_CLI_ENV_SHELL} MOONSHOT_API_KEY=test-key MOONSHOT_BASE_URL=\"http://127.0.0.1:$port\" \"${AVA_EXE}\" --rpc --allow-tool skill,mcp < \"${RPC_IN}\" > \"${RPC_OUT}\" 2> \"${RPC_ERR}\" &\n"
 "ava_pid=$!\n"
 "exec 3>\"${RPC_IN}\"\n"
-"wait_for() {\n"
-"  needle=\"$1\"\n"
-"  label=\"$2\"\n"
-"  i=0\n"
-"  while ! grep -q \"$needle\" \"${RPC_OUT}\" 2>/dev/null; do\n"
-"    if ! kill -0 \"$ava_pid\" 2>/dev/null; then\n"
-"      echo \"ava exited before $label\" >&2\n"
-"      cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"      cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"      exit 1\n"
-"    fi\n"
-"    i=$((i + 1))\n"
-"    if [ \"$i\" -gt ${AVA_POLL_200} ]; then\n"
-"      echo \"timed out waiting for \\\"$label\\\"\" >&2\n"
-"      cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"      cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"      exit 1\n"
-"    fi\n"
-"    sleep 0.05\n"
-"  done\n"
-"}\n"
 "printf '%s\\n' '{\"id\":\"list\",\"type\":\"list_commands\",\"protocol_version\":1}' >&3\n"
-"wait_for 'mcp:demo:release-notes' 'command list'\n"
+"ava_wait_responses \"${RPC_OUT}\" 30 list || exit 1\n"
 "printf '%s\\n' '{\"id\":\"invoke-prompt\",\"type\":\"invoke_command\",\"name\":\"summarize\",\"command_arguments\":\"AVA-v1\"}' >&3\n"
-"wait_for '\"id\":\"invoke-prompt\"' 'prompt command invocation'\n"
+"ava_wait_responses \"${RPC_OUT}\" 30 invoke-prompt || exit 1\n"
 "printf '%s\\n' '{\"id\":\"invoke-skill\",\"type\":\"invoke_command\",\"name\":\"skill:release\"}' >&3\n"
-"wait_for '\"id\":\"invoke-skill\"' 'skill command invocation'\n"
+"ava_wait_responses \"${RPC_OUT}\" 30 invoke-skill || exit 1\n"
 "printf '%s\\n' '{\"id\":\"invoke-mcp\",\"type\":\"invoke_command\",\"name\":\"release-notes\",\"command_arguments\":\"AVA\"}' >&3\n"
-"wait_for '\"id\":\"invoke-mcp\"' 'MCP prompt command invocation'\n"
-"ava_wait_response \"${RPC_OUT}\" \"list\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"invoke-prompt\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"invoke-skill\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"invoke-mcp\" 30 || exit 1\n"
+"ava_wait_responses \"${RPC_OUT}\" 30 invoke-mcp || exit 1\n"
 "exec 3>&-\n"
 "wait \"$ava_pid\"\n"
 "ava_status=$?\n"
@@ -160,8 +122,8 @@ file(READ "${RPC_OUT}" AVA_OUTPUT)
 file(READ "${RPC_ERR}" AVA_ERROR)
 file(READ "${REQUEST_LOG}" PROVIDER_REQUEST)
 
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "list" success "true")
 ava_rpc_response_line(COMMANDS "${AVA_OUTPUT}" list)
+ava_cli_expect_json("${COMMANDS}" success "true")
 ava_cli_array_item(COMMAND "${COMMANDS}" result.commands command "/summarize")
 ava_cli_expect_json("${COMMAND}" source "\"prompt_project\"")
 ava_cli_array_item(COMMAND "${COMMANDS}" result.commands command "/skill:release")

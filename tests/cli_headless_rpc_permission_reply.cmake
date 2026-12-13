@@ -180,11 +180,10 @@ ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "prompt")
 ava_cli_expect_contains("${RESPONSE}"
         "resolution_reason: not approved by headless client"
 )
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "messages-after" success "true")
 ava_rpc_response_line(COLLECTION "${AVA_OUTPUT}" "messages-after")
+ava_cli_expect_json("${COLLECTION}" success "true")
 ava_cli_expect_type("${COLLECTION}" result.messages ARRAY)
-ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "messages-after")
-ava_cli_expect_contains("${RESPONSE}"
+ava_cli_expect_contains("${COLLECTION}"
         "\"type\":\"tool_result\""
 )
 ava_rpc_expect_in_line("${AVA_OUTPUT}" "prompt" result.tool_calls "1")

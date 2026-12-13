@@ -100,7 +100,7 @@ Internal parallel read/search opt-in evidence (2026-07-09 M1/M2 local): `ava_tes
 
 | Checklist item | Coverage evidence |
 | --- | --- |
-| Append-only JSONL storage with resume/list | `ava_tests.session`, `ava_cli.headless_rpc_validate_session`. |
+| Append-only JSONL storage with resume/list | `ava_tests.session`, `ava_cli.headless_rpc_cancel`. |
 | Compaction, export, stats, usage/cost, model/reasoning changes | `ava_tests.session`, `ava_tests.app_compaction`, `ava_cli.headless_rpc_compact_success`, `ava_cli.headless_rpc_context_export`. |
 | Backend/RPC tree inspection, fork, clone, names, labels, caller-supplied branch summaries | `ava_tests.session`, `ava_tests.app_rpc`, `docs/rpc-protocol.md` / `docs/headless-protocol.md` session metadata/tree/fork/clone/summarize docs. |
 | User-facing session tree workflow | `ava_tests.tui_composer`, `ava_tests.session`, opt-in `ava_tui.tmux_smoke` session selector/tree checks. |

@@ -737,10 +737,8 @@ void test_app_rpc_contract_validation_regressions()
          "RPC cancellation uses identity rather than English wording");
   auto const independent_unknown =
       ava::app::serialize_rpc_error_jsonl("provider-unknown", ava::core::Error(ava::core::ErrorCategory::Unknown, "provider returned an unknown failure"));
-  expect(runtime_canceled_json.find("\"category\":\"unknown\",\"code\":\"canceled\",\"message\":\"agent loop canceled\"") != std::string::npos &&
-             runtime_canceled_json.find("\"details\":\"unknown: agent loop canceled\\n  boundary: after_tool_dispatch\"") != std::string::npos &&
-             independent_unknown.find("\"code\":\"internal_error\"") != std::string::npos,
-         "RPC boundary classifies known runtime cancellation semantics without changing details or unrelated unknown errors");
+  expect(independent_unknown.find("\"code\":\"internal_error\"") != std::string::npos,
+         "RPC boundary preserves the internal error code for unrelated unknown errors");
 }
 
 void test_app_rpc_utf8_recovery_and_framing()

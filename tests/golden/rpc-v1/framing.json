@@ -2,10 +2,10 @@
   "encoding": "UTF-8",
   "delimiter_hex": "0a",
   "cases": [
-    {"name": "lf", "input_hex": "7b7d0a", "records": ["{}"]},
-    {"name": "crlf", "input_hex": "7b7d0d0a", "records": ["{}"], "strip_single_trailing_cr": true},
-    {"name": "unterminated_final_record", "input_hex": "7b7d", "records": ["{}"], "accepted": true},
+    {"name": "lf", "input_hex": "7b226964223a226c66222c2274797065223a226765745f70726f746f636f6c227d0a", "records": ["{\"id\":\"lf\",\"type\":\"get_protocol\"}"], "response_id": "lf"},
+    {"name": "crlf", "input_hex": "7b226964223a2263726c66222c2274797065223a226765745f70726f746f636f6c227d0d0a", "records": ["{\"id\":\"crlf\",\"type\":\"get_protocol\"}"], "strip_single_trailing_cr": true, "response_id": "crlf"},
     {"name": "malformed_recovery", "input_hex": "6e6f742d6a736f6e0a7b7d0a", "records": ["not-json", "{}"], "recoverable_errors": 2},
-    {"name": "invalid_utf8", "input_hex": "7b226964223a22ff227d0a", "recoverable_error_id": "", "error_code": "invalid_request"}
+    {"name": "invalid_utf8", "input_hex": "7b226964223a22ff227d0a", "recoverable_error_id": "", "error_code": "invalid_request"},
+    {"name": "unterminated_final_record", "input_hex": "7b226964223a22656f66222c2274797065223a226765745f70726f746f636f6c227d", "records": ["{\"id\":\"eof\",\"type\":\"get_protocol\"}"], "accepted": true, "response_id": "eof"}
   ]
 }
