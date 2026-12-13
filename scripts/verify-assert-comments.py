@@ -22,6 +22,8 @@ import sys
 
 SOURCE_EXTENSIONS = frozenset({".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"})
 ASSERT_USE_RE = re.compile(r"(?<![A-Za-z0-9_])ASSERT\s*\(")
+# In ordinary code, copy the entire span up to the next comment or literal.
+CODE_BOUNDARY_RE = re.compile(r"""//|/\*|R?"|'""")
 ASSERT_DEFINITION_RE = re.compile(r"^\s*#\s*define\s+ASSERT\b")
 COMMENT_LINE_RE = re.compile(r"^\s*//")
 # A one-line block comment, optionally followed by a macro-continuation backslash.
@@ -58,6 +60,13 @@ def code_without_comments_and_literals(lines: list[str]) -> list[str]:
         index = 0
         length = len(line)
         while index < length:
+            if not (in_block_comment or raw_string_delimiter is not None or in_string or in_char):
+                boundary = CODE_BOUNDARY_RE.search(line, index)
+                if boundary is None:
+                    code.append(line[index:])
+                    break
+                code.append(line[index:boundary.start()])
+                index = boundary.start()
             if in_block_comment:
                 end = line.find("*/", index)
                 if end == -1:
@@ -106,11 +115,8 @@ def code_without_comments_and_literals(lines: list[str]) -> list[str]:
             elif line[index] == "'" and is_digit_separator(line, index):
                 code.append(line[index])
                 index += 1
-            elif line[index] == "'":
+            else:  # Opening apostrophe, not a numeric separator.
                 in_char = True
-                index += 1
-            else:
-                code.append(line[index])
                 index += 1
         result.append("".join(code))
     return result
@@ -137,7 +143,7 @@ def verify(root: pathlib.Path) -> tuple[list[str], int, int]:
         code_lines = code_without_comments_and_literals(lines)
         relative = path.relative_to(root).as_posix()
         for index, code in enumerate(code_lines):
-            if ASSERT_DEFINITION_RE.match(lines[index]):
+            if "ASSERT" not in code or ASSERT_DEFINITION_RE.match(lines[index]):
                 continue
             uses = ASSERT_USE_RE.findall(code)
             if not uses:
