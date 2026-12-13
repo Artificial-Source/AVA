@@ -103,16 +103,16 @@ def logical_module(relative_to_ava: PurePosixPath) -> str:
     return relative_to_ava.parts[0] if len(relative_to_ava.parts) >= 2 else "<noncanonical>"
 
 
-def include_target(source: Path, including_path: Path, literal: str) -> str | None:
+def include_target(source: Path, including_path: Path, literal: str, *, quoted: bool) -> str | None:
     if literal.startswith("ava/"):
         parts = PurePosixPath(literal).parts
         if PurePosixPath(literal).as_posix() != literal or "." in parts or ".." in parts or len(parts) < 3:
             return "<noncanonical>"
         return logical_module(PurePosixPath(*parts[1:]))
 
-    # Bare generated/project-root/system headers do not express a relative
-    # module edge. Relative module includes necessarily contain a path separator.
-    if "/" not in literal:
+    # Only quoted bare names search the including file's directory. Siblings
+    # in src/ava/app can belong to different logical modules.
+    if not quoted and "/" not in literal:
         return None
 
     # A relative include can otherwise bypass the canonical ava/<module>/ form.
@@ -157,7 +157,7 @@ def collect_edges(source: Path) -> list[tuple[str, int, str, str, str, str]]:
                 if not matched:
                     continue
                 literal = matched.group(1) or matched.group(2)
-                target = include_target(source, path, literal)
+                target = include_target(source, path, literal, quoted=matched.group(2) is not None)
                 if target is None or target == module or not is_policy_target(module, target):
                     continue
                 app_tui_seam = module == "app" and target == "tui" and relative.startswith("src/ava/app/tui/")
@@ -358,6 +358,25 @@ class ModuleDependencyRulesSelfTest(unittest.TestCase):
         self.assertEqual(
             self.run_check('#include "rpc/input.h"\n', [], module="app", source_name="terminal_text.cpp", existing_files=("src/ava/app/rpc/input.h",)),
             ["src/ava/app/terminal_text.cpp:1: implementation app_common -> app (rpc/input.h)"],
+        )
+
+    def test_app_common_quoted_sibling_is_an_app_dependency(self) -> None:
+        self.assertEqual(
+            self.run_check(
+                '#include "commands.h"\n', [], module="app", source_name="terminal_text.cpp",
+                existing_files=("src/ava/app/commands.h",),
+            ),
+            ["src/ava/app/terminal_text.cpp:1: implementation app_common -> app (commands.h)"],
+        )
+
+    def test_app_common_allows_local_common_and_system_headers(self) -> None:
+        self.assertEqual(
+            self.run_check(
+                '#include "terminal_text.h"\n#include <time.h>\n#include "generated.h"\n',
+                [], module="app", source_name="terminal_text.cpp",
+                existing_files=("src/ava/app/terminal_text.h", "src/ava/app/time.h"),
+            ),
+            [],
         )
 
     def test_include_path_headers_are_not_relative_module_edges(self) -> None:

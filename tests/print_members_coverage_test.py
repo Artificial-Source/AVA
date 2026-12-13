@@ -15,15 +15,14 @@
 #
 # Usage: print_members_coverage_test.py --source-dir <repo> --build-dir <build>
 import argparse
+import json
 import os
 import subprocess
 import sys
+import tempfile
 
 
-# The success marker emitted by find_types_without_print_members.py once every
-# in-scope type has an opt-in or opt-out marker. The scan passes only when this
-# exact substring appears in the script's combined output.
-SUCCESS_MARKER = "0 struct(s), 0 class(es) missing an"
+CLEAN_SUMMARY = "Summary: 0 struct(s), 0 class(es) missing an opt-in or opt-out marker."
 
 FIND_SCRIPT_REL = "cmake/scripts/find_types_without_print_members.py"
 TAGS_JSON_REL = "generated/ctags/tags.json"
@@ -40,6 +39,34 @@ def run(argv):
         text=True,
     )
     return proc.returncode, (proc.stdout or "")
+
+
+def has_clean_summary(output):
+    # The summary on stderr may precede buffered stdout. Require exactly one
+    # complete summary line, not the trailing digits of a larger count.
+    summaries = [line for line in output.splitlines() if line.startswith("Summary:")]
+    return summaries == [CLEAN_SUMMARY]
+
+
+def check_scanner(find_script):
+    # Ten missing structs and zero missing classes used to pass as zero/zero.
+    with tempfile.TemporaryDirectory() as directory:
+        tags = os.path.join(directory, "tags.json")
+        with open(tags, "w", encoding="utf-8") as out:
+            for i in range(10):
+                tag = {"kind": "struct", "name": f"Missing{i}", "path": "src/ava/fixture.h"}
+                print(json.dumps(tag), file=out)
+        rc, report = run([sys.executable, find_script, tags])
+
+    expected = "Summary: 10 struct(s), 0 class(es) missing an opt-in or opt-out marker."
+    if rc != 0 or expected not in report.splitlines() or has_clean_summary(report):
+        sys.stdout.write("Expected the scanner to detect ten missing structs:\n" + report)
+        return False
+    for malformed in ("", CLEAN_SUMMARY[:-1], CLEAN_SUMMARY + " extra", CLEAN_SUMMARY + "\n" + expected):
+        if has_clean_summary(malformed):
+            print(f"Incorrectly accepted malformed summary: {malformed!r}")
+            return False
+    return True
 
 
 def main(argv):
@@ -98,13 +125,12 @@ def main(argv):
         sys.stdout.write(scan_out)
         return 1
 
-    if SUCCESS_MARKER not in scan_out:
-        # One or more types are missing a marker. Print the full report so the
-        # offending types are visible directly in the ctest failure output.
-        sys.stdout.write(
-            "Found struct(s)/class(es) in src/ava/ headers that are missing an "
-            "AVA_DEBUG_PRINT_MEMBERS_[ON|ON_BASE|OPT_OUT] marker:\n\n")
+    if not has_clean_summary(scan_out):
+        sys.stdout.write(f"Expected exactly one clean coverage summary:\n{CLEAN_SUMMARY}\n\n")
         sys.stdout.write(scan_out)
+        return 1
+
+    if not check_scanner(find_script):
         return 1
 
     # All good: nothing to report. Keep the success line quiet to avoid noise,
