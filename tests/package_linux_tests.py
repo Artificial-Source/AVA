@@ -20,7 +20,9 @@ import sys
 import tarfile
 import tempfile
 import time
-from typing import Callable
+from contextlib import contextmanager
+from typing import Callable, Iterator
+from unittest.mock import patch
 
 
 PROCESS_POLL_INTERVAL = 0.01
@@ -34,7 +36,6 @@ TERMINATION_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 # verified its private session/process group.  The group ID is then safe to
 # retain after its leader exits: it cannot be reused while descendants remain.
 VERIFIED_OWNED_GROUPS: dict[subprocess.Popen[str], int] = {}
-ASYNC_PACKAGE_PROCESSES: set[subprocess.Popen[str]] = set()
 _termination_deferral_depth = 0
 _deferred_termination_signal: int | None = None
 
@@ -142,7 +143,7 @@ def close_process_pipes(process: subprocess.Popen[str]) -> None:
                 pass
 
 
-def start_owned_process(command: list[str], *, env: dict[str, str]) -> subprocess.Popen[str]:
+def start(command: list[str], *, env: dict[str, str]) -> subprocess.Popen[str]:
     # Python dispatches signal handlers between bytecodes.  Do not let one
     # interrupt the launch-to-registration sequence: a deferred cancellation
     # is raised immediately after the verified group has been recorded.
@@ -275,7 +276,6 @@ def cleanup_owned_process(
             close_process_pipes(process)
     finally:
         VERIFIED_OWNED_GROUPS.pop(process, None)
-        ASYNC_PACKAGE_PROCESSES.discard(process)
 
     raise_deferred_package_test_termination()
     if errors:
@@ -324,7 +324,6 @@ def collect_process(process: subprocess.Popen[str], *, timeout: float) -> subpro
 
     close_process_pipes(process)
     VERIFIED_OWNED_GROUPS.pop(process, None)
-    ASYNC_PACKAGE_PROCESSES.discard(process)
     return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
 
@@ -335,18 +334,12 @@ def run(
     check: bool = True,
     timeout: float = 120.0,
 ) -> subprocess.CompletedProcess[str]:
-    result = collect_process(start_owned_process(command, env=env), timeout=timeout)
+    result = collect_process(start(command, env=env), timeout=timeout)
     if check and result.returncode != 0:
         raise RuntimeError(
             f"command failed ({result.returncode}): {' '.join(command)}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
     return result
-
-
-def start(command: list[str], *, env: dict[str, str]) -> subprocess.Popen[str]:
-    process = start_owned_process(command, env=env)
-    ASYNC_PACKAGE_PROCESSES.add(process)
-    return process
 
 
 def finish(process: subprocess.Popen[str], *, timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
@@ -387,19 +380,6 @@ def wait_for_path(path: pathlib.Path, process: subprocess.Popen[str], *, timeout
         f"package process did not create synchronization marker {path}\n"
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
-
-
-def cleanup_async_package_processes() -> None:
-    errors: list[str] = []
-    with PackageTestTerminationDeferral():
-        for process in tuple(ASYNC_PACKAGE_PROCESSES):
-            try:
-                cleanup_owned_process(process)
-            except ProcessCleanupError as exc:
-                errors.append(f"{exc}\nstdout:\n{exc.stdout}\nstderr:\n{exc.stderr}")
-    raise_deferred_package_test_termination()
-    if errors:
-        raise RuntimeError("abandoned package-process cleanup failed:\n" + "\n".join(errors))
 
 
 def cleanup_verified_owned_processes() -> None:
@@ -613,7 +593,6 @@ def cleanup_signal_regression_backstop(
         # The leader's group number may now be reusable too.  Do not let later
         # broad cleanup turn this failed delegation into a numeric-PGID signal.
         VERIFIED_OWNED_GROUPS.pop(harness, None)
-        ASYNC_PACKAGE_PROCESSES.discard(harness)
         close_process_pipes(harness)
         raise RuntimeError(
             "signal-cleanup regression cannot safely clean an unconfirmed child group: "
@@ -702,7 +681,7 @@ def run_process_cleanup_regressions(root: pathlib.Path, env: dict[str, str]) -> 
         if str(exc) != "simulated assertion between package-process start and finish":
             raise
     finally:
-        cleanup_async_package_processes()
+        cleanup_verified_owned_processes()
     assert_cleanup_bounded(started, "exceptional package-process abandonment")
     assert_owned_group_disappeared(
         int(abandoned_leader.read_text(encoding="utf-8")), "exceptional package-process abandonment"
@@ -1239,18 +1218,6 @@ def rename_no_replace(directory_fd: int, source_name: str, destination_name: str
         raise OSError(error_number, os.strerror(error_number), source_name, destination_name)
 
 
-def checked_final_directory(path: pathlib.Path, description: str) -> os.stat_result | None:
-    try:
-        status = os.lstat(path)
-    except FileNotFoundError:
-        return None
-    if stat.S_ISLNK(status.st_mode):
-        raise RuntimeError(f"{description} must not be a symlink: {path}")
-    if not stat.S_ISDIR(status.st_mode):
-        raise RuntimeError(f"{description} must be a directory: {path}")
-    return status
-
-
 def open_final_directory(path: pathlib.Path, description: str) -> tuple[int, os.stat_result]:
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
     try:
@@ -1457,15 +1424,13 @@ class PackageTestWorkspace:
         base_identity: OwnedDirectoryIdentity,
         child_name: str,
         child_identity: OwnedDirectoryIdentity,
-        owns_base: bool,
-        base_parent_fd: int = -1,
+        base_parent_fd: int,
     ) -> None:
         self.base_path = base_path
         self.base_fd = base_fd
         self.base_identity = base_identity
         self.child_name = child_name
         self.child_identity = child_identity
-        self.owns_base = owns_base
         self.base_parent_fd = base_parent_fd
         self.quarantine_name: str | None = None
 
@@ -1524,19 +1489,13 @@ class PackageTestWorkspace:
             except RuntimeError as exc:
                 return f"cleanup preserved verified quarantine {self.base_path / quarantine_name}: {exc}"
 
-            if self.owns_base:
-                return self.remove_owned_empty_base()
-            return None
+            return self.remove_owned_empty_base()
         finally:
             os.close(self.base_fd)
             self.base_fd = -1
-            if self.base_parent_fd >= 0:
-                os.close(self.base_parent_fd)
-                self.base_parent_fd = -1
+            os.close(self.base_parent_fd)
 
     def remove_owned_empty_base(self) -> str | None:
-        if self.base_parent_fd < 0:
-            return f"cleanup preserved private temporary base {self.base_path}: its parent descriptor is unavailable"
         try:
             if os.listdir(self.base_fd):
                 return f"cleanup preserved nonempty private temporary base {self.base_path}"
@@ -1614,7 +1573,7 @@ def validate_default_package_output(
     checksum: pathlib.Path,
     archive_name: str,
     checksum_name: str,
-) -> pathlib.Path:
+) -> None:
     """Accept only the publisher's private direct child of our recorded TMPDIR."""
     output = artifact.parent
     if (
@@ -1650,7 +1609,6 @@ def validate_default_package_output(
     finally:
         os.close(root_fd)
     os.close(output_fd)
-    return output
 
 
 def create_private_base() -> tuple[pathlib.Path, int, OwnedDirectoryIdentity, int]:
@@ -1727,57 +1685,7 @@ def prepare_private_workspace() -> PackageTestWorkspace:
         base_identity=base_identity,
         child_name=child_name,
         child_identity=child_identity,
-        owns_base=True,
         base_parent_fd=parent_fd,
-    )
-
-
-def prepare_workspace(requested_root: pathlib.Path, repo: pathlib.Path) -> PackageTestWorkspace:
-    """Create a descriptor-owned private child while retaining the caller's logical root spelling.
-
-    Resolve only to classify repository containment; never pass that physical
-    spelling to the package or model-smoke processes. Refuse a final symlink
-    and preserve the caller-owned parent directory during cleanup.
-    """
-    logical_root = requested_root.absolute()
-    existing = checked_final_directory(logical_root, "package-test root")
-    resolved_root = logical_root.resolve(strict=False)
-    repo_physical = physical_existing_directory(repo, "repository")
-    redirected = is_within(resolved_root, repo_physical)
-
-    if redirected:
-        return prepare_private_workspace()
-
-    if existing is None:
-        try:
-            os.mkdir(logical_root, 0o700)
-        except FileExistsError:
-            pass
-        except OSError as exc:
-            raise RuntimeError(f"unable to create package-test root {logical_root}: {exc}") from exc
-
-    base_fd, opened = open_final_directory(logical_root, "package-test root")
-    if existing is not None and directory_identity(existing) != directory_identity(opened):
-        os.close(base_fd)
-        raise RuntimeError(f"package-test root changed while opening: {logical_root}")
-    if opened.st_uid != os.geteuid():
-        os.close(base_fd)
-        raise RuntimeError(f"package-test root is not owned by effective user {os.geteuid()}: {logical_root}")
-    if stat.S_IMODE(opened.st_mode) & 0o022:
-        os.close(base_fd)
-        raise RuntimeError(f"package-test root must not be group- or other-writable: {logical_root}")
-    try:
-        child_name, child_identity = create_unique_owned_child(base_fd, logical_root)
-    except BaseException:
-        os.close(base_fd)
-        raise
-    return PackageTestWorkspace(
-        base_path=logical_root,
-        base_fd=base_fd,
-        base_identity=owned_directory_identity(opened),
-        child_name=child_name,
-        child_identity=child_identity,
-        owns_base=False,
     )
 
 
@@ -1789,43 +1697,39 @@ def write_fd_text(directory_fd: int, name: str, content: bytes) -> None:
         os.close(file_fd)
 
 
-def require_workspace_cleanup(workspace: PackageTestWorkspace, context: str, **kwargs: object) -> None:
-    error = workspace.cleanup(**kwargs)
+def require_workspace_cleanup(workspace: PackageTestWorkspace, context: str) -> None:
+    error = workspace.cleanup()
     if error is not None:
         raise RuntimeError(f"{context}: {error}")
 
 
-def cleanup_workspace_after_regression(workspace: PackageTestWorkspace, context: str) -> None:
-    if workspace.base_fd >= 0:
-        require_workspace_cleanup(workspace, context)
-
-
-def run_workspace_safety_regressions(repo: pathlib.Path, build_dir: pathlib.Path) -> None:
-    """Exercise root ownership and cleanup races without touching caller roots."""
-    private_workspace = prepare_private_workspace()
+@contextmanager
+def private_workspace_regression() -> Iterator[PackageTestWorkspace]:
+    workspace = prepare_private_workspace()
+    parent_fd = None
     try:
-        if private_workspace.base_path.parent != pathlib.Path("/tmp") or not private_workspace.owns_base:
-            raise RuntimeError("package-test fixtures must use a private /tmp base")
-        private_base = private_workspace.base_path
-        require_workspace_cleanup(private_workspace, "private /tmp workspace cleanup")
-        if private_base.exists():
-            raise RuntimeError("private /tmp workspace base survived cleanup")
+        parent_fd = os.dup(workspace.base_parent_fd)
+        yield workspace
     finally:
-        cleanup_workspace_after_regression(private_workspace, "private /tmp workspace cleanup after failure")
+        try:
+            if workspace.base_fd >= 0:
+                require_workspace_cleanup(workspace, "private workspace regression cleanup")
+        finally:
+            if parent_fd is not None:
+                try:
+                    # Failed cleanup deliberately leaves our injected replacements
+                    # behind. Remove only the fixture's original, verified base.
+                    os.stat(workspace.base_path.name, dir_fd=parent_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    remove_verified_tree(parent_fd, workspace.base_path.name, workspace.base_identity)
+                finally:
+                    os.close(parent_fd)
 
-    in_repo_parent = in_repository_probe_parent(repo, build_dir)
-    in_repo_request = in_repo_parent / f".ava-package-linux-tests-in-repo-root.{secrets.token_hex(12)}"
-    in_repo_workspace = prepare_workspace(in_repo_request, repo)
-    try:
-        if not in_repo_workspace.owns_base or in_repo_workspace.root.parent == in_repo_request.parent:
-            raise RuntimeError("in-repository CTest root was not redirected to a private system-temporary base")
-        private_base = in_repo_workspace.base_path
-        require_workspace_cleanup(in_repo_workspace, "in-repository workspace cleanup")
-        if private_base.exists() or in_repo_request.exists():
-            raise RuntimeError("in-repository workspace cleanup changed the requested root or retained its private base")
-    finally:
-        cleanup_workspace_after_regression(in_repo_workspace, "in-repository workspace cleanup after failure")
 
+def run_workspace_safety_regressions() -> None:
+    """Exercise the same private workspace and teardown used by the harness."""
     with tempfile.TemporaryDirectory(prefix="ava-package-linux-tests-regressions-", dir="/tmp") as temporary:
         sandbox = pathlib.Path(temporary)
 
@@ -1848,78 +1752,9 @@ def run_workspace_safety_regressions(repo: pathlib.Path, build_dir: pathlib.Path
                 raise RuntimeError(
                     f"package-test in-repository probe selected {selected_parent}, expected {expected_parent}"
                 )
-            requested = selected_parent / f".ava-package-linux-tests-build-dir.{secrets.token_hex(12)}"
-            selected_workspace = prepare_workspace(requested, source_logical)
-            try:
-                if not selected_workspace.owns_base or requested.exists():
-                    raise RuntimeError("in-repository build-dir probe was not redirected safely")
-            finally:
-                cleanup_workspace_after_regression(
-                    selected_workspace, "in-repository build-dir workspace cleanup"
-                )
-        if (source_physical / "build").exists() or source_sentinel.read_text(encoding="utf-8") != "preserve\n":
-            raise RuntimeError("build-dir safety regression created source/build or modified source content")
 
-        symlink_target = sandbox / "symlink-target"
-        symlink_target.mkdir(mode=0o700)
-        target_sentinel = symlink_target / "preserve"
-        target_sentinel.write_text("preserve\n", encoding="utf-8")
-        symlink_root = sandbox / "symlink-root"
-        symlink_root.symlink_to(symlink_target, target_is_directory=True)
-        try:
-            prepare_workspace(symlink_root, repo)
-        except RuntimeError as exc:
-            if "must not be a symlink" not in str(exc):
-                raise RuntimeError(f"final root symlink was refused for the wrong reason: {exc}") from exc
-        else:
-            raise RuntimeError("final root symlink was accepted")
-        if target_sentinel.read_text(encoding="utf-8") != "preserve\n" or not symlink_root.is_symlink():
-            raise RuntimeError("final root symlink refusal modified its target or link")
-
-        non_directory_root = sandbox / "non-directory-root"
-        non_directory_root.write_text("preserve\n", encoding="utf-8")
-        try:
-            prepare_workspace(non_directory_root, repo)
-        except RuntimeError as exc:
-            if "must be a directory" not in str(exc):
-                raise RuntimeError(f"final non-directory root was refused for the wrong reason: {exc}") from exc
-        else:
-            raise RuntimeError("final non-directory root was accepted")
-        if non_directory_root.read_text(encoding="utf-8") != "preserve\n":
-            raise RuntimeError("final non-directory root refusal modified caller content")
-
-        external_base = sandbox / "external-base"
-        external_base.mkdir(mode=0o700)
-        external_sentinel = external_base / "preexisting"
-        external_sentinel.write_text("preserve\n", encoding="utf-8")
-        external_workspace = prepare_workspace(external_base, repo)
-        try:
-            (external_workspace.root / "work").write_text("private\n", encoding="utf-8")
-            require_workspace_cleanup(external_workspace, "external root cleanup")
-            if external_sentinel.read_text(encoding="utf-8") != "preserve\n":
-                raise RuntimeError("external caller root content was removed or modified")
-        finally:
-            cleanup_workspace_after_regression(external_workspace, "external root cleanup after failure")
-
-        # The physical target is needed to decide whether to redirect an
-        # in-repository root, but must not replace the path passed to AVA.
-        external_logical = sandbox / "external-logical"
-        external_logical.symlink_to(external_base, target_is_directory=True)
-        logical_root = external_logical / "new-root"
-        logical_workspace = prepare_workspace(logical_root, repo)
-        try:
-            if logical_workspace.base_path != logical_root or not logical_workspace.root.is_dir():
-                raise RuntimeError("external workspace lost its logical symlink-ancestor spelling")
-            require_workspace_cleanup(logical_workspace, "logical external root cleanup")
-            if not logical_root.is_dir() or not external_logical.is_symlink():
-                raise RuntimeError("logical external root cleanup changed the caller's parent")
-        finally:
-            cleanup_workspace_after_regression(logical_workspace, "logical external root cleanup after failure")
-
-        swap_base = sandbox / "top-level-swap"
-        swap_base.mkdir(mode=0o700)
-        swap_workspace = prepare_workspace(swap_base, repo)
-        try:
+        with private_workspace_regression() as swap_workspace:
+            swap_base = swap_workspace.base_path
             saved_child = swap_base / "expected-child"
             os.rename(swap_workspace.child_name, saved_child.name, src_dir_fd=swap_workspace.base_fd, dst_dir_fd=swap_workspace.base_fd)
             os.mkdir(swap_workspace.child_name, 0o700, dir_fd=swap_workspace.base_fd)
@@ -1937,13 +1772,10 @@ def run_workspace_safety_regressions(repo: pathlib.Path, build_dir: pathlib.Path
                 raise RuntimeError(f"top-level swap cleanup did not conservatively restore the replacement: {swap_error}")
             if not (swap_base / swap_workspace.child_name / "replacement").is_file() or not saved_child.is_dir():
                 raise RuntimeError("top-level swap cleanup removed a replacement or the original child")
-        finally:
-            cleanup_workspace_after_regression(swap_workspace, "top-level swap workspace cleanup after failure")
 
-        quarantine_base = sandbox / "quarantine-mismatch"
-        quarantine_base.mkdir(mode=0o700)
-        quarantine_workspace = prepare_workspace(quarantine_base, repo)
-        try:
+        with private_workspace_regression() as quarantine_workspace:
+            quarantine_base = quarantine_workspace.base_path
+
             def replace_quarantine(base_fd: int, quarantine_name: str) -> None:
                 os.rename(quarantine_name, "stolen-expected-child", src_dir_fd=base_fd, dst_dir_fd=base_fd)
                 os.mkdir(quarantine_name, 0o700, dir_fd=base_fd)
@@ -1964,13 +1796,9 @@ def run_workspace_safety_regressions(repo: pathlib.Path, build_dir: pathlib.Path
                 raise RuntimeError("quarantine mismatch cleanup removed the replacement")
             if not (quarantine_base / "stolen-expected-child").is_dir():
                 raise RuntimeError("quarantine mismatch cleanup removed the expected child after it was moved")
-        finally:
-            cleanup_workspace_after_regression(quarantine_workspace, "quarantine workspace cleanup after failure")
 
-        nested_base = sandbox / "nested-replacement"
-        nested_base.mkdir(mode=0o700)
-        nested_workspace = prepare_workspace(nested_base, repo)
-        try:
+        with private_workspace_regression() as nested_workspace:
+            nested_base = nested_workspace.base_path
             nested = nested_workspace.root / "nested"
             nested.mkdir(mode=0o700)
             (nested / "original").write_text("remove only the original\n", encoding="utf-8")
@@ -1998,21 +1826,41 @@ def run_workspace_safety_regressions(repo: pathlib.Path, build_dir: pathlib.Path
             retained_nested = nested_base / nested_workspace.quarantine_name / "nested" / "replacement"
             if retained_nested.read_bytes() != b"preserve\n":
                 raise RuntimeError("nested replacement cleanup removed or traversed the replacement")
-        finally:
-            cleanup_workspace_after_regression(nested_workspace, "nested workspace cleanup after failure")
 
-        link_base = sandbox / "symlink-cleanup"
-        link_base.mkdir(mode=0o700)
-        link_workspace = prepare_workspace(link_base, repo)
-        try:
+        with patch.dict(os.environ, TMPDIR=str(source_logical / "nonstandard-build")), private_workspace_regression() as link_workspace:
+            base = link_workspace.base_path
+            if base.parent != pathlib.Path("/tmp"):
+                raise RuntimeError("package-test fixtures must use a private /tmp base")
             external_target = sandbox / "outside-link-target"
-            external_target.write_text("preserve\n", encoding="utf-8")
-            (link_workspace.root / "link").symlink_to(external_target)
+            external_target.mkdir(mode=0o700)
+            external_sentinel = external_target / "preserve"
+            external_sentinel.write_text("preserve\n", encoding="utf-8")
+            link = link_workspace.root / "link"
+            link.symlink_to(external_target, target_is_directory=True)
+            regular_file = link_workspace.root / "not-a-directory"
+            regular_file.write_text("preserve\n", encoding="utf-8")
+            for entry in (link, regular_file):
+                try:
+                    private_workspace_directory_identity(link_workspace, entry, "workspace fixture")
+                except RuntimeError as exc:
+                    if "must be a directory, not a link" not in str(exc):
+                        raise
+                else:
+                    raise RuntimeError(f"workspace directory verification accepted {entry}")
+            if not link.is_symlink() or regular_file.read_text(encoding="utf-8") != "preserve\n":
+                raise RuntimeError("directory verification mutated a rejected entry")
             require_workspace_cleanup(link_workspace, "symlink cleanup")
-            if external_target.read_text(encoding="utf-8") != "preserve\n":
+            if base.exists():
+                raise RuntimeError("private /tmp workspace base survived cleanup")
+            if external_sentinel.read_text(encoding="utf-8") != "preserve\n":
                 raise RuntimeError("cleanup followed a symbolic link target")
-        finally:
-            cleanup_workspace_after_regression(link_workspace, "symlink workspace cleanup after failure")
+
+        if (
+            (source_physical / "build").exists()
+            or any(nonstandard_build.iterdir())
+            or source_sentinel.read_text(encoding="utf-8") != "preserve\n"
+        ):
+            raise RuntimeError("build-dir safety regression mutated the source or used its TMPDIR")
 
 
 def check_archive(
@@ -2147,18 +1995,28 @@ def check_paths(
     symlinked_external_output = root / "symlinked-checkout-external-output"
     symlinked_external_output.mkdir(mode=0o700)
     in_repo_temp_entries_before = set(in_repo_parent.glob("ava-package-linux.*"))
-    symlinked_env = dict(env)
-    symlinked_env["TMPDIR"] = str(in_repo_parent)
-    symlinked_external_result = run(package_command(symlinked_script, fixture, symlinked_external_output), env=symlinked_env)
-    parse_path(symlinked_external_result.stdout, "artifact")
-    in_repo_temp_entries_after = set(in_repo_parent.glob("ava-package-linux.*"))
-    if in_repo_temp_entries_after != in_repo_temp_entries_before:
+    symlinked_marker = root / "symlinked-checkout-version-started"
+    symlinked_gate = root / "symlinked-checkout-version-release"
+    symlinked_env = dict(env, TMPDIR=str(in_repo_parent),
+                         AVA_PACKAGE_TEST_MARKER=str(symlinked_marker), AVA_PACKAGE_TEST_GATE=str(symlinked_gate))
+    symlinked_process = start(package_command(symlinked_script, fixture, symlinked_external_output), env=symlinked_env)
+    wait_for_path(symlinked_marker, symlinked_process)
+    # The snapshot is running but has not returned from --version, so the
+    # packager cannot have removed its work directory via the EXIT trap yet.
+    if set(in_repo_parent.glob("ava-package-linux.*")) != in_repo_temp_entries_before:
         raise RuntimeError("symlinked checkout used a physically in-repository TMPDIR")
+    symlinked_gate.touch()
+    symlinked_external_result = finish(symlinked_process)
+    if symlinked_external_result.returncode != 0:
+        raise RuntimeError(
+            f"symlinked-checkout package failed\n"
+            f"stdout:\n{symlinked_external_result.stdout}\nstderr:\n{symlinked_external_result.stderr}"
+        )
+    parse_path(symlinked_external_result.stdout, "artifact")
 
-    # Compare the default destination with the explicit output just published.
-    # Only the descriptor-anchored workspace cleanup may remove either one.
+    # Only descriptor-anchored workspace cleanup may remove the default output.
     default_result = run(package_command(script, fixture), env=env)
-    default_output = validate_default_package_output(
+    validate_default_package_output(
         workspace,
         temp,
         temp_identity,
@@ -2167,8 +2025,6 @@ def check_paths(
         archive_name,
         f"{archive_name}.sha256",
     )
-    if default_output == symlinked_external_output:
-        raise RuntimeError(f"default output was not distinct from the requested output: {default_output}")
 
     symlink_directory_target = root / "symlink-directory-target"
     symlink_directory_target.mkdir(mode=0o700)
@@ -2761,7 +2617,7 @@ def run_main_package_tests(args: argparse.Namespace) -> int:
             # signal cannot land between creation and that local cleanup.
             if args.section in (None, "cleanup"):
                 with PackageTestTerminationDeferral():
-                    run_workspace_safety_regressions(repo, args.build_dir)
+                    run_workspace_safety_regressions()
                 raise_deferred_package_test_termination()
             # Keep a terminal signal from landing after prepare_private_workspace()
             # creates its private child but before this finally block can own it.

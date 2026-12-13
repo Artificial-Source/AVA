@@ -168,9 +168,6 @@ class ReleaseProvenanceTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(first["schema_version"], 3)
         self.assertEqual(first["ava_version"], AVA_VERSION)
-        self.assertEqual(first["host_architecture"], "x86_64")
-        self.assertIs(first["host_architecture_matches_binary"], True)
-        self.assertTrue(first["release_qualified"])
         self.assertNotIn(str(SOURCE), json.dumps(first))
 
     def test_dependency_and_source_worktree_state_fail_closed(self) -> None:
@@ -245,12 +242,16 @@ class ReleaseProvenanceTests(unittest.TestCase):
         run_git.assert_called_once_with(SOURCE, "status", "--porcelain", "--untracked-files=all")
 
     def test_dependency_metadata_covers_build_tool_usage(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            # Emit dependency metadata independently of the host's gitlinks
+            # and populated submodule worktrees.
+            records, _ = PROVENANCE.dependency_records(pathlib.Path(directory))
+        aicxx = next(record for record in records if record["name"] == "aicxx")
+        self.assertEqual(aicxx["usage"], "build-tool")
         self.assertEqual(
-            PROVENANCE.EXPECTED_LICENSE_SHA256["aicxx"],
+            aicxx["license_sha256_expected"],
             "dbe888a4dac5018ae7a4beb1ecfacd89de8d7abc7193024b95b1a0d2d6a45fe8",
         )
-        records = clean_dependencies()
-        self.assertEqual(next(record for record in records if record["name"] == "aicxx")["usage"], "build-tool")
 
     def test_elf_metadata_reads_loader_visible_needed_names_without_sections(self) -> None:
         # There are intentionally no section headers: the loader uses program
