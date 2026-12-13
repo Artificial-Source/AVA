@@ -123,7 +123,6 @@ void apply_session_start(ava::tui::TuiEventState& state, ava::core::Mode mode, s
 
 [[nodiscard]] std::vector<std::string> render_processing_with_event_activity(ava::tui::TuiEventState const& state)
 {
-  tui_test_support::TuiFrontEndFixture frontend;
   return ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
                                                               //.provider = "openai",
                                                               //.model = "gpt-5.5",
@@ -506,6 +505,15 @@ void test_tui_event_state_reduces_runtime_events()
   expect(ambiguous_permission_state.pending_tools.size() == 1 && ambiguous_permission_state.pending_tools[0].call_id == "call_ambiguous_two" &&
              ambiguous_permission_state.pending_tools[0].item.permissions.empty(),
          "tui permission audit merge never reuses unique-name fallback after an initially ambiguous request");
+  auto question_with_permission_shape_payload = ambiguous_request_payload;
+  question_with_permission_shape_payload.status = "tui:question_request";
+  question_with_permission_shape_payload.permission_request_ids = {"perm_must_not_attach"};
+  auto const permission_audit_count = ambiguous_permission_state.permission_audits.size();
+  ava::tui::apply_runtime_event(ambiguous_permission_state, provider_event(question_with_permission_shape_payload));
+  expect(ambiguous_permission_state.permission_audits.size() == permission_audit_count && ambiguous_permission_state.pending_tools.size() == 1 &&
+             ambiguous_permission_state.pending_tools.front().item.permissions.empty(),
+         "tui question audit events never create permission state or attach it to a matching running tool");
+
   auto ambiguous_second_result_payload = ambiguous_first_result_payload;
   ambiguous_second_result_payload.call_id = "call_ambiguous_two";
   ava::tui::apply_runtime_event(ambiguous_permission_state, tool_result_event(ambiguous_second_result_payload));
@@ -527,15 +535,6 @@ void test_tui_event_state_reduces_runtime_events()
   ava::tui::apply_runtime_event(exact_permission_state, provider_event(exact_request_payload));
   expect(exact_permission_state.pending_tools[0].item.permissions.empty() && exact_permission_state.pending_tools[1].item.permissions.size() == 1,
          "tui event state prefers an exact permission-id match when same-name pending tools are ambiguous");
-  auto question_with_permission_shape_payload = ambiguous_request_payload;
-  question_with_permission_shape_payload.status = "tui:question_request";
-  question_with_permission_shape_payload.permission_request_ids = {"perm_must_not_attach"};
-  auto const permission_audit_count = ambiguous_permission_state.permission_audits.size();
-  ava::tui::apply_runtime_event(ambiguous_permission_state, provider_event(question_with_permission_shape_payload));
-  expect(ambiguous_permission_state.permission_audits.size() == permission_audit_count &&
-             std::ranges::all_of(ambiguous_permission_state.pending_tools,
-                                 [](ava::tui::PendingToolItem const& pending) { return pending.item.permissions.empty(); }),
-         "tui question audit events never create or attach permission state");
 
   ava::tui::TuiEventState reused_state;
   ava::tui::apply_runtime_event(reused_state, user_message_event(user_payload));
@@ -2066,8 +2065,9 @@ void test_tui_private_subagent_launch_queue_and_exact_reducer()
 
   ava::tui::TuiEventState unmatched;
   ava::tui::apply_subagent_launch_notification(unmatched, notification);
-  unmatched.pending_tools.push_back(make_pending("request-new", "correlation-new"));
-  expect(!unmatched.pending_tools.front().item.subagent_launch_display, "unmatched private launch metadata is discarded rather than cached");
+  ava::tui::apply_runtime_event(unmatched, task_event(), context);
+  expect(unmatched.pending_tools.size() == 1 && !unmatched.pending_tools.front().item.subagent_launch_display,
+         "unmatched private launch metadata is discarded rather than cached for a later matching task");
 
   ava::tui::RuntimeEventQueue teardown_queue;
   teardown_queue.enqueue_subagent_launch(notification);
@@ -2109,6 +2109,7 @@ void test_tui_typed_runtime_inherits_session_identity_fields()
 
 void test_tui_retry_activity_settles_and_restores_contextual_hint()
 {
+  tui_test_support::TuiFrontEndFixture frontend;
   auto assert_retry_chrome = [](ava::tui::TuiEventState const& state, std::string_view expected_chrome, std::string const& case_name) {
     auto const lines = render_processing_with_event_activity(state);
     expect(visible_contains(lines, expected_chrome) && visible_contains(lines, "Esc stop") && !visible_contains(lines, "type a follow-up"), case_name);
@@ -2148,14 +2149,15 @@ void test_tui_retry_activity_settles_and_restores_contextual_hint()
          "tui event state settles retry activity on remaining_ms==0 while preserving retry transcript audits");
   assert_normal_hint(countdown_state, "tui event-state-to-render drops retry chrome after remaining_ms==0 and restores the normal contextual hint");
 
+  ava::tui::TuiEventState before_progress;
+  before_progress.activity.push_back(
+      ava::tui::SidebarActivityItem{.id = "unrelated:read", .label = "read_file", .detail = "already done", .status = ava::tui::ToolTimelineStatus::Success});
+  ava::tui::apply_runtime_event(before_progress, retry_event(sample_retry_payload()));
+  ava::tui::apply_runtime_event(before_progress, retry_tick_event(sample_retry_payload(900)));
+  expect(visible_contains(render_processing_with_event_activity(before_progress), "retry 900ms"), "precondition: running retry chrome visible before progress");
+
   auto settle_with_progress = [&](auto apply_progress, std::string_view progress_name) {
-    ava::tui::TuiEventState state;
-    state.activity.push_back(
-        ava::tui::SidebarActivityItem{.id = "unrelated:read", .label = "read_file", .detail = "already done", .status = ava::tui::ToolTimelineStatus::Success});
-    ava::tui::apply_runtime_event(state, retry_event(sample_retry_payload()));
-    ava::tui::apply_runtime_event(state, retry_tick_event(sample_retry_payload(900)));
-    auto const before_lines = render_processing_with_event_activity(state);
-    expect(visible_contains(before_lines, "retry 900ms"), std::string("precondition: running retry chrome visible before ") + std::string(progress_name));
+    auto state = before_progress;
     apply_progress(state);
     auto const* retry = find_retry_activity(state);
     auto const unrelated = std::ranges::find_if(state.activity, [](ava::tui::SidebarActivityItem const& activity) { return activity.id == "unrelated:read"; });
