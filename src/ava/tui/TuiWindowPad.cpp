@@ -54,7 +54,7 @@ void TuiWindowPad::regenerate(bool has_cursor, bool blank_line_between_block_row
   if (pending_rectangle)
     set_window_width({}, pending_rectangle->size().width());
   // A pad that was constructed without a width gets it from place_in_terminal, which TuiWindowManager calls before
-  // the first render() after the window was shown.
+  // the first render() after the window was enabled.
   ASSERT(data_.window_width_ != 0);
   // The preferred height that the last layout of the column of this window used.
   uint32_t const previous_preferred_height = preferred_height();

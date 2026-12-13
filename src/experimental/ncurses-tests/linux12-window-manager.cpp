@@ -64,7 +64,7 @@ class Dock final : public TuiWindow
   }
 };
 
-// A centered modal overlay. It calculates its own rectangle when it is shown for the first time.
+// A centered modal overlay. It calculates its own rectangle when it is enabled for the first time.
 class Modal final : public TuiWindow
 {
  public:
@@ -145,7 +145,7 @@ struct Screen
 /// Visually test TuiWindowManager with a transcript, a composer, a docked window and a modal overlay.
 ///
 /// Keys: a appends a paragraph to the composer, which grows (up to its maximum) and pushes the dock and the transcript up;
-/// d shows or hides the dock; m shows or hides the modal overlay; q quits.
+/// d enables or disables the dock; m enables or disables the modal overlay; q quits.
 /// stdscr is drawn exactly once. Every key is followed by one paint_frame.
 ///
 /// The terminal must be at least 32 rows and 70 columns.
@@ -177,9 +177,9 @@ int main()
   screen.transcript.mark_content_dirty();
   screen.dock.mark_content_dirty();
   screen.modal.mark_content_dirty();
-  screen.transcript.show();
-  screen.composer.show();
-  screen.dock.show();
+  screen.transcript.enable();
+  screen.composer.enable();
+  screen.dock.enable();
   screen.manager.set_default_focus(screen.composer);
   screen.manager.set_wheel_target(screen.transcript);
   static_cast<void>(screen.manager.paint_frame());
@@ -192,9 +192,9 @@ int main()
     if (key == 'a')
       screen.append_paragraph_to_composer();
     else if (key == 'd')
-      screen.dock.is_shown() ? screen.dock.hide() : screen.dock.show();
+      screen.dock.is_enabled() ? screen.dock.disable() : screen.dock.enable();
     else if (key == 'm')
-      screen.modal.is_shown() ? screen.modal.hide() : screen.modal.show();
+      screen.modal.is_enabled() ? screen.modal.disable() : screen.modal.enable();
     static_cast<void>(screen.manager.paint_frame());
   }
 }

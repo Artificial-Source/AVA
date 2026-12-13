@@ -85,7 +85,7 @@ void TuiWindowManager::remove(TuiWindowBase& window)
     focused_window_ = nullptr;
   update_focus_and_overlay();
   // The other windows of its column might move into its place.
-  if (window.shown_ && window.column_)
+  if (window.enabled_ && window.column_)
     need_frame();
 }
 
@@ -134,7 +134,7 @@ void TuiWindowManager::set_column_area(std::size_t column, terminal::Rectangle a
   need_frame();
 }
 
-// Hidden windows are included: ncurses resized their windows too, and they must be placed again when they are shown.
+// Disabled windows are included: ncurses resized their windows too, and they must be placed again when they are enabled.
 void TuiWindowManager::terminal_resized()
 {
   for (TuiWindowBase* window : windows_)
@@ -163,30 +163,30 @@ void TuiWindowManager::push_to_column(std::size_t column, TuiWindowBase& window)
   // Add the window to a column and request a relayout of that column.
   columns_[column].add(window);
   columns_[column].request_layout();
-  if (window.shown_)
+  if (window.enabled_)
     need_frame();
 }
 
 void TuiWindowManager::window_needs_frame(TuiWindowBase const& window)
 {
-  // A hidden window is painted once it is shown; show() requests a frame then.
-  if (window.shown_)
+  // A disabled window is painted once it is enabled; enable() requests a frame then.
+  if (window.enabled_)
     need_frame();
 }
 
-void TuiWindowManager::window_shown_or_hidden(TuiWindowBase& window)
+void TuiWindowManager::window_enable_toggled(TuiWindowBase& window)
 {
-  // Do not call show() or hide() while a frame is being painted, for example from a render(): which windows are shown
-  // is decided before the frame (see stage_frame). Show or hide the window from the code that requests the frame instead.
+  // Do not call enable() or disable() while a frame is being painted, for example from a render(): which windows are enabled
+  // is decided before the frame (see stage_frame). Enable or disable the window from the code that requests the frame instead.
   ASSERT(!in_frame_);
-  // A window that is not in a column and was never placed, or was hidden during a resize of the terminal, is placed by stage_frame.
-  if (window.shown_ && !window.column_ && !window.outer_rectangle_valid_)
+  // A window that is not in a column and was never placed, or was disabled during a resize of the terminal, is placed by stage_frame.
+  if (window.enabled_ && !window.column_ && !window.outer_rectangle_valid_)
     has_windows_to_place_ = true;
   update_focus_and_overlay();
   // The other windows of a column make room for, or take the room of, a window of that column in the next layout.
   if (window.column_)
   {
-    // A window was added to or removed from a column (by changing its visibility).
+    // A window was added to or removed from a column (by enabling or disabling it).
     columns_[*window.column_].request_layout();
   }
   need_frame();
@@ -194,8 +194,8 @@ void TuiWindowManager::window_shown_or_hidden(TuiWindowBase& window)
 
 void TuiWindowManager::window_preferred_height_changed(TuiWindowBase const& window)
 {
-  // A hidden window is laid out again when it is shown.
-  if (!window.shown_ || !window.column_)
+  // A disabled window is laid out again when it is enabled.
+  if (!window.enabled_ || !window.column_)
     return;
   columns_[*window.column_].request_layout();
   need_frame();
@@ -214,12 +214,12 @@ std::vector<uint32_t> TuiWindowManager::layout_column(Column const& column) cons
   std::vector<uint32_t> heights(column.number_of_windows(), 0);
   std::vector<bool> too_large(column.number_of_windows(), false);
 
-  // Run over all shown windows in the column, bottom to top.
+  // Run over all enabled windows in the column, bottom to top.
   uint32_t available_height = column.area().size().height();
   for (std::size_t i = 0; i < column.number_of_windows(); ++i)
   {
     TuiWindowBase* window = column.window(i);
-    if (!window->shown_)
+    if (!window->enabled_)
       continue;
     // If we run out of space then do not show the top window(s).
     if (available_height < window->minimum_height())
@@ -231,11 +231,11 @@ std::vector<uint32_t> TuiWindowManager::layout_column(Column const& column) cons
     available_height -= window->minimum_height();
   }
 
-  // Hand out the remaining available_height to each window that is shown and not squeezed out, starting with the bottom window.
+  // Hand out the remaining available_height to each window that is enabled and not squeezed out, starting with the bottom window.
   for (std::size_t i = 0; i < column.number_of_windows(); ++i)
   {
     TuiWindowBase* window = column.window(i);
-    if (!window->shown_ || too_large[i])
+    if (!window->enabled_ || too_large[i])
       continue;
 
     // A window must not prefer fewer rows than it needs: make preferred_height() of `window` return at least minimum_height().
@@ -261,9 +261,9 @@ void TuiWindowManager::apply_column_layout(Column& column)
   for (std::size_t i = 0; i < column.number_of_windows(); ++i)
   {
     TuiWindowBase& window = *column.window(i);
-    if (!window.shown_)
+    if (!window.enabled_)
       continue;
-    // Paranoia check: layout_column never gives the shown windows of a column more rows than the area of the column has.
+    // Paranoia check: layout_column never gives the enabled windows of a column more rows than the area of the column has.
     ASSERT(heights[i] <= top_left_row - top_left.row());
     bool const was_squeezed_out = std::exchange(window.squeezed_out_, heights[i] == 0);
     if (window.squeezed_out_)
@@ -309,7 +309,7 @@ void TuiWindowManager::need_frame()
 
 bool TuiWindowManager::is_laid_out(TuiWindowBase const& window) const
 {
-  return window.shown_ && !window.squeezed_out_ && !(window.column_ && columns_[*window.column_].unknown_area()) &&
+  return window.enabled_ && !window.squeezed_out_ && !(window.column_ && columns_[*window.column_].unknown_area()) &&
          (window.placement_ != TuiWindowPlacement::Overlay || &window == visible_overlay_);
 }
 
@@ -320,10 +320,10 @@ bool TuiWindowManager::is_visible(TuiWindowBase const& window) const
 
 void TuiWindowManager::update_focus_and_overlay()
 {
-  // Find the shown modal window with the highest priority if any.
+  // Find the enabled modal window with the highest priority if any.
   TuiWindowBase* modal = nullptr;
   for (TuiWindowBase* window : windows_)
-    if (window->shown_ && window->is_modal() && (!modal || *window->modal_priority_ >= *modal->modal_priority_))
+    if (window->enabled_ && window->is_modal() && (!modal || *window->modal_priority_ >= *modal->modal_priority_))
       modal = window;
 
   TuiWindowBase* const overlay = modal && modal->placement_ == TuiWindowPlacement::Overlay ? modal : nullptr;
@@ -345,7 +345,7 @@ void TuiWindowManager::update_focus_and_overlay()
     }
   }
 
-  TuiWindowBase* const focus = modal ? modal : (default_focus_ && default_focus_->shown_ ? default_focus_ : nullptr);
+  TuiWindowBase* const focus = modal ? modal : (default_focus_ && default_focus_->enabled_ ? default_focus_ : nullptr);
   if (focus != focused_window_)
   {
     // Cache the found focused window in focused_window_.
@@ -431,14 +431,14 @@ void TuiWindowManager::stage_frame()
   in_frame_ = true;
 
   // Phase 1: place the windows that are not in a column and need it (see TuiWindowBase::place_in_terminal: give the window
-  // the rectangle that it would get if it was shown for the first time in a terminal of the current size), lay out the
+  // the rectangle that it would get if it was enabled for the first time in a terminal of the current size), lay out the
   // columns that need it, then render the windows whose content is dirty.
   if (std::exchange(has_windows_to_place_, false))
     for (TuiWindowBase* window : windows_)
-      // Test shown_, not is_laid_out: an overlay that is suspended by a modal window with a higher priority is placed too,
-      // so that it has its rectangle as soon as that window is hidden. A hidden window is placed in the first frame after
-      // it is shown (see window_shown_or_hidden).
-      if (window->shown_ && !window->column_ && !window->outer_rectangle_valid_)
+      // Test enabled_, not is_laid_out: an overlay that is suspended by a modal window with a higher priority is placed too,
+      // so that it has its rectangle as soon as that window is disabled. A disabled window is placed in the first frame after
+      // it is enabled (see window_enable_toggled).
+      if (window->enabled_ && !window->column_ && !window->outer_rectangle_valid_)
         window->place_in_terminal();
 
   // A column without area is not laid out: its windows are not visible.

@@ -18,11 +18,11 @@ class TuiWindowManager;
 //
 // The read-only column at the right of the screen: a vertical separator over its full height, followed by the sidebar data
 // (the active todos, the session, the running activity, the modified files and the context). It never scrolls and never
-// takes the focus. Hiding it removes the separator too.
+// takes the focus. Disabling it removes the separator too.
 //
 // It always shows the live sidebar data, also while the transcript is scrolled back.
 //
-// This class does not show or hide itself: its owner must do that, according to should_display. Its owner must also call
+// This class does not enable or disable itself: its owner must do that, according to should_display. Its owner must also call
 // mark_content_dirty when the data that it shows changed.
 class TuiSideRail final : public TuiWindow
 {
@@ -40,7 +40,7 @@ class TuiSideRail final : public TuiWindow
   // The open elements that hide the side rail: all of them, except the palettes of the composer.
   static constexpr TuiOpenElement hiding_elements = ~(TuiOpenElement::SlashPalette | TuiOpenElement::FileReferencePalette | TuiOpenElement::PathPalette);
 
-  // Register a not yet shown side rail with `manager`, that shows the live sidebar of `presentation`.
+  // Register a not yet enabled side rail with `manager`, that shows the live sidebar of `presentation`.
   //
   // Both must outlive this object. The terminal must have been initialized: this creates an ncurses window.
   TuiSideRail(TuiWindowManager& manager, RuntimePresentationState const& presentation);

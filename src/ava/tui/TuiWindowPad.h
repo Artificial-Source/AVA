@@ -22,13 +22,13 @@ class TuiWindowPad : public TuiWindowBase, public terminal::WindowPad
                                                 // calculate_width and its position from calculate_top_left (see regenerate).
 
  public:
-  // Register a not yet shown window with `manager`, in z-order layer `placement`, optionally modal with `modal_priority`;
+  // Register a not yet enabled window with `manager`, in z-order layer `placement`, optionally modal with `modal_priority`;
   // for a pad window of `window_width` columns with its bottom-left corner at `window_bottom_left`,
   // a background of `rendition` and surrounded by `border`.
   TuiWindowPad(TuiWindowManager& manager, TuiWindowPlacement placement, std::optional<int> modal_priority, terminal::columns_t window_width,
                terminal::Position window_bottom_left, terminal::Rendition rendition, terminal::Border border);
 
-  // Register a not yet shown modal overlay with `manager`, in z-order layer `placement`, with `modal_priority`, whose
+  // Register a not yet enabled modal overlay with `manager`, in z-order layer `placement`, with `modal_priority`, whose
   // width and position are not known yet; with a background of `rendition` and surrounded by `border`.
   //
   // Only for windows that are not in a column. The derived class must override calculate_width and calculate_top_left:

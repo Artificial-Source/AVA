@@ -24,3 +24,12 @@ wchar_t screen_character(ava::tui::terminal::Position pos)
     return L'\0';
   return characters.front();
 }
+
+// wclear sets clearok, so that the wrefresh clears the terminal and with it every cell of curscr.
+void clear_screen()
+{
+  if (::stdscr == nullptr)
+    return;
+  static_cast<void>(::wclear(::stdscr));
+  static_cast<void>(::wrefresh(::stdscr));
+}

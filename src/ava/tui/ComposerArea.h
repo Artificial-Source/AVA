@@ -54,7 +54,7 @@ class ComposerArea : public ComposerAreaColorPairs, public TuiWindowPad
   static constexpr terminal::Color default_accent_bar_color = 0x477ab8;
 
  public:
-  // Register a not yet shown composer area with `manager`, of `width` columns with its bottom-left corner at `bottom_left`,
+  // Register a not yet enabled composer area with `manager`, of `width` columns with its bottom-left corner at `bottom_left`,
   // using `foreground` and `background` for the text area and `tui_background` for the background around its border.
   ComposerArea(TuiWindowManager& manager, terminal::columns_t width, terminal::Position bottom_left, terminal::Color foreground, terminal::Color background,
                terminal::Color tui_background);

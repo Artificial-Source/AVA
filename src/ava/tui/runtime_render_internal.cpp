@@ -153,7 +153,7 @@ RuntimeRenderer::RuntimeRenderer(std::function<void()> frame_due, RuntimePresent
   window_manager.push_to_column(side_rail_column_, side_rail_);
   lay_out_columns();
   window_manager.set_default_focus(screen_window_);
-  // Showing, laying out and focusing the screen window must not request a frame; nothing is painted until something else
+  // Enabling, laying out and focusing the screen window must not request a frame; nothing is painted until something else
   // requests one. Therefore only start scheduling frames now.
   window_manager.set_request_frame([this]() { frame_scheduler_.request(FrameScheduler::Clock::now()); });
 }
@@ -171,7 +171,7 @@ RuntimeRenderer::ScreenWindow::ScreenWindow(TuiWindowManager& manager, RuntimeRe
                 terminal::Rendition{terminal::ColorPair{}}),
       renderer_(renderer)
 {
-  show();
+  enable();
 }
 
 void RuntimeRenderer::ScreenWindow::render()
@@ -494,10 +494,10 @@ void RuntimeRenderer::lay_out_columns()
   {
     main_width -= TuiSideRail::width;
     window_manager.set_column_area(side_rail_column_, {{0, main_width}, {height, TuiSideRail::width}});
-    side_rail_.show();
+    side_rail_.enable();
   }
   else
-    side_rail_.hide();
+    side_rail_.disable();
   window_manager.set_column_area(main_column_, {{0, 0}, {height, main_width}});
 }
 
@@ -525,7 +525,7 @@ detail::DrawnScreen RuntimeRenderer::draw_frame_cells(terminal::BasicWindow& win
     // Paranoia check: lay_out_columns and the geometry of the snapshot must agree on whether there is a side rail, or the frame
     // does not fit its window. If not, then something was opened, closed or changed without recording that with
     // TuiWindowManager::set_open or set_actionable.
-    ASSERT(composer_canvas_layout(snapshot).side_rail_visible == side_rail_.is_shown());
+    ASSERT(composer_canvas_layout(snapshot).side_rail_visible == side_rail_.is_enabled());
     auto const compact_spacing = detail::composer_layout_policy(snapshot, height).compact_transcript_spacing;
     auto const presentation_settings_compatible = transcript_layout_cache_.valid && transcript_layout_cache_.tool_presentation == snapshot.tool_presentation &&
                                                   transcript_layout_cache_.thinking_visible == snapshot.thinking_visible &&

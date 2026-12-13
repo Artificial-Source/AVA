@@ -47,7 +47,7 @@ int main()
   // The first frame renders the composer (generating the graphemes content of the pad, determining the required window height
   // and creating the window), stages it and shows the cursor because the composer has the focus.
   composer_area.mark_content_dirty();
-  composer_area.show();
+  composer_area.enable();
   window_manager.set_default_focus(composer_area);
 
   // A test string for the bottom of the margin area.

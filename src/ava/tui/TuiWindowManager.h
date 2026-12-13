@@ -26,15 +26,15 @@ struct InputEvent;
 // overlay is suspended: not staged, not hit-tested. The windows below the visible overlay keep being rendered and staged;
 // the overlay is staged after them. When the overlay goes away, the windows it overlapped are touched and staged again.
 //
-// Focus: the shown modal window with the highest modal priority (on a tie the one registered last), or else the default
-// focus if that is shown.
+// Focus: the enabled modal window with the highest modal priority (on a tie the one registered last), or else the default
+// focus if that is enabled.
 //
 // Columns: tiled windows can be stacked in a column (see add_column), bottom to top; for example the composer, a docked
 // prompt and the transcript. The windows of a column share its width and are stacked without gaps from the bottom of
 // its area. A column is only laid out when its area changed, the terminal was resized, a window was added to or removed from it, one of its
-// windows was shown or hidden, or the preferred height of one of its shown windows changed (for example because it
-// rendered more content). layout_column then decides the height of every window; each shown window that only moved
-// is moved (TuiWindowBase::move_to) and each shown window whose size changed is resized (TuiWindowBase::resize_to).
+// windows was enabled or disabled, or the preferred height of one of its enabled windows changed (for example because it
+// rendered more content). layout_column then decides the height of every window; each enabled window that only moved
+// is moved (TuiWindowBase::move_to) and each enabled window whose size changed is resized (TuiWindowBase::resize_to).
 // A window that gets no rows is squeezed out: not rendered, staged or hit-tested.
 //
 // A frame (paint_frame) consists of three phases:
@@ -70,7 +70,7 @@ class TuiWindowManager
   // Replace the `request_frame` that was passed to the constructor; an empty one ignores the frame requests from now on.
   void set_request_frame(std::function<void()> request_frame);
 
-  // Let `window` have the focus while no modal window is shown (normally the composer).
+  // Let `window` have the focus while no modal window is enabled (normally the composer).
   void set_default_focus(TuiWindowBase& window);
 
   // Send mouse-wheel events to `window` while no modal overlay is visible (normally the transcript).
@@ -88,7 +88,7 @@ class TuiWindowManager
   // exactly as wide or high as the terminal was resized along with it, and a window that no longer fitted was made smaller.
   // Every window in a column is given its rectangle again (see TuiWindowBase::resize_to) the next time that it is laid out,
   // also if that rectangle did not change. Every other window is placed again (see TuiWindowBase::place_in_terminal) in
-  // the next frame in which it is shown, as if it was shown for the first time.
+  // the next frame in which it is enabled, as if it was enabled for the first time.
   void terminal_resized();
 
   // Stack tiled window `window` in column `column`, on top of the windows that were stacked in it before.
@@ -151,7 +151,7 @@ class TuiWindowManager
     void set_area(terminal::Rectangle const& area)
     {
       area_ = area;
-      // Only used by tui01 at the moment (AVA probably should never set the area (back) to empty.
+      // Only used by tests/tui_window_resize_tests.cpp at the moment (AVA probably should never set the area (back) to empty.
       if (AI_UNLIKELY(area_.empty()))
         needs_layout_ = false;
     }
@@ -172,22 +172,22 @@ class TuiWindowManager
   void add(TuiWindowBase& window);
   void remove(TuiWindowBase& window);
   void window_needs_frame(TuiWindowBase const& window);
-  void window_shown_or_hidden(TuiWindowBase& window);
+  void window_enable_toggled(TuiWindowBase& window);
   void window_preferred_height_changed(TuiWindowBase const& window);
   void window_rectangle_changed();
 
-  // Return the height that every window of `column` gets, in the order of column.windows. Only the heights of the shown
-  // windows matter; those add up to at most the height of the area of the column. A shown window that gets 0 rows is squeezed out.
+  // Return the height that every window of `column` gets, in the order of column.windows. Only the heights of the enabled
+  // windows matter; those add up to at most the height of the area of the column. An enabled window that gets 0 rows is squeezed out.
   //
-  // Every shown window gets its minimum height, bottom-up, while that fits; the windows that do not fit get 0 rows.
+  // Every enabled window gets its minimum height, bottom-up, while that fits; the windows that do not fit get 0 rows.
   // The rows that are left go to the windows that got rows, bottom-up, each up to its preferred height.
   std::vector<uint32_t> layout_column(Column const& column) const;
-  // Lay out `column` (see layout_column) and move or resize its shown windows accordingly, bottom-up.
+  // Lay out `column` (see layout_column) and move or resize its enabled windows accordingly, bottom-up.
   void apply_column_layout(Column& column);
 
   // Call request_frame_, unless a frame is being painted.
   void need_frame();
-  // Return true iff `window` gets a place on the screen in this frame: it is shown, not squeezed out of its column, its
+  // Return true iff `window` gets a place on the screen in this frame: it is enabled, not squeezed out of its column, its
   // column has an area, and it is not a suspended modal overlay.
   //
   // Its rectangle might not be known yet: a TuiWindowPad is placed by its first render(), and after a resize of the
@@ -195,7 +195,7 @@ class TuiWindowManager
   bool is_laid_out(TuiWindowBase const& window) const;
   // Return true iff `window` is on the screen at outer_rectangle(): it is laid out and its rectangle is valid.
   bool is_visible(TuiWindowBase const& window) const;
-  // Recompute focused_window_ and visible_overlay_ after a change of the set of shown windows, or of the overlay's rectangle;
+  // Recompute focused_window_ and visible_overlay_ after a change of the set of enabled windows, or of the overlay's rectangle;
   // notify windows that gained or lost the focus and mark windows that were exposed.
   void update_focus_and_overlay();
   // Mark every visible non-overlay window that intersects `area` as needing touch and stage.
@@ -205,16 +205,16 @@ class TuiWindowManager
 
   std::vector<TuiWindowBase*> windows_;                                         // All registered windows, in z-order (see above).
   std::vector<Column> columns_;                                                 // The columns, indexed by the value returned by add_column.
-  TuiWindowBase* default_focus_{nullptr};                                       // Has the focus when no modal is shown.
+  TuiWindowBase* default_focus_{nullptr};                                       // Has the focus when no modal is enabled.
   TuiWindowBase* wheel_target_{nullptr};                                        // Receives wheel events when no overlay is visible.
   TuiWindowBase* focused_window_{nullptr};                                      // The window that was last told it has the focus.
   TuiWindowBase* visible_overlay_{nullptr};                                     // The overlay that is currently visible, if any.
   terminal::Rectangle visible_overlay_rectangle_;                               // The outer rectangle of visible_overlay_ when it was last checked.
   std::optional<bool> cursor_visible_;                                          // The last cursor visibility set by paint_frame.
   bool in_frame_{false};                                                        // True while stage_frame runs.
-  bool has_windows_to_place_{false};                                            // True iff a shown window that is not in a column might need
+  bool has_windows_to_place_{false};                                            // True iff an enabled window that is not in a column might need
                                                                                 // place_in_terminal: set by terminal_resized and by
-                                                                                // showing such a window whose rectangle is not valid.
+                                                                                // enabling such a window whose rectangle is not valid.
   TuiOpenElement open_elements_{TuiOpenElement::None};                          // The elements of the TUI that are open (see set_open).
   TuiActionableElement actionable_elements_{TuiActionableElement::None};        // The actionable data of the live sidebar (see set_actionable).
   std::function<void()> request_frame_;                                         // See the constructor and set_request_frame.

@@ -60,22 +60,22 @@ void TuiWindowBase::preferred_height_changed()
   manager_.window_preferred_height_changed(*this);
 }
 
-void TuiWindowBase::show()
+void TuiWindowBase::enable()
 {
-  if (shown_)
+  if (enabled_)
     return;
-  shown_ = true;
+  enabled_ = true;
   // Whatever was staged at our place in the meantime must be overwritten.
   needs_touch_ = true;
-  manager_.window_shown_or_hidden(*this);
+  manager_.window_enable_toggled(*this);
 }
 
-void TuiWindowBase::hide()
+void TuiWindowBase::disable()
 {
-  if (!shown_)
+  if (!enabled_)
     return;
-  shown_ = false;
-  manager_.window_shown_or_hidden(*this);
+  enabled_ = false;
+  manager_.window_enable_toggled(*this);
 }
 
 } // namespace ava::tui

@@ -134,7 +134,7 @@ InputEvent make_event(Key key, std::size_t row = 0, std::size_t column = 0)
   return InputEvent{.key = key, .character = '\0', .text = {}, .mouse_column = column, .mouse_row = row};
 }
 
-// Verify that hit testing returns the top-most visible window: an overlay over the tiled windows, ignoring hidden windows.
+// Verify that hit testing returns the top-most visible window: an overlay over the tiled windows, ignoring disabled windows.
 void test_hit_testing_follows_z_order()
 {
   Log log;
@@ -142,18 +142,18 @@ void test_hit_testing_follows_z_order()
   FakeWindow transcript("transcript", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {20, 80}});
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
   FakeWindow modal("modal", log, manager, TuiWindowPlacement::Overlay, {{5, 10}, {6, 40}}, 10);
-  transcript.show();
-  composer.show();
+  transcript.enable();
+  composer.enable();
 
   expect(manager.window_at({2, 5}) == &transcript && manager.window_at({21, 0}) == &composer, "window_at must find the tiled window at a position");
-  expect(manager.window_at({24, 0}) == nullptr && manager.window_at({6, 20}) == &transcript, "window_at must ignore hidden windows and empty space");
-  modal.show();
+  expect(manager.window_at({24, 0}) == nullptr && manager.window_at({6, 20}) == &transcript, "window_at must ignore disabled windows and empty space");
+  modal.enable();
   expect(manager.window_at({6, 20}) == &modal && manager.window_at({2, 5}) == &transcript, "window_at must find a visible overlay first, but only inside it");
-  composer.hide();
-  expect(manager.window_at({21, 0}) == nullptr, "window_at must ignore a window after it was hidden");
+  composer.disable();
+  expect(manager.window_at({21, 0}) == nullptr, "window_at must ignore a window after it was disabled");
 }
 
-// Verify that the focus goes to the shown modal with the highest priority, and back to the default focus, notifying both sides,
+// Verify that the focus goes to the enabled modal with the highest priority, and back to the default focus, notifying both sides,
 // and that a tiled modal suspends a lower-priority overlay.
 void test_focus_follows_modal_priority()
 {
@@ -162,29 +162,29 @@ void test_focus_follows_modal_priority()
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
   FakeWindow prompt("prompt", log, manager, TuiWindowPlacement::Tiled, {{16, 0}, {4, 80}}, 20);
   FakeWindow settings("settings", log, manager, TuiWindowPlacement::Overlay, {{2, 10}, {10, 60}}, 10);
-  composer.show();
+  composer.enable();
   manager.set_default_focus(composer);
-  expect(manager.focused_window() == &composer && log == Log{"composer.focus"}, "the shown default focus must get the focus: got " + join(log));
+  expect(manager.focused_window() == &composer && log == Log{"composer.focus"}, "the enabled default focus must get the focus: got " + join(log));
 
   log.clear();
-  settings.show();
+  settings.enable();
   expect(manager.focused_window() == &settings && log == Log{"composer.unfocus", "settings.focus"},
-         "a shown modal overlay must take the focus from the default focus: got " + join(log));
+         "an enabled modal overlay must take the focus from the default focus: got " + join(log));
 
   log.clear();
-  prompt.show();
+  prompt.enable();
   expect(manager.focused_window() == &prompt && log == Log{"settings.unfocus", "prompt.focus"},
          "a higher-priority modal must take the focus: got " + join(log));
   expect(manager.window_at({5, 20}) == nullptr, "an overlay must be suspended (not hit-tested) while a higher-priority tiled modal has the focus");
 
   log.clear();
-  prompt.hide();
-  settings.hide();
+  prompt.disable();
+  settings.disable();
   expect(manager.focused_window() == &composer && log == Log{"prompt.unfocus", "settings.focus", "settings.unfocus", "composer.focus"},
-         "hiding the modals must return the focus step by step to the default focus: got " + join(log));
+         "disabling the modals must return the focus step by step to the default focus: got " + join(log));
 }
 
-// Verify that every mark of a shown window requests a frame (coalescing them is up to request_frame), that hidden windows
+// Verify that every mark of an enabled window requests a frame (coalescing them is up to request_frame), that disabled windows
 // do not request frames, and that a frame without remaining work does not request another one.
 void test_frame_requests()
 {
@@ -192,17 +192,17 @@ void test_frame_requests()
   int requests = 0;
   TuiWindowManager manager([&]() { ++requests; });
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
-  FakeWindow hidden("hidden", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {20, 80}});
+  FakeWindow disabled("disabled", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {20, 80}});
   manager.stage_frame();
   requests = 0;
 
-  hidden.mark_content_dirty();
-  expect(requests == 0, "marking a hidden window must not request a frame");
-  composer.show();
+  disabled.mark_content_dirty();
+  expect(requests == 0, "marking a disabled window must not request a frame");
+  composer.enable();
   composer.mark_content_dirty();
   composer.mark_needs_stage();
   composer.mark_content_dirty();
-  expect(requests == 4, "showing and every mark of a shown window must request a frame");
+  expect(requests == 4, "enabling and every mark of an enabled window must request a frame");
   manager.stage_frame();
   expect(requests == 4, "a frame that leaves no work behind must not request another frame");
   composer.mark_needs_stage();
@@ -220,14 +220,14 @@ void test_frame_renders_then_stages_in_z_order()
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
   FakeWindow dock("dock", log, manager, TuiWindowPlacement::Tiled, {{16, 0}, {4, 80}});
   FakeWindow unplaced("unplaced", log, manager, TuiWindowPlacement::Tiled, {});
-  transcript.show();
-  composer.show();
-  dock.show();
-  unplaced.show();
+  transcript.enable();
+  composer.enable();
+  dock.enable();
+  unplaced.enable();
   manager.set_default_focus(composer);
   manager.stage_frame();
   expect(log == Log{"composer.focus", "unplaced.place", "transcript.touch", "transcript.stage", "composer.touch", "composer.stage", "dock.touch", "dock.stage"},
-         "the first frame must place the window that was not placed, then touch and stage every shown, placed window in z-order: got " + join(log));
+         "the first frame must place the window that was not placed, then touch and stage every enabled, placed window in z-order: got " + join(log));
 
   log.clear();
   dock.mark_needs_stage();
@@ -240,7 +240,7 @@ void test_frame_renders_then_stages_in_z_order()
 }
 
 // Verify that windows below the visible overlay keep being rendered and staged, with the overlay staged (and touched if
-// overlapped) on top of them, and that they are touched and staged once the overlay is hidden or destroyed.
+// overlapped) on top of them, and that they are touched and staged once the overlay is disabled or destroyed.
 void test_overlay_stays_on_top_and_reexposes()
 {
   Log log;
@@ -248,18 +248,18 @@ void test_overlay_stays_on_top_and_reexposes()
   TuiWindowManager manager([&]() { ++requests; });
   FakeWindow transcript("transcript", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {20, 80}});
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
-  transcript.show();
-  composer.show();
+  transcript.enable();
+  composer.enable();
   manager.set_default_focus(composer);
   {
     FakeWindow modal("modal", log, manager, TuiWindowPlacement::Overlay, {{5, 10}, {6, 40}}, 10);
     manager.stage_frame();
     log.clear();
 
-    modal.show();
+    modal.enable();
     manager.stage_frame();
     expect(log == Log{"composer.unfocus", "modal.focus", "modal.touch", "modal.stage"},
-           "showing an overlay must focus, touch and stage it, and nothing else: got " + join(log));
+           "enabling an overlay must focus, touch and stage it, and nothing else: got " + join(log));
 
     log.clear();
     requests = 0;
@@ -275,12 +275,12 @@ void test_overlay_stays_on_top_and_reexposes()
     expect(log == Log{"composer.stage"}, "staging a window that does not overlap the overlay must not touch or stage the overlay: got " + join(log));
 
     log.clear();
-    modal.hide();
+    modal.disable();
     manager.stage_frame();
     expect(log == Log{"modal.unfocus", "composer.focus", "transcript.touch", "transcript.stage"},
-           "hiding the overlay must touch and stage what it overlapped, and nothing else: got " + join(log));
+           "disabling the overlay must touch and stage what it overlapped, and nothing else: got " + join(log));
 
-    modal.show();
+    modal.enable();
     manager.stage_frame();
     log.clear();
   }
@@ -294,7 +294,7 @@ bool is_at(TuiWindowBase const& window, Rectangle const& rectangle)
   return window.outer_rectangle() == rectangle;
 }
 
-// Verify the layout of a column with several windows, bottom-up: every shown window first gets its minimum height, then
+// Verify the layout of a column with several windows, bottom-up: every enabled window first gets its minimum height, then
 // the rows that are left go to the windows in order from the bottom, each up to its preferred height; the top-most
 // window prefers all rows, so it takes the rest. A window that only moved is moved; a window whose size changed is
 // resized and rendered again. Also verify that a window for which not even its minimum height is left is squeezed out,
@@ -312,9 +312,9 @@ void test_column_layout()
   manager.push_to_column(column, transcript);
   composer.preferred = 4;
   dock.preferred = 3;
-  composer.show();
-  dock.show();
-  transcript.show();
+  composer.enable();
+  dock.enable();
+  transcript.enable();
   manager.set_default_focus(composer);
   manager.set_column_area(column, {{0, 0}, {24, 80}});
   manager.stage_frame();
@@ -336,10 +336,10 @@ void test_column_layout()
          "the windows above a growing window must move up");
 
   log.clear();
-  dock.hide();
+  dock.disable();
   manager.stage_frame();
   expect(log == Log{"transcript.resize", "transcript.render", "transcript.stage"} && is_at(transcript, {{0, 0}, {18, 80}}),
-         "the top-most window must take the rows of a hidden window: got " + join(log));
+         "the top-most window must take the rows of a disabled window: got " + join(log));
 
   log.clear();
   manager.set_column_area(column, {{0, 0}, {24, 60}});
@@ -373,7 +373,7 @@ void test_column_layout()
 }
 
 // Verify a column with a single window, which gets the whole area of the column. The column is only laid out when its
-// area changed or the window was shown or hidden. A window that only moves is moved and staged, not rendered;
+// area changed or the window was enabled or disabled. A window that only moves is moved and staged, not rendered;
 // a window whose size changes is resized, and then rendered and staged once in the same frame.
 void test_single_window_column()
 {
@@ -383,7 +383,7 @@ void test_single_window_column()
   FakeWindow screen("screen", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {24, 80}});
   std::size_t const column = manager.add_column();
   manager.push_to_column(column, screen);
-  screen.show();
+  screen.enable();
   manager.set_default_focus(screen);
   manager.stage_frame();
   expect(log == Log{"screen.focus"} && manager.window_at({0, 0}) == nullptr, "a window in a column without area must not be visible: got " + join(log));
@@ -416,12 +416,12 @@ void test_single_window_column()
   expect(requests == 1, "a frame that leaves no work behind must not request another frame");
 
   log.clear();
-  screen.hide();
+  screen.disable();
   manager.stage_frame();
-  screen.show();
+  screen.enable();
   manager.stage_frame();
   expect(log == Log{"screen.unfocus", "screen.focus", "screen.touch", "screen.stage"} && is_at(screen, {{0, 0}, {30, 100}}),
-         "a window that is shown again in the same area must only be touched and staged: got " + join(log));
+         "a window that is enabled again in the same area must only be touched and staged: got " + join(log));
 }
 
 // Verify that a window in a column gets its preferred height when there is room for it, the top-most window the rest;
@@ -437,8 +437,8 @@ void test_preferred_height_change_relayouts_in_same_frame()
   std::size_t const column = manager.add_column();
   manager.push_to_column(column, composer);
   manager.push_to_column(column, transcript);
-  composer.show();
-  transcript.show();
+  composer.enable();
+  transcript.enable();
   manager.set_column_area(column, {{0, 0}, {24, 80}});
   manager.stage_frame();
   expect(is_at(composer, {{21, 0}, {3, 80}}) && is_at(transcript, {{0, 0}, {21, 80}}),
@@ -456,10 +456,10 @@ void test_preferred_height_change_relayouts_in_same_frame()
   expect(requests == 1, "a frame that leaves no work behind must not request another frame");
 
   log.clear();
-  composer.hide();
+  composer.disable();
   composer.preferred = 7;
   manager.stage_frame();
-  expect(is_at(transcript, {{0, 0}, {24, 80}}), "the transcript must take the rows of a hidden composer: got " + join(log));
+  expect(is_at(transcript, {{0, 0}, {24, 80}}), "the transcript must take the rows of a disabled composer: got " + join(log));
 }
 
 // Verify input routing: keys to the focused window, wheel to the wheel target, clicks to the window under the pointer with
@@ -471,8 +471,8 @@ void test_input_routing()
   FakeWindow transcript("transcript", log, manager, TuiWindowPlacement::Tiled, {{0, 0}, {20, 80}});
   FakeWindow composer("composer", log, manager, TuiWindowPlacement::Tiled, {{20, 0}, {4, 80}});
   FakeWindow modal("modal", log, manager, TuiWindowPlacement::Overlay, {{5, 10}, {6, 40}}, 10);
-  transcript.show();
-  composer.show();
+  transcript.enable();
+  composer.enable();
   manager.set_default_focus(composer);
   manager.set_wheel_target(transcript);
   log.clear();
@@ -487,7 +487,7 @@ void test_input_routing()
          "clicks must go to the window under the pointer, with window-local coordinates: got " + join(log));
   expect(manager.dispatch(make_event(Key::MouseLeftPress, 30, 1)) == TuiInputOutcome::Pass, "a click outside every window must pass");
 
-  modal.show();
+  modal.enable();
   log.clear();
   static_cast<void>(manager.dispatch(make_event(Key::Enter)));
   static_cast<void>(manager.dispatch(make_event(Key::MouseWheelDown, 22, 1)));
@@ -500,7 +500,7 @@ void test_input_routing()
 }
 
 // After a resize of the terminal every window in a column must be given its rectangle again, also when that did not change:
-// ncurses might have changed the size of its windows. A window that is hidden at that time gets it when it is shown.
+// ncurses might have changed the size of its windows. A window that is disabled at that time gets it when it is enabled.
 void test_terminal_resized_resizes_windows_in_columns()
 {
   Log log;
@@ -514,7 +514,7 @@ void test_terminal_resized_resizes_windows_in_columns()
   manager.push_to_column(side_column, side);
   manager.set_column_area(main_column, {{0, 0}, {24, 60}});
   manager.set_column_area(side_column, {{0, 60}, {24, 20}});
-  screen.show();
+  screen.enable();
   manager.stage_frame();
 
   log.clear();
@@ -526,20 +526,20 @@ void test_terminal_resized_resizes_windows_in_columns()
          "a window must be resized after a resize of the terminal, even if its rectangle did not change: got " + join(log));
 
   log.clear();
-  side.show();
+  side.enable();
   manager.stage_frame();
   expect(log == Log{"side.resize", "side.render", "side.touch", "side.stage"} && is_at(side, {{0, 60}, {24, 20}}),
-         "a window that was hidden during a resize of the terminal must be resized when it is shown: got " + join(log));
+         "a window that was disabled during a resize of the terminal must be resized when it is enabled: got " + join(log));
 
   log.clear();
-  side.hide();
-  side.show();
+  side.disable();
+  side.enable();
   manager.stage_frame();
   expect(log == Log{"side.touch", "side.stage"}, "a resize of the terminal must resize a window only once: got " + join(log));
 }
 
 // After a resize of the terminal every window that is not in a column must place itself again (see place_in_terminal),
-// in the first frame in which it is shown: also a suspended overlay, and a window that was hidden during the resize.
+// in the first frame in which it is enabled: also a suspended overlay, and a window that was disabled during the resize.
 void test_terminal_resized_places_windows_outside_columns()
 {
   Log log;
@@ -551,33 +551,33 @@ void test_terminal_resized_places_windows_outside_columns()
   std::size_t const column = manager.add_column();
   manager.push_to_column(column, screen);
   manager.set_column_area(column, {{0, 0}, {24, 80}});
-  screen.show();
-  dialog.show();
-  alert.show();
+  screen.enable();
+  dialog.enable();
+  alert.enable();
   manager.stage_frame();
 
   log.clear();
   manager.terminal_resized();
   manager.stage_frame();
   expect(log == Log{"dialog.place", "alert.place", "screen.resize", "screen.render", "alert.render", "screen.stage", "alert.touch", "alert.stage"},
-         "after a resize of the terminal the shown overlays, also the suspended one, must place themselves before anything is rendered: got " + join(log));
+         "after a resize of the terminal the enabled overlays, also the suspended one, must place themselves before anything is rendered: got " + join(log));
   expect(is_at(dialog, {{5, 10}, {6, 40}}) && is_at(alert, {{8, 20}, {4, 30}}), "the overlays must be at the rectangle that they placed themselves at");
 
   log.clear();
-  alert.hide();
+  alert.disable();
   manager.stage_frame();
   expect(log == Log{"alert.unfocus", "dialog.focus", "dialog.render", "screen.touch", "screen.stage", "dialog.touch", "dialog.stage"},
          "the suspended overlay must be shown at its place, without placing itself again: got " + join(log));
 
-  // `help` has a lower priority than `dialog`: it is suspended, but it is placed because it is shown.
+  // `help` has a lower priority than `dialog`: it is suspended, but it is placed because it is enabled.
   log.clear();
-  help.show();
+  help.enable();
   manager.stage_frame();
-  expect(log == Log{"help.place"}, "an overlay that was hidden during the resize of the terminal must place itself when it is shown: got " + join(log));
+  expect(log == Log{"help.place"}, "an overlay that was disabled during the resize of the terminal must place itself when it is enabled: got " + join(log));
 
   log.clear();
-  help.hide();
-  help.show();
+  help.disable();
+  help.enable();
   manager.stage_frame();
   expect(log.empty(), "a window must place itself only once after a resize of the terminal: got " + join(log));
 }

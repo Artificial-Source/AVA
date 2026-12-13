@@ -363,6 +363,19 @@ endif()
 ava_apply_warnings(ava_core_application_lifecycle_test)
 ava_apply_sanitizers(ava_core_application_lifecycle_test)
 
+# Window resize scenarios of TuiWindowManager. Not part of ava_tests: it runs all scenarios in one child process and only
+# starts another one after a scenario that aborts; see the top of tui_window_resize_tests.cpp.
+set(CURSES_NEED_NCURSES TRUE)
+set(CURSES_NEED_WIDE TRUE)
+find_package(Curses REQUIRED)
+add_executable(ava_tui_window_resize_tests "tui_window_resize_tests.cpp" "support/screen_cells.cpp")
+target_include_directories(ava_tui_window_resize_tests PRIVATE ${CMAKE_SOURCE_DIR} ${CURSES_INCLUDE_DIRS})
+target_link_libraries(ava_tui_window_resize_tests PRIVATE AVA::tui AVA::terminal ${CURSES_LIBRARIES})
+ava_apply_warnings(ava_tui_window_resize_tests)
+ava_apply_sanitizers(ava_tui_window_resize_tests)
+add_test(NAME ava_tests.tui_window_resize COMMAND ava_tui_window_resize_tests)
+set_tests_properties(ava_tests.tui_window_resize PROPERTIES TIMEOUT 120 LABELS "tui;offline" ENVIRONMENT "LIBCWD_NO_STARTUP_MSGS=1;AVA_NO_DEBUG_OUTPUT=1")
+
 add_dependencies(ava_tests ava_core_application_lifecycle_test ava_fake_lsp_server ava_fake_mcp_server ava_fake_process_child ava_fake_curl_child ava_fake_clipboard_child ava_fake_plugin_child ava_fake_mermaid_helper ava_fake_provider_server)
 target_compile_definitions(ava_tests PRIVATE AVA_CORE_APPLICATION_LIFECYCLE_HELPER_PATH="$<TARGET_FILE:ava_core_application_lifecycle_test>")
 target_compile_definitions(ava_tests PRIVATE AVA_FAKE_LSP_SERVER_PATH="$<TARGET_FILE:ava_fake_lsp_server>")

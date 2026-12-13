@@ -718,7 +718,7 @@ std::vector<std::string> side_rail_lines(ava::tui::TuiFrontEnd& frontend, ava::t
   std::size_t const column = manager.add_column();
   manager.push_to_column(column, side_rail);
   manager.set_column_area(column, {{0, 0}, {height, ava::tui::TuiSideRail::width}});
-  side_rail.show();
+  side_rail.enable();
   manager.stage_frame();
   return window_lines(side_rail.input_window());
 }

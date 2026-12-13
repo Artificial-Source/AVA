@@ -21,13 +21,13 @@ class TuiWindow : public TuiWindowBase, public terminal::Window
                                         // 0 for a window constructed without a size, which must override minimum_height and preferred_height.
 
  public:
-  // Register a not yet shown window with `manager`, in z-order layer `placement`, optionally modal with `modal_priority`;
+  // Register a not yet enabled window with `manager`, in z-order layer `placement`, optionally modal with `modal_priority`;
   // and create its ncurses window(s) with outer dimension `size` at screen position `pos`, cleared with `rendition`
   // and surrounded by `border`.
   TuiWindow(TuiWindowManager& manager, TuiWindowPlacement placement, std::optional<int> modal_priority, terminal::Dimension size, terminal::Position pos,
             terminal::Rendition rendition, terminal::Border const& border = {});
 
-  // Register a not yet shown window with `manager`, in z-order layer `placement`, optionally modal with `modal_priority`,
+  // Register a not yet enabled window with `manager`, in z-order layer `placement`, optionally modal with `modal_priority`,
   // whose size and position are not known yet: its ncurses window(s) are created by the first resize_to or place_in_terminal,
   // cleared with `rendition` and surrounded by `border`.
   //

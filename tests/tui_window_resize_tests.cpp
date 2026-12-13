@@ -1,11 +1,14 @@
 // Check that the windows of a TuiWindowManager keep the right size, position and border after a resize of the terminal,
 // and that the manager never reads the cached rectangle of a window while that is not valid.
 //
-// Every scenario runs in its own child process, with its own ncurses terminal that writes to a temporary file, so that an
-// ASSERT (abort) in one scenario does not stop the others and nothing is drawn on the terminal that runs this program.
-// The terminal size is set with resizeterm, followed by TuiWindowManager::terminal_resized, like TuiSession does after SIGWINCH.
+// The scenarios run one after another in a child process, with one ncurses terminal that writes to a temporary file, so that
+// nothing is drawn on the terminal that runs this program. The child tells the parent over a pipe when it begins and ends a
+// scenario. If a scenario does not end (an ASSERT aborts, it crashes, or it hangs for 30 seconds), the parent reports it and
+// starts a new child process that continues with the next scenario; so normally a single child process runs them all.
+// Every scenario starts with a blank screen and gives the terminal its start size with resizeterm.
+// After that the terminal size is set with resizeterm, followed by TuiWindowManager::terminal_resized, like TuiSession does after SIGWINCH.
 // Modal overlays are constructed without a size and place themselves (calculate_width and calculate_top_left): after every
-// frame they must be exactly where they would be if they were shown for the first time in a terminal of that size.
+// frame they must be exactly where they would be if they were enabled for the first time in a terminal of that size.
 //
 // After each frame a scenario checks, for every window that must be visible:
 //   - that its cached rectangle (outer_rectangle()) is valid and equal to the expected rectangle,
@@ -14,18 +17,20 @@
 //   - for windows that are not covered: that curscr, what was sent to the terminal, shows its border on the edge of that
 //     rectangle and its content inside it.
 //
-// Usage: tui01 [-v] [-l] [<scenario prefix>...]
+// CTest runs all scenarios as ava_tests.tui_window_resize.
+//
+// Usage: ava_tui_window_resize_tests [-v] [-l] [<scenario prefix>...]
 //   -l  list the scenarios with their description.
 //   -v  also print the steps of the scenarios that pass.
 // Without a prefix all scenarios run. A prefix that is the full name of a scenario selects only that scenario, also if
 // it is the prefix of other scenarios. The exit code is 0 iff all selected scenarios passed.
 //
 // A single scenario that is given by its full name runs in this process, without fork, so that it can be debugged:
-//   gdb --args tui01 window_wider
-// stops at the ASSERT (other scenarios run in a child process and the parent reports ABORT).
+//   gdb --args ava_tui_window_resize_tests window_wider
+// stops at the ASSERT (otherwise the scenarios run in a child process and the parent reports ABORT).
 
 #include "sys.h"
-#include "screen_cells.h"
+#include "tests/support/screen_cells.h"
 #include "ava/tui/TuiWindow.h"
 #include "ava/tui/TuiWindowManager.h"
 #include "ava/tui/TuiWindowPad.h"
@@ -35,6 +40,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -76,7 +82,7 @@ class TestApplication final : public ava::core::Application
  public:
   TestApplication() : ava::core::Application(CWDEBUG_ONLY(false)) { }
 
-  [[nodiscard]] std::string_view application_name() const noexcept override { return "tui01-window-resize"; }
+  [[nodiscard]] std::string_view application_name() const noexcept override { return "ava_tui_window_resize_tests"; }
 
  private:
   // There is no TuiFrontEnd: the scenarios use a TuiWindowManager of their own.
@@ -90,7 +96,7 @@ class TestApplication final : public ava::core::Application
 //-----------------------------------------------------------------------------
 // Reporting. A child process prints to its stdout, which the parent collects.
 
-int s_failures = 0;     // The number of failed checks of the scenario that runs in this (child) process.
+int s_failures = 0;     // The number of failed checks of the scenario that runs in this process.
 
 // Print the step that a scenario is about to take; after an abort the last printed step tells where it happened.
 // The output is flushed (std::endl) because the next step might abort.
@@ -195,7 +201,7 @@ class Probe
 };
 
 // Where an overlay is placed in a terminal: the rule that the overlay applies itself (calculate_width and
-// calculate_top_left), when it is shown for the first time and after every resize of the terminal.
+// calculate_top_left), when it is enabled for the first time and after every resize of the terminal.
 struct OverlayLayout
 {
   enum Anchor
@@ -551,7 +557,7 @@ void single_column(Kind kind, Size start, std::vector<Size> const& sizes, bool p
   std::unique_ptr<Probe> const window = make_window(kind, harness.manager, "window", 'W', expected_in_column(kind, area_for(start)));
   std::size_t const column = harness.manager.add_column();
   harness.manager.push_to_column(column, window->base());
-  window->base().show();
+  window->base().enable();
   harness.manager.set_column_area(column, area_for(start));
   paint(harness, "first frame");
   expect_window(*window, expected_in_column(kind, area_for(start)));
@@ -578,8 +584,8 @@ void stack(Kind top_kind, Size start, Size end)
   std::size_t const column = harness.manager.add_column();
   harness.manager.push_to_column(column, bottom);
   harness.manager.push_to_column(column, top->base());
-  bottom.show();
-  top->base().show();
+  bottom.enable();
+  top->base().enable();
   harness.manager.set_column_area(column, rect(0, 0, start.rows, start.cols));
   paint(harness, "first frame");
   expect_window(bottom, rect(start.rows - bottom_height, 0, bottom_height, start.cols));
@@ -592,7 +598,7 @@ void stack(Kind top_kind, Size start, Size end)
 }
 
 // Two columns, like the main column and the side rail of AVA: the side rail (a FlexibleBox) takes the 39 columns at the
-// right when the terminal is at least 180 columns wide, otherwise it is hidden. The main column has one window of kind
+// right when the terminal is at least 180 columns wide, otherwise it is disabled. The main column has one window of kind
 // `main_kind`. The terminal starts at 24x180 and is resized to each of `widths`; if `paint_between` is false only the
 // last width is painted (and checked).
 void two_columns(Kind main_kind, std::vector<uint32_t> const& widths, bool paint_between)
@@ -609,18 +615,18 @@ void two_columns(Kind main_kind, std::vector<uint32_t> const& widths, bool paint
   std::size_t const side_rail_column = harness.manager.add_column();
   harness.manager.push_to_column(main_column, main->base());
   harness.manager.push_to_column(side_rail_column, side_rail);
-  main->base().show();
+  main->base().enable();
   // Lay out the columns for a terminal that is `cols` wide, like RuntimeRenderer::lay_out_columns.
   auto lay_out_columns = [&](uint32_t cols) {
     if (cols >= minimum_width_with_rail)
     {
-      side_rail.show();
+      side_rail.enable();
       harness.manager.set_column_area(main_column, rect(0, 0, rows, cols - rail_width));
       harness.manager.set_column_area(side_rail_column, rect(0, cols - rail_width, rows, rail_width));
     }
     else
     {
-      side_rail.hide();
+      side_rail.disable();
       harness.manager.set_column_area(main_column, rect(0, 0, rows, cols));
       harness.manager.set_column_area(side_rail_column, {});
     }
@@ -651,7 +657,7 @@ void two_columns(Kind main_kind, std::vector<uint32_t> const& widths, bool paint
 
 // One column of 24x80 with a FlexibleBox of 20 rows at the bottom and a window of kind `top_kind` (minimum height 3) above it.
 // The terminal is resized to 20 rows, which squeezes out the top window.
-// If `with_overlay`, an overlay is then shown and hidden again, which makes the manager expose the area of the overlay.
+// If `with_overlay`, an overlay is then enabled and disabled again, which makes the manager expose the area of the overlay.
 // If `back`, the terminal is resized to 24 rows again, so that the top window gets its rows back.
 void squeezed_out(Kind top_kind, bool with_overlay, bool back)
 {
@@ -665,8 +671,8 @@ void squeezed_out(Kind top_kind, bool with_overlay, bool back)
   std::size_t const column = harness.manager.add_column();
   harness.manager.push_to_column(column, bottom);
   harness.manager.push_to_column(column, top->base());
-  bottom.show();
-  top->base().show();
+  bottom.enable();
+  top->base().enable();
   harness.manager.set_column_area(column, rect(0, 0, 24, 80));
   paint(harness, "first frame");
   expect_window(bottom, rect(4, 0, bottom_height, 80));
@@ -678,12 +684,12 @@ void squeezed_out(Kind top_kind, bool with_overlay, bool back)
   note("the top window is squeezed out; its cached rectangle is " + std::string(top->rectangle_valid() ? "valid" : "not valid"));
   if (with_overlay)
   {
-    step("show the overlay");
-    overlay.show();
+    step("enable the overlay");
+    overlay.enable();
     paint(harness, "with the overlay");
     expect_window(overlay, overlay_layout.rectangle_in({20, 80}));
-    step("hide the overlay (TuiWindowManager::expose of its area)");
-    overlay.hide();
+    step("disable the overlay (TuiWindowManager::expose of its area)");
+    overlay.disable();
     paint(harness, "without the overlay");
     expect_window(bottom, rect(0, 0, bottom_height, 80));
   }
@@ -698,7 +704,7 @@ void squeezed_out(Kind top_kind, bool with_overlay, bool back)
 }
 
 // One column with a FlexibleBox of 20 rows and a pad above it, in a column of only 20 rows: the pad is squeezed out from
-// the start, so it is never placed. If `with_overlay`, an overlay is shown and hidden. Then the column gets 24 rows.
+// the start, so it is never placed. If `with_overlay`, an overlay is enabled and disabled. Then the column gets 24 rows.
 void never_placed_pad(bool with_overlay)
 {
   constexpr uint32_t bottom_height = 20;
@@ -711,19 +717,19 @@ void never_placed_pad(bool with_overlay)
   std::size_t const column = harness.manager.add_column();
   harness.manager.push_to_column(column, bottom);
   harness.manager.push_to_column(column, top);
-  bottom.show();
-  top.show();
+  bottom.enable();
+  top.enable();
   harness.manager.set_column_area(column, rect(0, 0, bottom_height, 80));
   paint(harness, "first frame, the pad does not fit");
   expect_window(bottom, rect(0, 0, bottom_height, 80));
   if (with_overlay)
   {
-    step("show the overlay");
-    overlay.show();
+    step("enable the overlay");
+    overlay.enable();
     paint(harness, "with the overlay");
     expect_window(overlay, overlay_layout.rectangle_in({24, 80}));
-    step("hide the overlay (TuiWindowManager::expose of its area)");
-    overlay.hide();
+    step("disable the overlay (TuiWindowManager::expose of its area)");
+    overlay.disable();
     paint(harness, "without the overlay");
     expect_window(bottom, rect(0, 0, bottom_height, 80));
   }
@@ -735,8 +741,8 @@ void never_placed_pad(bool with_overlay)
 }
 
 // One column with a FlexibleBox of 5 rows at the bottom and a window of kind `top_kind` above it. The top window is
-// hidden while the terminal is resized from 24x80 to 24x100, and shown again afterwards.
-void hidden_during_resize(Kind top_kind)
+// disabled while the terminal is resized from 24x80 to 24x100, and enabled again afterwards.
+void disabled_during_resize(Kind top_kind)
 {
   constexpr uint32_t bottom_height = 5;
   start_terminal({24, 80});
@@ -746,21 +752,21 @@ void hidden_during_resize(Kind top_kind)
   std::size_t const column = harness.manager.add_column();
   harness.manager.push_to_column(column, bottom);
   harness.manager.push_to_column(column, top->base());
-  bottom.show();
-  top->base().show();
+  bottom.enable();
+  top->base().enable();
   harness.manager.set_column_area(column, rect(0, 0, 24, 80));
   paint(harness, "first frame");
   expect_window(bottom, rect(19, 0, bottom_height, 80));
   expect_window(*top, expected_in_column(top_kind, rect(0, 0, 19, 80)));
-  step("hide the top window");
-  top->base().hide();
+  step("disable the top window");
+  top->base().disable();
   paint(harness, "without the top window");
   resize_terminal(harness, {24, 100});
   harness.manager.set_column_area(column, rect(0, 0, 24, 100));
-  paint(harness, "after the resize, the top window is hidden");
+  paint(harness, "after the resize, the top window is disabled");
   expect_window(bottom, rect(19, 0, bottom_height, 100));
-  step("show the top window");
-  top->base().show();
+  step("enable the top window");
+  top->base().enable();
   paint(harness, "with the top window");
   expect_window(bottom, rect(19, 0, bottom_height, 100));
   expect_window(*top, expected_in_column(top_kind, rect(0, 0, 19, 100)));
@@ -776,7 +782,7 @@ void mouse_after_resize(Kind kind, bool wheel)
   std::unique_ptr<Probe> const window = make_window(kind, harness.manager, "window", 'W', rect(0, 0, 24, 80));
   std::size_t const column = harness.manager.add_column();
   harness.manager.push_to_column(column, window->base());
-  window->base().show();
+  window->base().enable();
   if (wheel)
     harness.manager.set_wheel_target(window->base());
   harness.manager.set_column_area(column, rect(0, 0, 24, 80));
@@ -808,10 +814,10 @@ void mouse_after_resize(Kind kind, bool wheel)
 
 // One column with a FlexibleBox that takes the whole terminal, and a modal overlay (a TuiWindow, or a TuiWindowPad if `pad`)
 // that places itself with `layout`. The terminal starts at `start` and is resized to each of `sizes`; if `paint_between`
-// is false only the last size is painted (and checked). If `hidden_during_resize`, the overlay is hidden before the first
-// resize and shown again after the last one. After every frame the overlay must be exactly where it would be if it was
-// shown for the first time in a terminal of that size.
-void overlay(bool pad, OverlayLayout layout, Size start, std::vector<Size> const& sizes, bool paint_between, bool hidden_during_resize = false)
+// is false only the last size is painted (and checked). If `disabled_during_resize`, the overlay is disabled before the first
+// resize and enabled again after the last one. After every frame the overlay must be exactly where it would be if it was
+// enabled for the first time in a terminal of that size.
+void overlay(bool pad, OverlayLayout layout, Size start, std::vector<Size> const& sizes, bool paint_between, bool disabled_during_resize = false)
 {
   start_terminal(start);
   Harness harness;
@@ -820,48 +826,48 @@ void overlay(bool pad, OverlayLayout layout, Size start, std::vector<Size> const
                                              : std::unique_ptr<Probe>{std::make_unique<OverlayBox>(harness.manager, "overlay", 'O', layout)};
   std::size_t const column = harness.manager.add_column();
   harness.manager.push_to_column(column, window);
-  window.show();
+  window.enable();
   harness.manager.set_column_area(column, rect(0, 0, start.rows, start.cols));
   paint(harness, "first frame, without the overlay");
   expect_window(window, rect(0, 0, start.rows, start.cols));
-  step("show the overlay, which was never placed (TuiWindowManager::update_focus_and_overlay, place_in_terminal)");
-  overlay->base().show();
+  step("enable the overlay, which was never placed (TuiWindowManager::update_focus_and_overlay, place_in_terminal)");
+  overlay->base().enable();
   paint(harness, "with the overlay");
   expect_window(window, rect(0, 0, start.rows, start.cols), false);
   expect_window(*overlay, layout.rectangle_in(start));
-  if (hidden_during_resize)
+  if (disabled_during_resize)
   {
-    step("hide the overlay");
-    overlay->base().hide();
+    step("disable the overlay");
+    overlay->base().disable();
     paint(harness, "without the overlay");
   }
   for (std::size_t i = 0; i < sizes.size(); ++i)
   {
     resize_terminal(harness, sizes[i]);
     harness.manager.set_column_area(column, rect(0, 0, sizes[i].rows, sizes[i].cols));
-    if (hidden_during_resize && i + 1 == sizes.size())
+    if (disabled_during_resize && i + 1 == sizes.size())
     {
-      step("show the overlay again");
-      overlay->base().show();
+      step("enable the overlay again");
+      overlay->base().enable();
     }
     if (paint_between || i + 1 == sizes.size())
     {
       paint(harness, "after the resize to " + to_string(sizes[i]));
-      expect_window(window, rect(0, 0, sizes[i].rows, sizes[i].cols), !overlay->base().is_shown());
-      if (overlay->base().is_shown())
+      expect_window(window, rect(0, 0, sizes[i].rows, sizes[i].cols), !overlay->base().is_enabled());
+      if (overlay->base().is_enabled())
         expect_window(*overlay, layout.rectangle_in(sizes[i]));
     }
   }
   Size const end = sizes.empty() ? start : sizes.back();
-  step("hide the overlay");
-  overlay->base().hide();
+  step("disable the overlay");
+  overlay->base().disable();
   paint(harness, "without the overlay");
   expect_window(window, rect(0, 0, end.rows, end.cols));
 }
 
 // One column with a FlexibleBox that takes the whole terminal, and two modal overlays: `dialog` and `alert`, which has
-// the higher priority. While both are shown the terminal goes from 24x80 to 20x100, so that `dialog` is suspended
-// during the resize. When `alert` is hidden, `dialog` must be at its new place.
+// the higher priority. While both are enabled the terminal goes from 24x80 to 20x100, so that `dialog` is suspended
+// during the resize. When `alert` is disabled, `dialog` must be at its new place.
 void suspended_overlay_during_resize(bool pad)
 {
   OverlayLayout const dialog_layout{10, 50, OverlayLayout::centered};
@@ -874,21 +880,21 @@ void suspended_overlay_during_resize(bool pad)
   OverlayBox alert(harness.manager, "alert", 'A', alert_layout, 20);
   std::size_t const column = harness.manager.add_column();
   harness.manager.push_to_column(column, window);
-  window.show();
-  dialog->base().show();
+  window.enable();
+  dialog->base().enable();
   harness.manager.set_column_area(column, rect(0, 0, 24, 80));
   paint(harness, "first frame, with the dialog");
   expect_window(*dialog, dialog_layout.rectangle_in({24, 80}));
-  step("show the alert over the dialog");
-  alert.show();
+  step("enable the alert over the dialog");
+  alert.enable();
   paint(harness, "with the alert");
   expect_window(alert, alert_layout.rectangle_in({24, 80}));
   resize_terminal(harness, {20, 100});
   harness.manager.set_column_area(column, rect(0, 0, 20, 100));
   paint(harness, "after the resize, with the alert");
   expect_window(alert, alert_layout.rectangle_in({20, 100}));
-  step("hide the alert");
-  alert.hide();
+  step("disable the alert");
+  alert.disable();
   paint(harness, "the dialog is visible again");
   expect_window(*dialog, dialog_layout.rectangle_in({20, 100}));
 }
@@ -990,23 +996,23 @@ std::vector<Scenario> const scenarios = {
   {"columns_window_180_30_180_painted", "as columns_window_180_30_180, with a frame at 30 columns",
    [] { two_columns(Kind::flexible_window, {30, 180}, true); }},
 
-  // Windows that are squeezed out, hidden or never placed while the terminal is resized.
-  {"squeezed_out_expose_window", "a TuiWindow squeezed out by a resize; then an overlay is shown and hidden (TuiWindowManager::expose)",
+  // Windows that are squeezed out, disabled or never placed while the terminal is resized.
+  {"squeezed_out_expose_window", "a TuiWindow squeezed out by a resize; then an overlay is enabled and disabled (TuiWindowManager::expose)",
    [] { squeezed_out(Kind::flexible_window, true, false); }},
-  {"squeezed_out_expose_pad", "a pad squeezed out by a resize; then an overlay is shown and hidden (TuiWindowManager::expose)",
+  {"squeezed_out_expose_pad", "a pad squeezed out by a resize; then an overlay is enabled and disabled (TuiWindowManager::expose)",
    [] { squeezed_out(Kind::pad, true, false); }},
   {"squeezed_back_window", "a TuiWindow squeezed out by a resize gets its rows back by the next resize",
    [] { squeezed_out(Kind::flexible_window, false, true); }},
   {"squeezed_back_pad", "a pad squeezed out by a resize gets its rows back by the next resize",
    [] { squeezed_out(Kind::pad, false, true); }},
-  {"never_placed_pad_expose", "a pad that never fitted in its column; an overlay is shown and hidden (TuiWindowManager::expose)",
+  {"never_placed_pad_expose", "a pad that never fitted in its column; an overlay is enabled and disabled (TuiWindowManager::expose)",
    [] { never_placed_pad(true); }},
   {"never_placed_pad_gets_rows", "a pad that never fitted in its column gets rows: it must be placed",
    [] { never_placed_pad(false); }},
-  {"hidden_during_resize_window", "a TuiWindow is hidden while the terminal goes from 80 to 100 columns, and shown again",
-   [] { hidden_during_resize(Kind::flexible_window); }},
-  {"hidden_during_resize_pad", "a pad is hidden while the terminal goes from 80 to 100 columns, and shown again",
-   [] { hidden_during_resize(Kind::pad); }},
+  {"disabled_during_resize_window", "a TuiWindow is disabled while the terminal goes from 80 to 100 columns, and enabled again",
+   [] { disabled_during_resize(Kind::flexible_window); }},
+  {"disabled_during_resize_pad", "a pad is disabled while the terminal goes from 80 to 100 columns, and enabled again",
+   [] { disabled_during_resize(Kind::pad); }},
 
   // Input between terminal_resized() and the next frame.
   {"click_after_resize_window", "a click between terminal_resized() and the next frame (TuiWindowManager::window_at and local_position)",
@@ -1018,9 +1024,9 @@ std::vector<Scenario> const scenarios = {
   {"wheel_after_resize_pad", "as wheel_after_resize_window, on a pad",
    [] { mouse_after_resize(Kind::pad, true); }},
 
-  // Modal overlays that place themselves (calculate_width and calculate_top_left): when they are shown for the first time,
+  // Modal overlays that place themselves (calculate_width and calculate_top_left): when they are enabled for the first time,
   // and after every resize of the terminal.
-  {"overlay_window_show", "a centered overlay TuiWindow, constructed without a size, is shown for the first time",
+  {"overlay_window_enable", "a centered overlay TuiWindow, constructed without a size, is enabled for the first time",
    [] { overlay(false, {6, 40, OverlayLayout::centered}, {24, 80}, {}, false); }},
   {"overlay_window_wider", "an overlay TuiWindow as wide as the terminal at the bottom; the terminal goes from 80 to 100 columns (ncurses widens it)",
    [] { overlay(false, {10, 1000, OverlayLayout::bottom}, {24, 80}, {{24, 100}}, false); }},
@@ -1034,11 +1040,11 @@ std::vector<Scenario> const scenarios = {
    [] { overlay(false, {10, 1000, OverlayLayout::bottom}, {24, 80}, {{20, 80}}, false); }},
   {"overlay_window_shrink_grow_painted", "a centered overlay TuiWindow of 10x40; the terminal goes 24x80 -> 10x30 -> 24x80, with a frame at 10x30",
    [] { overlay(false, {10, 40, OverlayLayout::centered}, {24, 80}, {{10, 30}, {24, 80}}, true); }},
-  {"overlay_window_hidden_during_resize", "a centered overlay TuiWindow is hidden while the terminal goes from 24x80 to 20x100, and shown again",
+  {"overlay_window_disabled_during_resize", "a centered overlay TuiWindow is disabled while the terminal goes from 24x80 to 20x100, and enabled again",
    [] { overlay(false, {10, 50, OverlayLayout::centered}, {24, 80}, {{20, 100}}, false, true); }},
   {"overlay_window_suspended_during_resize", "a centered overlay TuiWindow is suspended by a modal with a higher priority during a resize",
    [] { suspended_overlay_during_resize(false); }},
-  {"overlay_pad_show", "a centered overlay pad, constructed without a width and position, is shown for the first time",
+  {"overlay_pad_enable", "a centered overlay pad, constructed without a width and position, is enabled for the first time",
    [] { overlay(true, {6, 40, OverlayLayout::centered}, {24, 80}, {}, false); }},
   {"overlay_pad_wider", "an overlay pad as wide as the terminal at the bottom; the terminal goes from 80 to 100 columns (ncurses widens its window)",
    [] { overlay(true, {6, 1000, OverlayLayout::bottom}, {24, 80}, {{24, 100}}, false); }},
@@ -1046,7 +1052,7 @@ std::vector<Scenario> const scenarios = {
    [] { overlay(true, {10, 60, OverlayLayout::centered}, {24, 80}, {{24, 60}, {24, 80}}, true); }},
   {"overlay_pad_lower", "an overlay pad at the bottom; the terminal goes from 24 to 20 rows",
    [] { overlay(true, {6, 1000, OverlayLayout::bottom}, {24, 80}, {{20, 80}}, false); }},
-  {"overlay_pad_hidden_during_resize", "a centered overlay pad is hidden while the terminal goes from 24x80 to 20x100, and shown again",
+  {"overlay_pad_disabled_during_resize", "a centered overlay pad is disabled while the terminal goes from 24x80 to 20x100, and enabled again",
    [] { overlay(true, {10, 50, OverlayLayout::centered}, {24, 80}, {{20, 100}}, false, true); }},
   {"overlay_pad_suspended_during_resize", "a centered overlay pad is suspended by a modal with a higher priority during a resize",
    [] { suspended_overlay_during_resize(true); }},
@@ -1056,27 +1062,75 @@ std::vector<Scenario> const scenarios = {
 //-----------------------------------------------------------------------------
 // Running the scenarios.
 
-// Run scenario `scenario` in this process and return its exit code: 0 if all its checks passed, 1 otherwise.
-int run_scenario(Scenario const& scenario)
+// The lines that a child process writes between the output of the scenarios, to tell the parent where it is.
+// Both markers are followed by the index of the scenario in the selection; scenario_end_marker then by " pass" or " fail".
+constexpr std::string_view scenario_begin_marker = "#begin ";
+constexpr std::string_view scenario_end_marker = "#end ";
+
+// Construct the application with an ncurses terminal that reads from and writes to temporary files, then call `body`.
+//
+// Returns false, after printing why, if the temporary files could not be created; `body` is not called then.
+bool with_test_terminal(std::function<void()> const& body)
 {
   // The same terminal description everywhere; the output goes to a temporary file anyway.
   static_cast<void>(::setenv("TERM", "xterm-256color", 1));
 
   std::FILE* const input = std::tmpfile();
   std::FILE* const output = std::tmpfile();
-  if (input == nullptr || output == nullptr)
-  {
-    std::cout << "  could not create the temporary terminal files: " << std::strerror(errno) << std::endl;
-    return 1;
-  }
+  bool const have_files = input != nullptr && output != nullptr;
+  if (!have_files)
+    std::cout << "could not create the temporary terminal files: " << std::strerror(errno) << std::endl;
+  else
   {
     TestApplication application;
     application.initialize_terminal_context(output, input);
-    scenario.run();
+    body();
   }
-  static_cast<void>(std::fclose(input));
-  static_cast<void>(std::fclose(output));
+  if (input != nullptr)
+    static_cast<void>(std::fclose(input));
+  if (output != nullptr)
+    static_cast<void>(std::fclose(output));
+  return have_files;
+}
+
+// Run scenario `scenario` in this process and return its exit code: 0 if all its checks passed, 1 otherwise.
+int run_in_this_process(Scenario const& scenario)
+{
+  s_failures = 0;
+  if (!with_test_terminal(scenario.run))
+    return 1;
   return s_failures == 0 ? 0 : 1;
+}
+
+// Run the scenarios selected[first], selected[first + 1], ... in this child process, one after another in the same terminal,
+// and exit. All output, including the begin and end markers of every scenario, is written to `output_fd`.
+//
+// The exit code is 0 if the child got to the end, also when checks failed (the end markers report those).
+[[noreturn]] void run_child(std::vector<Scenario const*> const& selected, std::size_t first, int output_fd)
+{
+  ::dup2(output_fd, STDOUT_FILENO);
+  ::dup2(output_fd, STDERR_FILENO);
+  ::close(output_fd);
+  // Do not leave a core file behind for every scenario that asserts.
+  rlimit const no_core{0, 0};
+  static_cast<void>(::setrlimit(RLIMIT_CORE, &no_core));
+  bool const ran = with_test_terminal([&] {
+    for (std::size_t i = first; i < selected.size(); ++i)
+    {
+      std::cout << scenario_begin_marker << i << std::endl;
+      // Stop a scenario that hangs.
+      ::alarm(30);
+      s_failures = 0;
+      // Every scenario starts with a blank screen, so that what the previous one drew can not pass a check of this one.
+      clear_screen();
+      selected[i]->run();
+      std::cout << scenario_end_marker << i << (s_failures == 0 ? " pass" : " fail") << std::endl;
+    }
+    ::alarm(0);
+  });
+  std::cout.flush();
+  std::cerr.flush();
+  ::_exit(ran ? 0 : 1);
 }
 
 enum class Result
@@ -1088,8 +1142,58 @@ enum class Result
   timed_out
 };
 
-// Run scenario `scenario` in a child process; print its result, and its output if it did not pass or if `verbose`.
-Result run_child(Scenario const& scenario, bool verbose)
+// What the parent counts: the results of the scenarios, and failures of a child process outside of a scenario.
+struct Summary
+{
+  std::array<int, 5> counts{};          // The number of scenarios per Result.
+  int child_processes = 0;              // The number of child processes that were started.
+  int child_failures = 0;               // The number of child processes that failed outside of a scenario.
+
+  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+};
+
+// Print `verdict` for scenario `scenario`, followed by its output `output` if `result` is not passed, or if `verbose`.
+void report(Scenario const& scenario, Result result, std::string const& verdict, std::string const& output, bool verbose)
+{
+  std::cout << verdict << " " << scenario.name;
+  if (result != Result::passed)
+    std::cout << ": " << scenario.description;
+  std::cout << '\n';
+  if (result != Result::passed || verbose)
+    std::cout << output << '\n';
+}
+
+// Return the result and the verdict of a scenario that did not end, from the wait status `status` of the child process that ran it.
+std::pair<Result, std::string> result_of_death(int status)
+{
+  if (WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT)
+    return {Result::aborted, "ABORT"};
+  if (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM)
+    return {Result::timed_out, "HANG "};
+  if (WIFSIGNALED(status))
+    return {Result::crashed, std::string("CRASH (") + ::strsignal(WTERMSIG(status)) + ")"};
+  return {Result::crashed, "CRASH (exit code " + std::to_string(WEXITSTATUS(status)) + ")"};
+}
+
+// Return the scenario index that follows `marker` at the start of `line`, or nothing if `line` does not start with `marker`.
+std::optional<std::size_t> marker_index(std::string_view line, std::string_view marker)
+{
+  if (!line.starts_with(marker))
+    return std::nullopt;
+  line.remove_prefix(marker.size());
+  std::size_t index = 0;
+  auto const [end, error] = std::from_chars(line.data(), line.data() + line.size(), index);
+  if (error != std::errc{} || end == line.data())
+    return std::nullopt;
+  return index;
+}
+
+// Start a child process that runs the scenarios selected[first], selected[first + 1], ...; print the result of every scenario
+// that it begins, and count it in `summary`.
+//
+// Returns the index of the scenario to continue with: the one after the scenario that did not end, or selected.size() when
+// the child process got to the end, or stopped outside of a scenario.
+std::size_t run_children_from(std::vector<Scenario const*> const& selected, std::size_t first, bool verbose, Summary& summary)
 {
   std::array<int, 2> pipe_fds{};
   if (::pipe(pipe_fds.data()) != 0)
@@ -1107,74 +1211,75 @@ Result run_child(Scenario const& scenario, bool verbose)
   if (pid == 0)
   {
     ::close(pipe_fds[0]);
-    ::dup2(pipe_fds[1], STDOUT_FILENO);
-    ::dup2(pipe_fds[1], STDERR_FILENO);
-    ::close(pipe_fds[1]);
-    // Do not leave a core file behind for every scenario that asserts.
-    rlimit const no_core{0, 0};
-    static_cast<void>(::setrlimit(RLIMIT_CORE, &no_core));
-    // Stop a scenario that hangs.
-    ::alarm(30);
-    int const exit_code = run_scenario(scenario);
-    std::cout.flush();
-    std::cerr.flush();
-    ::_exit(exit_code);
+    run_child(selected, first, pipe_fds[1]);
   }
   ::close(pipe_fds[1]);
-  std::string output;
+  ++summary.child_processes;
+
+  std::optional<std::size_t> current;   // The scenario that the child began and did not end (yet).
+  std::size_t next = first;             // The scenario after the last one that ended.
+  std::string output;                   // The output of `current`, or that of the child outside of a scenario.
+  auto process_line = [&](std::string_view line) {
+    if (std::optional<std::size_t> const begun = marker_index(line, scenario_begin_marker); begun && *begun < selected.size())
+    {
+      current = begun;
+      output.clear();
+    }
+    else if (std::optional<std::size_t> const ended = marker_index(line, scenario_end_marker); ended && ended == current)
+    {
+      bool const passed = line.ends_with(" pass");
+      Result const result = passed ? Result::passed : Result::failed;
+      report(*selected[*current], result, passed ? "PASS " : "FAIL ", output, verbose);
+      ++summary.counts.at(static_cast<std::size_t>(result));
+      next = *current + 1;
+      current.reset();
+      output.clear();
+    }
+    else
+      output.append(line).append(1, '\n');
+  };
+
+  std::string pending;                  // Read output that does not end on a new-line yet.
   std::array<char, 4096> buffer{};
   for (;;)
   {
     ssize_t const n = ::read(pipe_fds[0], buffer.data(), buffer.size());
     if (n > 0)
-      output.append(buffer.data(), static_cast<std::size_t>(n));
+    {
+      pending.append(buffer.data(), static_cast<std::size_t>(n));
+      std::size_t start = 0;
+      for (std::size_t newline; (newline = pending.find('\n', start)) != std::string::npos; start = newline + 1)
+        process_line(std::string_view{pending}.substr(start, newline - start));
+      pending.erase(0, start);
+    }
     else if (n == 0 || errno != EINTR)
       break;
   }
   ::close(pipe_fds[0]);
+  output += pending;
   int status = 0;
   while (::waitpid(pid, &status, 0) < 0 && errno == EINTR)
     ;
 
-  Result result = Result::crashed;
-  std::string verdict;
-  if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+  if (current)
   {
-    result = Result::passed;
-    verdict = "PASS ";
+    auto const [result, verdict] = result_of_death(status);
+    report(*selected[*current], result, verdict, output, verbose);
+    ++summary.counts.at(static_cast<std::size_t>(result));
+    return *current + 1;
   }
-  else if (WIFEXITED(status))
+  bool const exited_normally = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  if (next < selected.size() || !exited_normally)
   {
-    result = Result::failed;
-    verdict = "FAIL ";
+    ++summary.child_failures;
+    std::cout << "ERROR: the child process " << (exited_normally ? "exited" : "failed") << " after "
+              << (next == first ? "no scenario" : std::string("scenario ") + selected[next - 1]->name);
+    if (!exited_normally)
+      std::cout << " (" << result_of_death(status).second << ")";
+    std::cout << ":\n" << output << '\n';
+    // Scenarios that were not begun are not counted.
   }
-  else if (WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT)
-  {
-    result = Result::aborted;
-    verdict = "ABORT";
-  }
-  else if (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM)
-  {
-    result = Result::timed_out;
-    verdict = "HANG ";
-  }
-  else
-  {
-    verdict = "CRASH";
-    if (WIFSIGNALED(status))
-      verdict += std::string(" (") + ::strsignal(WTERMSIG(status)) + ")";
-  }
-  std::cout << verdict << " " << scenario.name;
-  if (result != Result::passed)
-    std::cout << ": " << scenario.description;
-  std::cout << '\n';
-  if (result != Result::passed || verbose)
-    std::cout << output;
-  if (result == Result::passed && verbose)
-    std::cout << '\n';
-  else if (result != Result::passed)
-    std::cout << '\n';
-  return result;
+  return selected.size();
 }
 
 void usage(char const* program)
@@ -1234,16 +1339,20 @@ int main(int argc, char* argv[])
   if (prefixes.size() == 1 && selected.size() == 1 && prefixes.front() == selected.front()->name)
   {
     std::cout << "Running " << selected.front()->name << " in this process: " << selected.front()->description << std::endl;
-    int const exit_code = run_scenario(*selected.front());
+    int const exit_code = run_in_this_process(*selected.front());
     std::cout << (exit_code == 0 ? "PASS " : "FAIL ") << " " << selected.front()->name << '\n';
     return exit_code;
   }
 
-  std::array<int, 5> counts{};
-  for (Scenario const* scenario : selected)
-    ++counts.at(static_cast<std::size_t>(run_child(*scenario, verbose)));
-  auto const [passed, failed, aborted, crashed, timed_out] = counts;
+  // Normally one child process runs all scenarios; a new one is only started after a scenario that did not end.
+  Summary summary;
+  for (std::size_t next = 0; next < selected.size();)
+    next = run_children_from(selected, next, verbose, summary);
+  auto const [passed, failed, aborted, crashed, timed_out] = summary.counts;
   std::cout << selected.size() << " scenarios: " << passed << " passed, " << failed << " failed a check, " << aborted << " aborted, " << crashed << " crashed, "
-            << timed_out << " hung.\n";
-  return passed == static_cast<int>(selected.size()) ? 0 : 1;
+            << timed_out << " hung; " << summary.child_processes << " child process" << (summary.child_processes == 1 ? "" : "es");
+  if (summary.child_failures > 0)
+    std::cout << ", of which " << summary.child_failures << " failed outside of a scenario";
+  std::cout << ".\n";
+  return passed == static_cast<int>(selected.size()) && summary.child_failures == 0 ? 0 : 1;
 }

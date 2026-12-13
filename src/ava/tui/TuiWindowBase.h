@@ -23,7 +23,7 @@ enum class TuiWindowPlacement
 {
   // Part of the tiled layout (transcript, docked strips, docked prompts, composer, side rail); tiled windows do not overlap
   // each other. A full-screen window (for example the sidebar drawer) is tiled too: the layout hides the other tiled windows
-  // while it is shown.
+  // while it is enabled.
   Tiled,
   // Drawn over everything else, for example a centered modal; it is staged after the windows below it.
   Overlay
@@ -47,9 +47,10 @@ class TuiWindowBase
  private:
   TuiWindowManager& manager_;                   // The manager that this window is registered with.
   TuiWindowPlacement const placement_;          // The z-order layer of this window.
-  std::optional<int> const modal_priority_;     // Set iff this window takes the focus (and all keyboard input) while shown.
+  std::optional<int> const modal_priority_;     // Set iff this window takes the focus (and all keyboard input) while enabled.
   terminal::Rectangle outer_rectangle_;         // Cached screen rectangle, margin included; empty until the window is placed.
-  bool shown_{false};                           // Set by show(), reset by hide(): this window wants to be visible (see TuiWindowManager::is_visible).
+  bool enabled_{false};                         // Set by enable(), reset by disable(): this window is ready to be displayed
+                                                // if that is not obstructed by some external reason.
   bool content_dirty_{false};                   // render() must be called before the next stage.
   bool needs_stage_{false};                     // stage() must be called in the next frame.
   bool needs_touch_{false};                     // touch() must be called before the next stage: the window was re-exposed.
@@ -66,9 +67,9 @@ class TuiWindowBase
   friend class TuiWindowManager;
 
  protected:
-  // Register a new, not yet shown window with `manager`, in z-order layer `placement`.
+  // Register a new, not yet enabled window with `manager`, in z-order layer `placement`.
   //
-  // If `modal_priority` is set the window takes the focus while it is shown, unless another shown modal window
+  // If `modal_priority` is set the window takes the focus while it is enabled, unless another enabled modal window
   // has a higher priority.
   TuiWindowBase(TuiWindowManager& manager, TuiWindowPlacement placement, std::optional<int> modal_priority = std::nullopt);
 
@@ -98,7 +99,7 @@ class TuiWindowBase
   // Tell the manager that preferred_height() changed, so that the column of this window is laid out again.
   //
   // Typically called from render(); the column is then laid out again in the same frame. Does nothing for a window that
-  // is not shown or not in a column.
+  // is not enabled or not in a column.
   void preferred_height_changed();
 
  public:
@@ -115,23 +116,23 @@ class TuiWindowBase
   // Request a stage in the next frame; for example after updating the ncurses window directly or after scrolling a pad.
   void mark_needs_stage();
 
-  // Ask for this window to be visible from the next frame on; while shown it can take the focus.
+  // Ask for this window to be visible from the next frame on; while enabled it can take the focus.
   //
   // The window is only really visible while it is not squeezed out of its column and, for an overlay, while no other
-  // modal window with a higher priority is shown. A window that becomes visible is touched and staged.
-  // Showing a modal window gives it the focus unless a modal window with a higher priority is shown; any other window
-  // only gets the focus if it is the default focus window and no modal window is shown.
+  // modal window with a higher priority is enabled. A window that becomes visible is touched and staged.
+  // Enabling a modal window gives it the focus unless a modal window with a higher priority is enabled; any other window
+  // only gets the focus if it is the default focus window and no modal window is enabled.
   // Must not be called while a frame is being painted (for example from a render()).
-  void show();
+  void enable();
 
   // Make this window invisible: it is no longer staged, hit-tested or focused. Its content is kept.
   // Must not be called while a frame is being painted (for example from a render()).
-  void hide();
+  void disable();
 
   // Accessors.
 
-  // Return true iff show() was called and hide() was not called since; the window might still not be visible (see show).
-  bool is_shown() const { return shown_; }
+  // Return true iff enable() was called and disable() was not called since; the window might still not be visible (see enable).
+  bool is_enabled() const { return enabled_; }
   TuiWindowPlacement placement() const { return placement_; }
   std::optional<int> modal_priority() const { return modal_priority_; }
   bool is_modal() const { return modal_priority_.has_value(); }
@@ -174,8 +175,8 @@ class TuiWindowBase
   virtual void resize_to(terminal::Rectangle outer_rectangle) = 0;
 
   // Called by the manager in the first frame after a window that is not in a column, and whose rectangle is not valid,
-  // was shown, or after a resize of the terminal (see TuiWindowManager::terminal_resized), before anything is rendered:
-  // give the window the rectangle that it has in the current terminal, as if it was shown for the first time.
+  // was enabled, or after a resize of the terminal (see TuiWindowManager::terminal_resized), before anything is rendered:
+  // give the window the rectangle that it has in the current terminal, as if it was enabled for the first time.
   //
   // Either call outer_rectangle_changed, or mark the content dirty and leave that to render() (a TuiWindowPad does that).
   // The implementations of TuiWindow and TuiWindowPad use calculate_width and calculate_top_left.

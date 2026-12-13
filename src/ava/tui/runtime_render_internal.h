@@ -327,7 +327,7 @@ class RuntimeRenderer final
   class ScreenWindow final : public TuiWindow
   {
    public:
-    // Register a shown screen window with `manager`, as large as the terminal, drawing the frames of `renderer`.
+    // Register an enabled screen window with `manager`, as large as the terminal, drawing the frames of `renderer`.
     //
     // The terminal must have been initialized: this creates an ncurses window.
     ScreenWindow(TuiWindowManager& manager, RuntimeRenderer& renderer);
@@ -357,7 +357,7 @@ class RuntimeRenderer final
   // TUI thread, from ScreenWindow::render: update geometry, sidebar, and output count; choose live or frozen layout
   // (see freeze_transcript_layout_); prepare selection highlights; then draw the changed rows of the full frame into `window`.
   [[nodiscard]] detail::DrawnScreen draw_frame_cells(terminal::BasicWindow& window);
-  // TUI thread: show or hide the side rail (see TuiSideRail::should_display), and give the columns of TuiFrontEnd::window_manager_
+  // TUI thread: enable or disable the side rail (see TuiSideRail::should_display), and give the columns of TuiFrontEnd::window_manager_
   // their part of the terminal. Only requests a frame when something changed.
   void lay_out_columns();
   // TUI thread: paint a frame through TuiFrontEnd::window_manager_ with the given transcript freezing, and record the result.
@@ -406,11 +406,11 @@ class RuntimeRenderer final
   // The column of TuiFrontEnd::window_manager_ with screen_window_; gets the part of the terminal that is not used by side_rail_column_.
   std::size_t const main_column_;
   // The column of TuiFrontEnd::window_manager_ with side_rail_: the right-most TuiSideRail::width columns of the terminal.
-  // Its area is not updated while the side rail is hidden.
+  // Its area is not updated while the side rail is disabled.
   std::size_t const side_rail_column_;
   // The window that draws everything but the side rail; registered with TuiFrontEnd::window_manager_, which requests its frames from frame_scheduler_.
   ScreenWindow screen_window_;
-  // The side rail, shown and hidden by lay_out_columns.
+  // The side rail, enabled and disabled by lay_out_columns.
   TuiSideRail side_rail_;
   // The scrollbar of the transcript; publishes into presentation_ and requests frames through screen_window_.
   TranscriptScrollbar scrollbar_;
