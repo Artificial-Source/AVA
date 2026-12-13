@@ -396,7 +396,7 @@ void test_exact_clipboard_environment_capture()
   expect(all_records_settled(fixture.snapshot(), 2), "clipboard environment inspection helpers remain completely and exactly-once supervised");
 }
 
-void test_buffered_hup_and_absolute_deadlines()
+void test_buffered_hup()
 {
   ScopedEnvVar environment_402("WAYLAND_DISPLAY", "wayland-buffered");
   ClipboardFixture buffered("buffered-hup");
@@ -409,8 +409,10 @@ void test_buffered_hup_and_absolute_deadlines()
                           {"two settled helpers", all_records_settled(buffered_snapshot, 2)},
                           {"raw image size", buffered_snapshot.records.size() == 2 && buffered_snapshot.records[1].stdout_bytes == 32U * 1024U},
                           {"not truncated", buffered_snapshot.records.size() == 2 && !buffered_snapshot.records[1].stdout_truncated}});
+}
 
-  ScopedEnvVar environment_412("WAYLAND_DISPLAY", std::nullopt);
+void test_list_deadline()
+{
   ClipboardFixture list_deadline("list-deadline");
   auto const list_started = std::chrono::steady_clock::now();
   auto list_result = list_deadline.import("list-deadline");
@@ -423,8 +425,12 @@ void test_buffered_hup_and_absolute_deadlines()
        {"two settled helpers", all_records_settled(list_snapshot, 2)},
        {"list deadline", !list_snapshot.records.empty() && list_snapshot.records[0].reason == ava::process::TerminationReasonV1::DeadlineExpired},
        {"list progress", !list_snapshot.records.empty() && list_snapshot.records[0].stdout_bytes > 0},
-       {"not truncated", !list_snapshot.records.empty() && !list_snapshot.records[0].stdout_truncated}});
+       {"not truncated", !list_snapshot.records.empty() && !list_snapshot.records[0].stdout_truncated},
+       {"no waitable child", no_waitable_immediate_child()}});
+}
 
+void test_image_deadline()
+{
   ClipboardFixture image_deadline("image-deadline");
   auto const image_started = std::chrono::steady_clock::now();
   auto image_result = image_deadline.import("term-refusal");
@@ -528,19 +534,25 @@ void test_exec_and_read_failures_have_no_legacy_retry()
 
 }  // namespace
 
-void run_clipboard_image_process_tests()
+void run_clipboard_image_process_tests(std::string_view group)
 {
   ava::tests::HermeticTestEnvironment environment("clipboard-process-");
   ScopedEnvVar file_override("AVA_CLIPBOARD_IMAGE_FILE", std::nullopt);
   ScopedEnvVar termux("TERMUX_VERSION", std::nullopt);
   ScopedEnvVar wayland("WAYLAND_DISPLAY", std::nullopt);
   expect(std::string_view(AVA_FAKE_CLIPBOARD_CHILD_PATH).starts_with('/'), "repository-owned fake clipboard child has an absolute test path");
+  if (group == "list_deadline")
+    return test_list_deadline();
+  if (group == "image_deadline")
+    return test_image_deadline();
+  if (group != "helpers")
+    throw std::invalid_argument("unknown clipboard helper group");
   test_settled_status_requires_complete_cleanup();
   test_pre_reservation_deadline_is_unavailable_without_record();
   test_file_override_and_no_helper_branches_need_no_scope();
   test_exact_wayland_and_xclip_argv_order();
   test_exact_clipboard_environment_capture();
-  test_buffered_hup_and_absolute_deadlines();
+  test_buffered_hup();
   test_output_limits_and_group_cleanup();
   test_incomplete_cleanup_stops_helper_fallback();
   test_exec_and_read_failures_have_no_legacy_retry();

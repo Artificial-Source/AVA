@@ -476,15 +476,33 @@ set(AVA_TEST_SUITES
   containment
 )
 
+# Each named group runs in a fresh process. The unsuffixed CTest covers
+# the main group; the native `ava_tests <suite>` command runs all groups.
+set(AVA_GROUPS_curl_transport_process transport progress deadline_eof deadline_sink_error)
+set(AVA_GROUPS_clipboard_image_process helpers list_deadline image_deadline)
+set(AVA_GROUPS_lsp protocol requests startup)
+set(AVA_GROUPS_mcp broker stdio lifecycle)
+set(AVA_GROUPS_process_deadline running launch)
 foreach(AVA_TEST_SUITE IN LISTS AVA_TEST_SUITES)
-  add_test(NAME ava_tests.${AVA_TEST_SUITE} COMMAND ava_tests ${AVA_TEST_SUITE})
+  set(AVA_SUITE_CASES ava_tests.${AVA_TEST_SUITE})
+  if(DEFINED AVA_GROUPS_${AVA_TEST_SUITE})
+    set(_groups ${AVA_GROUPS_${AVA_TEST_SUITE}})
+    list(POP_FRONT _groups _main)
+    add_test(NAME ava_tests.${AVA_TEST_SUITE} COMMAND ava_tests ${AVA_TEST_SUITE} ${_main})
+    foreach(_group IN LISTS _groups)
+      add_test(NAME ava_tests.${AVA_TEST_SUITE}.${_group} COMMAND ava_tests ${AVA_TEST_SUITE} ${_group})
+      list(APPEND AVA_SUITE_CASES ava_tests.${AVA_TEST_SUITE}.${_group})
+    endforeach()
+  else()
+    add_test(NAME ava_tests.${AVA_TEST_SUITE} COMMAND ava_tests ${AVA_TEST_SUITE})
+  endif()
   # Keep pre-main libcwd diagnostics quiet without replacing the caller's
   # rcfile policy. ava_tests itself routes all output produced from main.
   # AVA_NO_DEBUG_OUTPUT makes ava::app::debug_init() skip NAMESPACE_DEBUG::init()
   # when no private output was requested, so libcwd cannot contaminate the test
   # protocol. A nonempty inherited AVA_DEBUG_OUTPUT_DIR overrides suppression
   # after LibcwdOutputSink installs its validated per-suite private stream.
-  set_tests_properties(ava_tests.${AVA_TEST_SUITE} PROPERTIES
+  set_tests_properties(${AVA_SUITE_CASES} PROPERTIES
     ENVIRONMENT "LIBCWD_NO_STARTUP_MSGS=1;AVA_NO_DEBUG_OUTPUT=1")
 endforeach()
 
@@ -564,8 +582,9 @@ foreach(AVA_TERMINAL_SUITE IN ITEMS terminal_keyboard_input_mode terminal_mouse_
 endforeach()
 set_tests_properties(ava_tests.process_adoption_posix PROPERTIES TIMEOUT 45 LABELS "process;posix;adoption;offline")
 set_tests_properties(ava_tests.process_capability_posix PROPERTIES TIMEOUT 45 LABELS "process;posix;capability;offline")
-set_tests_properties(ava_tests.process_deadline PROPERTIES TIMEOUT 45 LABELS "process;posix;deadline;monitor;offline")
-set_tests_properties(ava_tests.clipboard_image_process PROPERTIES TIMEOUT 30 LABELS "process;clipboard;posix;offline")
+set_tests_properties(ava_tests.process_deadline ava_tests.process_deadline.launch PROPERTIES TIMEOUT 45 LABELS "process;posix;deadline;monitor;offline")
+set_tests_properties(ava_tests.clipboard_image_process ava_tests.clipboard_image_process.list_deadline ava_tests.clipboard_image_process.image_deadline
+  PROPERTIES TIMEOUT 30 LABELS "process;clipboard;posix;offline")
 set_tests_properties(ava_tests.process_environment PROPERTIES LABELS "process;offline")
 set_tests_properties(ava_tests.process_launch_protocol_posix PROPERTIES TIMEOUT 15 LABELS "process;posix;offline")
 set_tests_properties(ava_tests.process_monitor PROPERTIES TIMEOUT 45 LABELS "process;posix;monitor;offline")
@@ -1611,7 +1630,12 @@ foreach(_ava_test IN LISTS AVA_REGISTERED_TESTS)
     set_property(TEST ${_ava_test} PROPERTY SKIP_RETURN_CODE 77)
   endif()
   if(_ava_test MATCHES "^(ava_tui\\.|ava_tests\\.(tui_|terminal_))")
-    # Preserve the existing terminal-family default; backend retiming is separate.
+    # Schedule the longest terminal scenarios early on fresh build trees.
+    if(_ava_test MATCHES "^ava_tui\\.tmux_smoke_(main_startup_trust_keybinds|main_session_mgmt|main_permission_flow|active_run)$")
+      set_tests_properties(${_ava_test} PROPERTIES COST 12)
+    elseif(_ava_test MATCHES "^ava_tui\\.tmux_smoke_")
+      set_tests_properties(${_ava_test} PROPERTIES COST 4)
+    endif()
     get_property(_ava_terminal_timeout_set TEST ${_ava_test} PROPERTY TIMEOUT SET)
     if(NOT _ava_terminal_timeout_set)
       set_property(TEST ${_ava_test} PROPERTY TIMEOUT 120)
@@ -1643,7 +1667,18 @@ foreach(_ava_test IN LISTS AVA_REGISTERED_TESTS)
   if(_ava_test MATCHES "^ava_cli\\.headless_")
     set_tests_properties(${_ava_test} PROPERTIES COST 5)
   endif()
-  if(_ava_test MATCHES "^ava_tests\\.(process_|curl_transport_process$|plugin_runner_process$|clipboard_image_process$|tools$|plugin$|mcp$|lsp$|app_rpc$|acp$)"
+  # Start long independent waits early, including on a fresh build tree
+  # with no historical CTest costs. COST does not reserve extra job slots.
+  if(_ava_test STREQUAL "ava_release.package_linux" OR _ava_test STREQUAL "ava_tests.session")
+    set_tests_properties(${_ava_test} PROPERTIES COST 12)
+  elseif(_ava_test MATCHES "^ava_tests\\.(mermaid_render|agent_loop|app_runtime|subagent_coordinator|branch_summary_coordinator|plugin_ui)$"
+      OR _ava_test MATCHES "^ava_release\\.(candidate_contract|publication_dry_run|package_timeout_cleanup)$"
+      OR _ava_test STREQUAL "ava_debug.libcwd_output_routing")
+    # These multi-second integration tests otherwise start behind the
+    # short source checks and leave cores idle at the end of the run.
+    set_tests_properties(${_ava_test} PROPERTIES COST 6)
+  endif()
+  if(_ava_test MATCHES "^ava_tests\\.(process_|(curl_transport_process|clipboard_image_process|mcp|lsp)($|\\.)|plugin_runner_process$|tools$|plugin$|app_rpc$|acp$)"
       OR _ava_test STREQUAL "ava_cli.headless_rpc_bash_process_cleanup")
     set_tests_properties(${_ava_test} PROPERTIES COST 10)
     set_property(TEST ${_ava_test} APPEND PROPERTY LABELS "process;process-heavy;load-sensitive")

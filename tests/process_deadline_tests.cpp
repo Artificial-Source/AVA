@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -815,26 +816,45 @@ void test_browser_deadline_content_free_terminal()
 }  // namespace
 #endif
 
-void run_process_deadline_tests()
+void run_process_deadline_tests(std::string_view group)
 {
 #if defined(_WIN32)
+  static_cast<void>(group);
   ava::tests::request_skip("absolute process execution deadlines require the POSIX lifecycle backend");
 #else
-  test_reservation_policy_validation();
-  test_reserved_deadline_expires_before_spawn();
-  test_due_deadline_precedes_unregistered_spawn_cancellation();
-  test_pre_deadline_unregistered_spawn_cancellation();
-  test_due_deadline_precedes_registered_gate_cancellation();
-  test_after_fork_before_release_deadline();
+  // A child held before exec can inherit another launch's status writer
+  // and delay its EOF. Run these gates with no competing launch threads.
+  if (group == "launch")
+  {
+    test_reservation_policy_validation();
+    test_reserved_deadline_expires_before_spawn();
+    test_due_deadline_precedes_unregistered_spawn_cancellation();
+    test_pre_deadline_unregistered_spawn_cancellation();
+    test_due_deadline_precedes_registered_gate_cancellation();
+    test_after_fork_before_release_deadline();
+    test_expiry_during_launch_framing();
+    test_browser_deadline_content_free_terminal();
+    return;
+  }
+  if (group != "running")
+    throw std::invalid_argument("unknown process deadline group");
+
+  // Each worker owns its Supervisors, hooks and exact child PIDs. Overlap the
+  // real clock waits without changing any deadline or cleanup horizon.
+  auto natural = std::async(std::launch::async, test_natural_exit_before_trigger_is_reaped_after_trigger);
+  auto canceled = std::async(std::launch::async, test_cancellation_before_trigger_keeps_its_cleanup_deadline);
+  auto ordering = std::async(std::launch::async, test_first_reason_and_due_mutator_ordering);
+  auto cleanup = std::async(std::launch::async, [] {
+    test_cleanup_horizon_exhaustion_is_incomplete();
+    test_dropped_handle_deadline_settles_snapshot();
+  });
   test_running_deadlines_reap_within_cleanup_horizon();
-  test_natural_exit_before_trigger_is_reaped_after_trigger();
-  test_cancellation_before_trigger_keeps_its_cleanup_deadline();
-  test_cleanup_horizon_exhaustion_is_incomplete();
-  test_expiry_during_launch_framing();
-  test_first_reason_and_due_mutator_ordering();
   test_progress_and_eintr_allow_deadline_cleanup();
-  test_dropped_handle_deadline_settles_snapshot();
   test_nearest_deadline_order_and_shared_shutdown();
-  test_browser_deadline_content_free_terminal();
+
+  natural.get();
+  canceled.get();
+  ordering.get();
+  cleanup.get();
 #endif
 }

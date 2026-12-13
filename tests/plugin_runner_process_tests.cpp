@@ -935,15 +935,20 @@ void run_plugin_runner_process_tests()
     return;
   }
   expect(std::filesystem::is_regular_file(AVA_FAKE_PLUGIN_CHILD_PATH), "plugin process fake fixture is available");
+  // Finish the process-wide environment overrides before any concurrent
+  // launches. Each timed fixture has its own workspace, authority and monitor.
   test_compatibility_environment_bare_command_and_idempotence();
+  test_spawn_cancellation_before_gate_release();
+  auto startup = std::async(std::launch::async, test_single_startup_budget_spans_launch_and_initialize);
+  auto settlement = std::async(std::launch::async, test_live_destructor_and_late_cleanup_error_settlement);
+  auto shutdown = std::async(std::launch::async, test_eof_term_refusal_and_natural_descendant_cleanup);
   test_entrypoint_path_forms_preserve_lexical_resolution_and_argv0();
   test_prelaunch_authority_cancel_and_discovery_are_process_free();
   test_failure_reason_mapping_and_output_accounting();
   test_outbound_and_queued_protocol_memory_bounds();
-  test_single_startup_budget_spans_launch_and_initialize();
-  test_spawn_cancellation_before_gate_release();
   test_exec_confirmation_cancellation_classification();
-  test_eof_term_refusal_and_natural_descendant_cleanup();
-  test_live_destructor_and_late_cleanup_error_settlement();
   test_owner_prefix_isolation_for_concurrent_operations();
+  startup.get();
+  settlement.get();
+  shutdown.get();
 }

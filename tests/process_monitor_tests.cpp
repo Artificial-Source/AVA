@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -421,11 +422,17 @@ void run_process_monitor_tests()
   ava::tests::request_skip("event-driven process monitoring is compile-time unsupported on Windows");
 #else
   test_lazy_monitor_resources();
+  // Backend choice and telemetry are per Supervisor. Exercise all three
+  // fallback schedules over the same wall time, including the full 1s cap.
+  auto unavailable = std::async(std::launch::async, test_adaptive_fallback, ProcessMonitorBackendMode::ForceFallbackUnavailable);
+  auto denied = std::async(std::launch::async, test_adaptive_fallback, ProcessMonitorBackendMode::ForceFallbackDenied);
+  auto waiter = std::async(std::launch::async, test_per_record_waiter_cap_and_wake);
   bool const pidfd_available = test_automatic_pidfd_counts();
-  test_adaptive_fallback(ProcessMonitorBackendMode::ForceFallbackUnavailable);
-  test_adaptive_fallback(ProcessMonitorBackendMode::ForceFallbackDenied);
-  test_per_record_waiter_cap_and_wake();
   test_quiet_proofs_and_stop_settlement();
+  unavailable.get();
+  denied.get();
+  waiter.get();
+  // The descriptor reuse probe needs the other monitors to be gone.
   test_snapshot_lifetime_and_descriptor_churn();
   if (!pidfd_available)
     ava::tests::request_skip("the host kernel or process sandbox does not provide pidfd_open for the automatic-backend assertion");

@@ -25,7 +25,7 @@ arguments, such as -R REGEX, are forwarded to CTest.
 
 Examples:
   scripts/run-tests.sh
-  scripts/run-tests.sh -R '^ava_tests\.lsp$'
+  scripts/run-tests.sh -R '^ava_tests\.lsp(\.|$)'
   scripts/run-tests.sh --build-dir build-sanitize --jobs 4
 EOF
 }

@@ -546,18 +546,6 @@ void test_stop_reasons_and_limits()
   }
   {
     CurlFixture fixture;
-    auto response = fixture.transport.send(request_for("/progress-timeout", 2500));
-    fixture.capture_snapshot();
-    auto const* record = fixture.only_record();
-    ava::tests::expect_all("curl expires its absolute request deadline after observing progress but before the stream completes",
-                           {{"deadline error", !response && response.error().category() == ava::core::ErrorCategory::Provider &&
-                                                   response.error().message() == "curl transport deadline expired"},
-                            {"deadline settlement", settled_record(record, ava::process::TerminationReasonV1::DeadlineExpired)},
-                            {"progress observed", record && record->stdout_bytes > 0},
-                            {"stream interrupted", record && record->stdout_bytes < 500}});
-  }
-  {
-    CurlFixture fixture;
     auto response = fixture.transport.send_streaming(request_for("/stream", 60000), [](std::string_view) -> ava::core::VoidResult {
       return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "original sink failure"));
     });
@@ -610,62 +598,74 @@ void test_stop_reasons_and_limits()
   }
 }
 
-void test_streaming_deadline_before_eof()
+void test_deadline_during_progress()
 {
-  for (bool const reject_chunk : {false, true})
-  {
-    CurlFixture fixture;
-    auto const gate_root = ScopedTestDirectory::create_unique("/tmp", "ava-curl-stream-gate-");
-    auto const token = gate_root.path().filename().string().substr(std::string_view("ava-curl-stream-gate-").size()) + "/release";
-    auto const gate = gate_root / "release";
-    expect(!std::filesystem::exists(gate), "deadline fixture owns an absent completion gate");
-    bool gate_entered = false;
-    bool observed_deadline = false;
-    std::size_t sink_bytes = 0;
-    auto const observation_deadline = ava::tests::now_plus_seconds(10);
-    auto response = fixture.transport.send_streaming(request_for("/stream-gate-" + token, 2500), [&](std::string_view chunk) -> ava::core::VoidResult {
-      gate_entered = true;
-      sink_bytes += chunk.size();
+  CurlFixture fixture;
+  auto response = fixture.transport.send(request_for("/progress-timeout", 2500));
+  fixture.capture_snapshot();
+  auto const* record = fixture.only_record();
+  ava::tests::expect_all("curl expires its absolute request deadline after observing progress but before the stream completes",
+                         {{"deadline error", !response && response.error().category() == ava::core::ErrorCategory::Provider &&
+                                                 response.error().message() == "curl transport deadline expired"},
+                          {"deadline settlement", settled_record(record, ava::process::TerminationReasonV1::DeadlineExpired)},
+                          {"progress observed", record && record->stdout_bytes > 0},
+                          {"stream interrupted", record && record->stdout_bytes < 500},
+                          {"no waitable child", no_waitable_immediate_child()}});
+}
+
+void test_streaming_deadline_before_eof(bool reject_chunk)
+{
+  CurlFixture fixture;
+  auto const gate_root = ScopedTestDirectory::create_unique("/tmp", "ava-curl-stream-gate-");
+  auto const token = gate_root.path().filename().string().substr(std::string_view("ava-curl-stream-gate-").size()) + "/release";
+  auto const gate = gate_root / "release";
+  expect(!std::filesystem::exists(gate), "deadline fixture owns an absent completion gate");
+  bool gate_entered = false;
+  bool observed_deadline = false;
+  std::size_t sink_bytes = 0;
+  auto const observation_deadline = ava::tests::now_plus_seconds(10);
+  auto response = fixture.transport.send_streaming(request_for("/stream-gate-" + token, 2500), [&](std::string_view chunk) -> ava::core::VoidResult {
+    gate_entered = true;
+    sink_bytes += chunk.size();
       // Hold the caller after real body progress until the independent monitor
       // finishes. A successful sink then reaches deadline-caused EOF before try_wait.
-      while (std::chrono::steady_clock::now() < observation_deadline)
+    while (std::chrono::steady_clock::now() < observation_deadline)
+    {
+      auto const cycle = ava::process::testing::SupervisorTestAccess::monitor_cycle(*fixture.supervisor);
+      auto const snapshot = fixture.supervisor->snapshot();
+      auto const* record = snapshot.records.size() == 1 ? &snapshot.records.front() : nullptr;
+      if (record != nullptr && record->state == ava::process::ProcessStateV1::Finished)
       {
-        auto const cycle = ava::process::testing::SupervisorTestAccess::monitor_cycle(*fixture.supervisor);
-        auto const snapshot = fixture.supervisor->snapshot();
-        auto const* record = snapshot.records.size() == 1 ? &snapshot.records.front() : nullptr;
-        if (record != nullptr && record->state == ava::process::ProcessStateV1::Finished)
-        {
-          observed_deadline = settled_record(record, ava::process::TerminationReasonV1::DeadlineExpired) && snapshot.live_records == 0;
-          break;
-        }
-        if (!ava::process::testing::SupervisorTestAccess::wait_for_monitor_cycle(*fixture.supervisor, cycle, observation_deadline))
-          break;
+        observed_deadline = settled_record(record, ava::process::TerminationReasonV1::DeadlineExpired) && snapshot.live_records == 0;
+        break;
       }
-      if (reject_chunk)
-        return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "original sink failure"));
-      return {};
-    });
-    fixture.capture_snapshot();
-    expect(gate_entered && sink_bytes > 0, "deadline EOF regression enters its sink gate with real body progress");
-    expect(observed_deadline, "sink gate observes the independent monitor's complete deadline settlement before releasing the callback");
+      if (!ava::process::testing::SupervisorTestAccess::wait_for_monitor_cycle(*fixture.supervisor, cycle, observation_deadline))
+        break;
+    }
     if (reject_chunk)
-    {
-      expect(!response && response.error().category() == ava::core::ErrorCategory::Tool && response.error().code() == ava::core::ErrorCode::Unspecified &&
-                 response.error().message() == "original sink failure",
-             "a sink error returned after committed deadline settlement remains the original error");
-    }
-    else
-    {
-      expect(!response && response.error().category() == ava::core::ErrorCategory::Provider && response.error().code() == ava::core::ErrorCode::Unspecified &&
-                 response.error().message() == "curl transport deadline expired",
-             "deadline-caused EOF cannot replace the committed deadline with a missing status trailer error");
-    }
-    auto const* record = fixture.only_record();
-    expect(settled_record(record, ava::process::TerminationReasonV1::DeadlineExpired) && record->stdout_bytes >= sink_bytes && record->stderr_bytes > 0 &&
-               fixture.snapshot.live_records == 0,
-           "deadline EOF regression retains raw progress and one complete Curl settlement with no live records");
-    expect(no_waitable_immediate_child(), "deadline EOF regression leaves no waitable immediate child");
+      return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "original sink failure"));
+    return {};
+  });
+  fixture.capture_snapshot();
+  expect(gate_entered && sink_bytes > 0, "deadline EOF regression enters its sink gate with real body progress");
+  expect(observed_deadline, "sink gate observes the independent monitor's complete deadline settlement before releasing the callback");
+  if (reject_chunk)
+  {
+    expect(!response && response.error().category() == ava::core::ErrorCategory::Tool && response.error().code() == ava::core::ErrorCode::Unspecified &&
+               response.error().message() == "original sink failure",
+           "a sink error returned after committed deadline settlement remains the original error");
   }
+  else
+  {
+    expect(!response && response.error().category() == ava::core::ErrorCategory::Provider && response.error().code() == ava::core::ErrorCode::Unspecified &&
+               response.error().message() == "curl transport deadline expired",
+           "deadline-caused EOF cannot replace the committed deadline with a missing status trailer error");
+  }
+  auto const* record = fixture.only_record();
+  expect(settled_record(record, ava::process::TerminationReasonV1::DeadlineExpired) && record->stdout_bytes >= sink_bytes && record->stderr_bytes > 0 &&
+             fixture.snapshot.live_records == 0,
+         "deadline EOF regression retains raw progress and one complete Curl settlement with no live records");
+  expect(no_waitable_immediate_child(), "deadline EOF regression leaves no waitable immediate child");
 }
 
 void test_group_cleanup_and_stderr_truncation()
@@ -791,10 +791,16 @@ void test_binary_response_bytes()
 
 }  // namespace
 
-void run_curl_transport_process_tests()
+void run_curl_transport_process_tests(std::string_view group)
 {
   ava::tests::HermeticTestEnvironment environment("curl-process-");
   expect(std::string_view(AVA_FAKE_CURL_CHILD_PATH).starts_with('/'), "repository-owned fake curl child has an absolute test path");
+  if (group == "progress")
+    return test_deadline_during_progress();
+  if (group == "deadline_eof" || group == "deadline_sink_error")
+    return test_streaming_deadline_before_eof(group == "deadline_sink_error");
+  if (group != "transport")
+    throw std::invalid_argument("unknown curl transport group");
   test_exact_argv_config_body_and_success();
   test_binary_response_bytes();
   test_exact_environment_capture();
@@ -807,7 +813,6 @@ void run_curl_transport_process_tests()
   test_streaming_incremental_gate_limits_and_cancellation();
   test_prelaunch_checkpoints_and_empty_body();
   test_stop_reasons_and_limits();
-  test_streaming_deadline_before_eof();
   test_group_cleanup_and_stderr_truncation();
   test_natural_failures_exec_failure_and_redaction();
 }

@@ -40,7 +40,9 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -2065,16 +2067,21 @@ void test_mcp_supervisor_lifecycle()
 
 }  // namespace
 
-void run_mcp_tests()
+void run_mcp_tests(std::string_view group)
 {
   ava::tests::HermeticTestEnvironment environment("mcp-tests-");
+  if (group == "lifecycle")
+    return test_mcp_supervisor_lifecycle();
+  if (group == "stdio")
+    return test_mcp_stdio_client_lists_and_calls_tools();
+  if (group != "broker")
+    throw std::invalid_argument("unknown MCP group");
   test_mcp_config_parsing();
   test_mcp_config_explicit_environment();
   test_session_mcp_launch_identity_is_logical_and_exact();
   test_session_mcp_launch_identity_sha256_known_answer();
   test_mcp_protocol_parsing();
   test_mcp_permission_audit_golden_shape();
-  test_mcp_stdio_client_lists_and_calls_tools();
   test_mcp_tool_dispatcher();
   test_mcp_tool_dispatcher_audits_permission_denials();
   test_mcp_tool_dispatcher_contains_tool_errors();
@@ -2086,5 +2093,4 @@ void run_mcp_tests()
   test_mcp_reuses_one_child_across_requests();
   test_mcp_stdio_environment_validation();
   test_mcp_launch_uses_trusted_path_and_global_config_cwd();
-  test_mcp_supervisor_lifecycle();
 }

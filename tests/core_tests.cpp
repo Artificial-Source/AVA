@@ -41,8 +41,8 @@ void run_branch_summary_coordinator_tests();
 void run_subagent_coordinator_tests();
 void run_subagent_delivery_manager_tests();
 void run_core_json_permission_tests();
-void run_curl_transport_process_tests();
-void run_clipboard_image_process_tests();
+void run_curl_transport_process_tests(std::string_view group);
+void run_clipboard_image_process_tests(std::string_view group);
 void run_app_command_classification_tests();
 void run_app_command_registry_tests();
 void run_tools_tests();
@@ -69,20 +69,20 @@ void run_agent_loop_tests();
 void run_agent_tool_dispatcher_tests();
 void run_agent_todo_tests();
 void run_tool_scheduler_tests();
-void run_lsp_tests();
+void run_lsp_tests(std::string_view group);
 void run_plugin_tests();
 void run_plugin_runner_process_tests();
 void run_plugin_ui_tests();
 void run_process_adoption_posix_tests();
 void run_process_capability_posix_tests();
-void run_process_deadline_tests();
+void run_process_deadline_tests(std::string_view group);
 void run_process_environment_tests();
 void run_process_launch_protocol_posix_tests();
 void run_process_monitor_tests();
 void run_process_readiness_tests();
 void run_process_supervisor_tests();
 void run_process_supervisor_posix_tests();
-void run_mcp_tests();
+void run_mcp_tests(std::string_view group);
 void run_mermaid_render_coordinator_tests();
 // Reentry and retry guarantees exercise real coordinator/bridge synchronization.
 void run_mermaid_notification_tests();
@@ -125,7 +125,17 @@ struct TestSuite
   std::string_view name;
   void (*run)();
   void (*run_with_pty)(int master_fd) = nullptr;
+  void (*run_group)(std::string_view group) = nullptr;
+  std::span<std::string_view const> groups = {};
 };
+
+// These groups inspect process-wide state (environment, descriptor limits
+// or waitpid(-1)). Let CTest overlap them in separate processes, not threads.
+constexpr std::array<std::string_view, 4> kCurlGroups{"transport", "progress", "deadline_eof", "deadline_sink_error"};
+constexpr std::array<std::string_view, 3> kClipboardGroups{"helpers", "list_deadline", "image_deadline"};
+constexpr std::array<std::string_view, 3> kLspGroups{"protocol", "requests", "startup"};
+constexpr std::array<std::string_view, 3> kMcpGroups{"broker", "stdio", "lifecycle"};
+constexpr std::array<std::string_view, 2> kProcessDeadlineGroups{"running", "launch"};
 
 constexpr std::array kTestSuites{
     TestSuite{"core_mode", run_core_mode_tests},
@@ -141,8 +151,8 @@ constexpr std::array kTestSuites{
     TestSuite{"subagent_coordinator", run_subagent_coordinator_tests},
     TestSuite{"subagent_delivery_manager", run_subagent_delivery_manager_tests},
     TestSuite{"core_json_permission", run_core_json_permission_tests},
-    TestSuite{"curl_transport_process", run_curl_transport_process_tests},
-    TestSuite{"clipboard_image_process", run_clipboard_image_process_tests},
+    TestSuite{.name = "curl_transport_process", .run = nullptr, .run_group = run_curl_transport_process_tests, .groups = kCurlGroups},
+    TestSuite{.name = "clipboard_image_process", .run = nullptr, .run_group = run_clipboard_image_process_tests, .groups = kClipboardGroups},
     TestSuite{"app_command_classification", run_app_command_classification_tests},
     TestSuite{"app_command_registry", run_app_command_registry_tests},
     TestSuite{"tools", run_tools_tests},
@@ -169,20 +179,20 @@ constexpr std::array kTestSuites{
     TestSuite{"agent_tool_dispatcher", run_agent_tool_dispatcher_tests},
     TestSuite{"agent_todo", run_agent_todo_tests},
     TestSuite{"tool_scheduler", run_tool_scheduler_tests},
-    TestSuite{"lsp", run_lsp_tests},
+    TestSuite{.name = "lsp", .run = nullptr, .run_group = run_lsp_tests, .groups = kLspGroups},
     TestSuite{"plugin", run_plugin_tests},
     TestSuite{"plugin_runner_process", run_plugin_runner_process_tests},
     TestSuite{"plugin_ui", run_plugin_ui_tests},
     TestSuite{"process_adoption_posix", run_process_adoption_posix_tests},
     TestSuite{"process_capability_posix", run_process_capability_posix_tests},
-    TestSuite{"process_deadline", run_process_deadline_tests},
+    TestSuite{.name = "process_deadline", .run = nullptr, .run_group = run_process_deadline_tests, .groups = kProcessDeadlineGroups},
     TestSuite{"process_environment", run_process_environment_tests},
     TestSuite{"process_launch_protocol_posix", run_process_launch_protocol_posix_tests},
     TestSuite{"process_monitor", run_process_monitor_tests},
     TestSuite{"process_readiness", run_process_readiness_tests},
     TestSuite{"process_supervisor", run_process_supervisor_tests},
     TestSuite{"process_supervisor_posix", run_process_supervisor_posix_tests},
-    TestSuite{"mcp", run_mcp_tests},
+    TestSuite{.name = "mcp", .run = nullptr, .run_group = run_mcp_tests, .groups = kMcpGroups},
     TestSuite{"mermaid_render", run_mermaid_render_coordinator_tests},
     TestSuite{"mermaid_notifications", run_mermaid_notification_tests},
     TestSuite{"tui_shutdown", run_tui_shutdown_tests},
@@ -339,6 +349,11 @@ std::unique_ptr<ava::debug::LibcwdOutputSink> TestRunnerApplication::s_output_si
 bool TestRunnerApplication::s_marker_pending_ = false;
 #endif
 
+bool has_group(TestSuite const& suite, std::string_view group)
+{
+  return std::ranges::find(suite.groups, group) != suite.groups.end();
+}
+
 // Accept the deliberate assertion case only for explicit single-case dispatch.
 // It is absent from suite.cases, so aggregate runs never execute an expected death.
 bool has_terminal_case(IsolatedTerminalSuite const& suite, std::string_view test_case)
@@ -346,39 +361,6 @@ bool has_terminal_case(IsolatedTerminalSuite const& suite, std::string_view test
   return std::ranges::find(suite.cases, test_case) != suite.cases.end() || (suite.name == "tui_composer_rendering" && is_tui_paste_security_case(test_case)) ||
          (suite.name == "tui_mermaid_contract" && test_case == "mermaid_missing_notifier");
 }
-
-// Derive the per-suite token used to name the libcwd log file
-// (ava_tests.<token>.libcwd.log). "all" when no suite argument is given,
-// the suite name when it matches a registered suite, "invalid" otherwise
-// (which also keeps path separators in a bad argv[1] out of the filename).
-#ifdef CWDEBUG
-std::string libcwd_suite_token(int argc, char** argv)
-{
-  if (argc == 1)
-    return "all";
-  if (argc == 2 || argc == 3)
-  {
-    std::string_view const requested_suite = argv[1];
-    for (auto const& suite : kTestSuites)
-    {
-      if (argc == 2 && suite.name == requested_suite)
-        return std::string(suite.name);
-    }
-    for (auto const& suite : kIsolatedTerminalSuites)
-    {
-      if (suite.name == requested_suite)
-      {
-        if (argc == 2)
-          return std::string(suite.name);
-        std::string_view const requested_case = argv[2];
-        if (has_terminal_case(suite, requested_case))
-          return std::string(suite.name) + "." + std::string(requested_case);
-      }
-    }
-  }
-  return "invalid";
-}
-#endif
 
 // Return the ordinary suite descriptor matching `name`, or null when it is not registered.
 TestSuite const* find_test_suite(std::string_view name)
@@ -410,12 +392,22 @@ bool is_direct_terminal_suite(std::string_view name)
 }
 
 // Run a registered suite, passing the fixture's master descriptor only to PTY-backed tests that request it.
-void run_suite(TestSuite const& suite, int master_fd = -1)
+void run_suite(TestSuite const& suite, int master_fd = -1, std::string_view group = {})
 {
   ava::tests::clear_skip();
   try
   {
-    if (suite.run_with_pty)
+    if (suite.run_group)
+    {
+      if (group.empty())
+      {
+        for (auto const part : suite.groups)
+          suite.run_group(part);
+      }
+      else
+        suite.run_group(group);
+    }
+    else if (suite.run_with_pty)
       suite.run_with_pty(master_fd);
     else
       suite.run();
@@ -622,12 +614,13 @@ int main(int argc, char** argv)
   std::string_view const requested_case = argc == 3 ? argv[2] : "";
   TestSuite const* const ordinary_suite = argc >= 2 ? find_test_suite(requested_suite) : nullptr;
   IsolatedTerminalSuite const* const isolated_suite = argc >= 2 ? find_isolated_terminal_suite(requested_suite) : nullptr;
-  bool const unknown_case = argc == 3 && (isolated_suite == nullptr || !has_terminal_case(*isolated_suite, requested_case));
+  bool const selected_group = argc == 3 && ordinary_suite && has_group(*ordinary_suite, requested_case);
+  bool const unknown_case = argc == 3 && !selected_group && (!isolated_suite || !has_terminal_case(*isolated_suite, requested_case));
   bool const unknown_suite = argc == 2 && ordinary_suite == nullptr && isolated_suite == nullptr;
 
   OwnedTestFixtureGuard owned_fixtures;
   bool const initialize_direct_terminal = argc == 2 && ordinary_suite != nullptr && is_direct_terminal_suite(ordinary_suite->name);
-  bool const initialize_isolated_terminal = argc == 3;
+  bool const initialize_isolated_terminal = argc == 3 && !unknown_case && isolated_suite != nullptr;
   try
   {
     if (initialize_direct_terminal)
@@ -645,7 +638,16 @@ int main(int argc, char** argv)
   }
 
 #ifdef CWDEBUG
-  std::string const debug_suite_token = libcwd_suite_token(argc, argv);
+  // Only names accepted by the suite and case registries may enter a log filename.
+  std::string debug_suite_token = "invalid";
+  if (argc == 1)
+    debug_suite_token = "all";
+  else if (!unknown_suite && !unknown_case)
+  {
+    debug_suite_token = requested_suite;
+    if (argc == 3)
+      debug_suite_token.append(".").append(requested_case);
+  }
 #endif
 
   bool debug_setup_failed = false;
@@ -666,7 +668,7 @@ int main(int argc, char** argv)
 
     if (unknown_case || unknown_suite)
     {
-      std::cerr << (unknown_case ? "unknown terminal test case: " : "unknown test suite: ") << requested_suite;
+      std::cerr << (unknown_case ? (ordinary_suite ? "unknown test group: " : "unknown terminal test case: ") : "unknown test suite: ") << requested_suite;
       if (unknown_case)
         std::cerr << '.' << requested_case;
       std::cerr << '\n';
@@ -700,15 +702,12 @@ int main(int argc, char** argv)
     if (auto result = ava::core::load_account_once_and_freeze(); !result)
       std::cerr << "warning: failed to load trusted account: " << result.error().format() << '\n';
 
-    if (argc == 3)
+    if (ordinary_suite)
+      run_suite(*ordinary_suite, owned_fixtures.master(), requested_case);
+    else if (argc == 3)
       run_isolated_terminal_case(*isolated_suite, requested_case);
     else if (argc == 2)
-    {
-      if (ordinary_suite != nullptr)
-        run_suite(*ordinary_suite, owned_fixtures.master());
-      else
-        run_isolated_terminal_suite(*isolated_suite);
-    }
+      run_isolated_terminal_suite(*isolated_suite);
     else
     {
       for (auto const& suite : kTestSuites)
@@ -724,7 +723,7 @@ int main(int argc, char** argv)
   }
 
   // Mouse lifecycle assertions include output emitted by the Application-owned Context destructor.
-  if (argc == 3 && isolated_suite->verify != nullptr)
+  if (initialize_isolated_terminal && isolated_suite->verify != nullptr)
     isolated_suite->verify(requested_case, owned_fixtures.output());
 
   return finalize_test_run(argc == 1, argc != 1);

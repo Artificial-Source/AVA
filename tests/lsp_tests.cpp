@@ -2635,29 +2635,36 @@ void test_lsp_configured_provider_rejects_invalid_config()
 
 }  // namespace
 
-void run_lsp_tests()
+void run_lsp_tests(std::string_view group)
 {
   ava::tests::HermeticTestEnvironment environment("lsp-tests-");
+  if (group == "startup")
+    return test_lsp_manager_startup_timeout_and_validation();
+  if (group == "requests")
+  {
+    test_lsp_manager_definition_reference_share_one_deadline();
+    test_lsp_manager_delayed_initialize_uses_startup_timeout();
+    test_lsp_manager_timeout_error();
+    test_lsp_manager_cancellation_after_server_receives_request();
+    test_lsp_manager_committed_cancellation_precedes_gated_peer_exit();
+    test_lsp_manager_cancellation();
+    return;
+  }
+  if (group != "protocol")
+    throw std::invalid_argument("unknown LSP group");
   test_lsp_manager_fake_server_diagnostics();
   test_lsp_manager_fake_server_symbols_and_definition();
   test_lsp_manager_accepts_contained_logical_symlinks();
   test_lsp_bounded_reader_snapshot_and_anchor_open();
   test_lsp_manager_rejects_fifo_symlink_and_oversize_documents();
   test_lsp_configured_provider_rejects_unsafe_config_files();
-  test_lsp_manager_definition_reference_share_one_deadline();
   test_lsp_manager_filters_child_environment();
   test_lsp_manager_closed_standard_fds();
   test_lsp_manager_closes_descriptors_above_lowered_limit();
   test_lsp_manager_malformed_symbols_error();
   test_lsp_manager_malformed_response_error();
   test_lsp_manager_crash_error();
-  test_lsp_manager_delayed_initialize_uses_startup_timeout();
-  test_lsp_manager_timeout_error();
-  test_lsp_manager_startup_timeout_and_validation();
   test_lsp_manager_containment_cleanup();
-  test_lsp_manager_cancellation_after_server_receives_request();
-  test_lsp_manager_committed_cancellation_precedes_gated_peer_exit();
-  test_lsp_manager_cancellation();
   test_lsp_manager_huge_response_caps();
   test_lsp_diagnostics_tool_and_dispatcher_json();
   test_lsp_file_uri_escapes_encoded_separators();

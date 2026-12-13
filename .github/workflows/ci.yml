@@ -97,6 +97,7 @@ jobs:
             --require ava_tests.containment --require ava_tests.tools --require ava_tests.session \
             --require ava_tests.process_monitor --require ava_tests.process_adoption_posix \
             --require ava_tests.process_capability_posix --require ava_tests.process_deadline \
+            --require ava_tests.process_deadline.launch \
             --require ava_tests.process_launch_protocol_posix --require ava_tests.process_readiness \
             --require ava_tests.process_supervisor_posix --require ava_release.provenance
 
@@ -338,6 +339,7 @@ jobs:
             --require ava_tests.containment --require ava_tests.tools --require ava_tests.session \
             --require ava_tests.process_monitor --require ava_tests.process_adoption_posix \
             --require ava_tests.process_capability_posix --require ava_tests.process_deadline \
+            --require ava_tests.process_deadline.launch \
             --require ava_tests.process_launch_protocol_posix --require ava_tests.process_readiness \
             --require ava_tests.process_supervisor_posix --require ava_release.provenance
 
@@ -462,6 +464,7 @@ jobs:
             --require ava_tests.containment --require ava_tests.tools --require ava_tests.session \
             --require ava_tests.process_monitor --require ava_tests.process_adoption_posix \
             --require ava_tests.process_capability_posix --require ava_tests.process_deadline \
+            --require ava_tests.process_deadline.launch \
             --require ava_tests.process_launch_protocol_posix --require ava_tests.process_readiness \
             --require ava_tests.process_supervisor_posix --require ava_release.provenance
 

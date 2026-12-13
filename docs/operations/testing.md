@@ -26,9 +26,11 @@ Process-heavy backend suites carry `COST` priorities and descriptive labels but 
 
 The test suite is built as `build/tests/ava_tests` and registered as focused `ava_tests.<suite>` CTests from sources under `tests/`. The LSP and MCP tests also build and use fake servers from `tests/support/`.
 
+`curl_transport_process`, `clipboard_image_process`, `lsp`, `mcp`, and `process_deadline` each have a main CTest and separate groups that can run alongside it. Use `-R '^ava_tests\.lsp(\.|$)'` to include all LSP groups, or `build/tests/ava_tests lsp` to run them in order. An exact CTest name such as `^ava_tests\.lsp$` runs only the main group.
+
 Every `ava_tests.*` CTest registers `SKIP_RETURN_CODE 77`. The C++ runner returns 77 only when every case skipped and no assertions ran; a successful suite with assertions and skipped cases instead prints `passed with N skipped case(s)` and passes. `request_skip(case, reason)` prints each case and reason immediately.
 
-Linux CI requires `ava_tests.containment`, `ava_tests.tools`, `ava_tests.session`, `ava_tests.process_monitor`, `ava_tests.process_adoption_posix`, `ava_tests.process_capability_posix`, `ava_tests.process_deadline`, `ava_tests.process_launch_protocol_posix`, `ava_tests.process_readiness`, `ava_tests.process_supervisor_posix`, and `ava_release.provenance` to execute and pass. `.github/workflows/ci.yml` supplies these `--require` gates to `scripts/summarize-test-results.py`: required-suite skips and any tests unable to run fail the summary.
+Linux CI requires `ava_tests.containment`, `ava_tests.tools`, `ava_tests.session`, `ava_tests.process_monitor`, `ava_tests.process_adoption_posix`, `ava_tests.process_capability_posix`, `ava_tests.process_deadline`, `ava_tests.process_deadline.launch`, `ava_tests.process_launch_protocol_posix`, `ava_tests.process_readiness`, `ava_tests.process_supervisor_posix`, and `ava_release.provenance` to execute and pass. `.github/workflows/ci.yml` supplies these `--require` gates to `scripts/summarize-test-results.py`: required-suite skips and any tests unable to run fail the summary.
 
 The 2026-08-23 tested source-build matrix is Ubuntu 24.04.4 x64 with GCC 13.3: BetaTest/Unix Makefiles and Release/Ninja both passed full CTest. Clang 18 was environment-blocked, not qualified; MSVC, Windows, macOS, and AArch64 have no accepted native candidate evidence. Multi-config is not release-qualified. Official candidate builds now target **Linux x64, x86-64-v2** (no BMI2/AVX), with Ubuntu 24.04/glibc 2.39 as the minimum host, libstdc++ exposing `GLIBCXX_3.4.32`/`CXXABI_1.3.13`, ncursesw/tinfo ABI 6 (6.4+), terminfo, and `curl` 8.5+. Inspection caps symbol requirements at `GLIBC_2.38`, `GLIBCXX_3.4.32`, and `CXXABI_1.3.13`. This matrix does not qualify a dirty tree or future bytes; see the [release ledger](https://github.com/Artificial-Source/AVA/blob/develop/docs/product/release-readiness.md).
 
@@ -141,7 +143,7 @@ Recommended coverage:
 LSP model tools are capability-gated in normal headless runtime; see [lsp.md](../extensions/lsp.md) for their current contract. `ava_tests.lsp` uses the stable fake server to cover default-off/global-only exact `clangd` opt-in, rejection of unsupported built-in server ids, executable hardlink/replacement rejection, replacement-sensitive launch permission identity, logical per-root cache deduplication, pull and routed publish diagnostics, full-text versioned `didChange`, cache bounds, malformed/out-of-workspace notifications, absolute deadlines, cancellation, environment filtering, and cleanup without downloads or provider calls. `ava_tests.lsp_real_clangd_smoke` is an explicitly opt-in offline real-server smoke. By default it returns CTest skip code 77 even when `clangd` is installed. When opted in, it discovers an already-installed safe `clangd`, uses no credentials or network access, runs against a private finite fixture, proves initialization plus definition, and cleans up; it also skips when `clangd` is absent or unsafe. It never installs or downloads clangd.
 
 ```sh
-scripts/run-tests.sh --build-dir build -R '^ava_tests\.lsp$'
+scripts/run-tests.sh --build-dir build -R '^ava_tests\.lsp(\.|$)'
 AVA_LSP_REAL_CLANGD_SMOKE=1 scripts/run-tests.sh --build-dir build -R '^ava_tests\.lsp_real_clangd_smoke$'
 ```
 
