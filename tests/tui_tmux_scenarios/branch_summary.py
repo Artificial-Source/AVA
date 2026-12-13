@@ -8,7 +8,7 @@ import re
 import shlex
 import time
 
-from tui_smoke_helpers import SmokeContext, send_keys, send_literal, wait_for, wait_for_absent, wait_for_session_exit
+from tui_smoke_helpers import CSI_U_ESCAPE, SmokeContext, send_keys, send_literal, wait_for, wait_for_absent, wait_for_session_exit
 
 
 _SYSTEM_PROMPT = (
@@ -119,16 +119,15 @@ def _assert_request_count_stays(path: pathlib.Path, expected: int, label: str, d
 
 
 def _submit(tmux: object, session: str, text: str, label: str) -> None:
-    send_keys(tmux, session, "C-u")
-    send_literal(tmux, session, text)
+    send_literal(tmux, session, text, before="C-u")
     wait_for(tmux, session, re.escape(text), f"{label} draft")
     send_keys(tmux, session, "Enter")
 
 
-def _name_session(tmux: object, session: str, name: str) -> None:
+def _name_session(tmux: object, session: str, name: str, *, close_key: str = CSI_U_ESCAPE) -> None:
     _submit(tmux, session, f"/name {name}", f"name {name}")
     wait_for(tmux, session, rf'(?s)Command /name.*session name set: "{name}"', f"name {name} completion")
-    send_keys(tmux, session, "Escape")
+    send_keys(tmux, session, close_key)
     wait_for_absent(tmux, session, r"Command /name", f"name {name} output closed")
 
 
@@ -175,7 +174,7 @@ def scenario_branch_summary(ctx: SmokeContext) -> None:
     ctx.launch_ava(session, workspace=workspace, command=command, width=120, height=32)
     wait_for(tmux, session, r"Type a message|live session", "branch-summary initial frame")
 
-    _name_session(tmux, session, "Success source")
+    _name_session(tmux, session, "Success source", close_key="Escape")
     _ordinary_turn(tmux, session, provider, "alpha branch-summary earlier turn", 1, "first source turn")
     _ordinary_turn(tmux, session, provider, "beta branch-summary abandoned turn", 2, "second source turn")
     _fork_from(tmux, session, "alpha branch-summary earlier", "success branch")

@@ -312,15 +312,9 @@ def scenario_streaming_scroll(ctx: SmokeContext) -> None:
     live_stream_screen = completed_detached
     for step in range(32):
         previous_numbers = [int(value) for value in _NUMBERED_LINE.findall(live_stream_screen)]
-        wheel_sent_at = time.monotonic()
 
         def reverse_step_synchronized(screen: str) -> bool:
-            changed = "STREAM COMPLETE" in screen or [int(value) for value in _NUMBERED_LINE.findall(screen)] != previous_numbers
-            # AVA intentionally drops repeated same-direction wheel events
-            # within 40 ms. Synchronize on both the rendered step and expiry of
-            # that documented governor interval before sending the next step;
-            # relying on two poll captures became too short at a 20 ms cadence.
-            return changed and time.monotonic() >= wheel_sent_at + 0.045
+            return "STREAM COMPLETE" in screen or [int(value) for value in _NUMBERED_LINE.findall(screen)] != previous_numbers
 
         send_literal(tmux_exe, session, wheel_down)
         live_stream_screen = wait_for_screen_state(
@@ -338,6 +332,10 @@ def scenario_streaming_scroll(ctx: SmokeContext) -> None:
         )
         if "STREAM COMPLETE" in live_stream_screen and metadata_count == 1:
             break
+        # WheelBurstGovernor starts its 40 ms window when AVA accepts the
+        # input, not when tmux starts sending it. The changed frame confirms
+        # acceptance even if the terminal was descheduled during delivery.
+        time.sleep(0.040)
     if "STREAM COMPLETE" not in live_stream_screen or metadata_count != 1 or complete_draft not in live_stream_screen:
         raise RuntimeError(f"reverse-direction wheel events did not return to the completed live tail\nscreen:\n{live_stream_screen}")
     _assert_no_deleted_scrollback_text(live_stream_screen, "restored completed live tail")

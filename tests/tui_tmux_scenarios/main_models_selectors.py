@@ -6,6 +6,7 @@ import json
 import re
 
 from tui_smoke_helpers import (
+    CSI_U_ESCAPE,
     SmokeContext,
     capture,
     save_evidence,
@@ -376,7 +377,7 @@ def scenario_main_models_selectors(ctx: SmokeContext) -> None:
         and "filter" in screen,
         "restored and settled 120x32 quiet model selector",
     )
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Select model|Search models", "diagnostic model selector canceled")
     send_keys(tmux_exe, session, "C-l")
     wait_for(tmux_exe, session, r"Select model|Search models", "model selector before non-reasoning model")
@@ -494,7 +495,7 @@ def scenario_main_models_selectors(ctx: SmokeContext) -> None:
         )
     send_keys(tmux_exe, scoped_persist_session, "C-d")
     wait_for_session_exit(tmux_exe, scoped_persist_session)
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Scoped model cycle|Search models", "scoped model selector canceled")
     send_keys(tmux_exe, session, "C-p")
     scoped_model_cycle_empty = wait_for(
@@ -528,7 +529,7 @@ def scenario_main_models_selectors(ctx: SmokeContext) -> None:
         raise RuntimeError(
             f"Ctrl+S did not remove the scoped model cycle field while preserving custom models\ncontent:\n{saved_all_models}"
         )
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Scoped model cycle|Search models", "scoped model selector restore canceled")
     send_keys(tmux_exe, session, "C-p")
     restored_model_cycle = wait_for(
@@ -577,8 +578,7 @@ def scenario_main_models_selectors(ctx: SmokeContext) -> None:
         active_env_prefix,
     )
     wait_for(tmux_exe, active_session, r"Type a message|live session", "thinking active-run initial frame")
-    send_literal(tmux_exe, active_session, "thinking selector active-run guard")
-    send_keys(tmux_exe, active_session, "Enter")
+    send_literal(tmux_exe, active_session, "thinking selector active-run guard", after="Enter")
     active_provider.wait_for_request(0, "thinking active-run provider request")
     wait_for(tmux_exe, active_session, r"Esc stop", "thinking active-run streaming state")
     send_keys(tmux_exe, active_session, "C-t")

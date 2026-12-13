@@ -7,6 +7,8 @@ import shlex
 import time
 
 from tui_smoke_helpers import (
+    CSI_U_ESCAPE,
+    POLL_INTERVAL,
     SmokeContext,
     capture,
     save_evidence,
@@ -121,8 +123,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     )
     ctx.launch_ava(compact_session, workspace=ctx.restore_workspace, command=compact_command, width=82, height=24)
     wait_for(tmux_exe, compact_session, r"Type a message|live session", "compact follow-up initial frame")
-    send_literal(tmux_exe, compact_session, "source before compact")
-    send_keys(tmux_exe, compact_session, "Enter")
+    send_literal(tmux_exe, compact_session, "source before compact", after="Enter")
     _wait_for_normal_turn_request_count(compact_provider, 1, "compact source provider request")
     wait_for(tmux_exe, compact_session, r"before compact", "compact source completion", timeout=12.0)
     submit_compact(compact_session, "compact command")
@@ -179,7 +180,13 @@ def scenario_active_run(ctx: SmokeContext) -> None:
         current_screen = capture(tmux_exe, compact_session)
         if "Permission required" in current_screen:
             send_keys(tmux_exe, compact_session, "A")
-        time.sleep(0.1)
+        # Keep the permission recheck cadence, but wake on the continuation.
+        # Gates are persistent; the labeled wait below still verifies arrival.
+        try:
+            compact_provider.gates.wait(5, timeout=0.1)
+            break
+        except TimeoutError:
+            continue
     compact_provider.wait_for_request(5, "failing compact follow-up provider continuation", timeout=14.0)
     failed_continuation_log = compact_request_log.read_text(encoding="utf-8")
     if "restore tmux smoke context" not in failed_continuation_log:
@@ -195,7 +202,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
         timeout=14.0,
     )
     save_evidence(root, "active-run-compact-queued-failure-output", failed_compact_output)
-    send_keys(tmux_exe, compact_session, "Escape")
+    send_literal(tmux_exe, compact_session, CSI_U_ESCAPE)
     failed_compact_forbidden = (
         "/compact",
         "compaction summary recorded",
@@ -253,7 +260,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
                 last = path.read_bytes()
                 if b"\x1b]52;c;" in last and b"\x1bPtmux;" in last:
                     return last
-            time.sleep(0.05)
+            time.sleep(POLL_INTERVAL)
         raise RuntimeError(f"timed out waiting for {label}; pane output did not contain bounded tmux OSC 52 transport: {last!r}")
 
     tmux(
@@ -284,8 +291,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
         raise RuntimeError(f"active-run /help rendered its invocation as chat\nscreen:\n{help_output}")
     send_keys(tmux_exe, active_session, "Escape")
     wait_for_absent(tmux_exe, active_session, r"Command /help", "active-run help output closed")
-    send_literal(tmux_exe, active_session, "/write active-card.txt active card detail")
-    send_keys(tmux_exe, active_session, "Enter")
+    send_literal(tmux_exe, active_session, "/write active-card.txt active card detail", after="Enter")
     active_card_seed = wait_for(
         tmux_exe,
         active_session,
@@ -300,7 +306,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     active_write_output = wait_for(tmux_exe, active_session, r"changed:.*active-card\.txt", "active-run Rich local tool output details")
     if "/write active-card.txt active card detail" in active_write_output:
         raise RuntimeError(f"active-run local write arguments leaked into modal chrome\nscreen:\n{active_write_output}")
-    send_keys(tmux_exe, active_session, "Escape")
+    send_literal(tmux_exe, active_session, CSI_U_ESCAPE)
     local_write_closed = wait_for_absent(tmux_exe, active_session, r"Command /write|changed:.*active-card\.txt", "active-run local write output closed")
     if "active card detail" in local_write_closed:
         raise RuntimeError(f"active-run local write tool card remained in transcript after closing output\nscreen:\n{local_write_closed}")
@@ -388,8 +394,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
 
     # Active-run nonblocking local output must use the same modal and must not
     # project its invocation or report into the still-streaming conversation.
-    send_literal(tmux_exe, active_session, "/jobs show missing-job")
-    send_keys(tmux_exe, active_session, "Enter")
+    send_literal(tmux_exe, active_session, "/jobs show missing-job", after="Enter")
     active_jobs_output = wait_for(
         tmux_exe,
         active_session,
@@ -414,8 +419,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
             raise RuntimeError(f"{command} remained in the active transcript\nscreen:\n{settled}")
 
     def open_active_local_tool(command: str, pattern: str, label: str) -> str:
-        send_literal(tmux_exe, active_session, command)
-        send_keys(tmux_exe, active_session, "Enter")
+        send_literal(tmux_exe, active_session, command, after="Enter")
         modal = re.compile(rf"(?s)Command /tool.*{pattern}")
         # A capture can land while the frame is still being painted: the modal header is
         # already visible but the composer further down still shows the submitted draft.
@@ -439,7 +443,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     rich_active_card = open_active_local_tool("/tools write", r"write.*changed:.*active-card\.txt", "active local tool history Rich alias modal")
     if "ACTIVE-OLD-LINE-25" in rich_active_card:
         raise RuntimeError(f"active Rich local history rendered expanded diff body\nscreen:\n{rich_active_card}")
-    send_keys(tmux_exe, active_session, "Escape")
+    send_literal(tmux_exe, active_session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, active_session, r"Command /tool", "active Rich local tool history closed")
 
     set_active_details("expanded")
@@ -452,7 +456,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
         "active expanded local tool history scrolled diff body",
     )
     save_evidence(root, "active-run-local-tool-card-controls", expanded_active_card)
-    send_keys(tmux_exe, active_session, "Escape")
+    send_literal(tmux_exe, active_session, CSI_U_ESCAPE)
     active_tool_closed = wait_for_absent(tmux_exe, active_session, r"Command /tool|ACTIVE-OLD-LINE-25", "active expanded local history closed")
     if any(command in active_tool_closed for command in ("/details compact", "/details rich", "/details expanded", "/tool write", "/tools write")):
         raise RuntimeError(f"active local detail commands or tool cards remained in transcript\nscreen:\n{active_tool_closed}")
@@ -481,24 +485,21 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     active_slash_selected = wait_for(tmux_exe, active_session, r"│  /help(?:\s|$)", "active-run slash mouse selection")
     if "│  /help" not in active_slash_selected:
         raise RuntimeError(f"active slash mouse selection did not insert the canonical command\nscreen:\n{active_slash_selected}")
-    send_keys(tmux_exe, active_session, "C-u")
 
-    send_literal(tmux_exe, active_session, "review @AG")
+    send_literal(tmux_exe, active_session, "review @AG", before="C-u")
     active_reference_palette = wait_for(tmux_exe, active_session, r"│\s+› @AGENTS\.md", "active-run @ reference palette")
     click_active_candidate(active_reference_palette, "@AGENTS.md", "active-run @ reference mouse palette")
     active_reference_selected = wait_for(tmux_exe, active_session, r"review @AGENTS\.md", "active-run @ reference mouse selection")
     if "review @AGENTS.md" not in active_reference_selected:
         raise RuntimeError(f"active @ mouse selection did not insert the canonical reference\nscreen:\n{active_reference_selected}")
-    send_keys(tmux_exe, active_session, "C-u")
 
-    send_literal(tmux_exe, active_session, "inspect ./AG")
+    send_literal(tmux_exe, active_session, "inspect ./AG", before="C-u")
     active_path_palette = wait_for(tmux_exe, active_session, r"│\s+› \./AGENTS\.md", "active-run normal path palette")
     click_active_candidate(active_path_palette, "AGENTS.md", "active-run normal path mouse palette")
     active_path_selected = wait_for(tmux_exe, active_session, r"inspect \./AGENTS\.md", "active-run normal path mouse selection")
     if "inspect ./AGENTS.md" not in active_path_selected:
         raise RuntimeError(f"active path mouse selection did not insert the canonical path\nscreen:\n{active_path_selected}")
-    send_keys(tmux_exe, active_session, "C-u")
-    send_literal(tmux_exe, active_session, "/share")
+    send_literal(tmux_exe, active_session, "/share", before="C-u")
     active_disabled_share = wait_for(tmux_exe, active_session, r"│  /share", "active disabled slash draft")
     disabled_share_status = r"command disabled: cloud sharing is deferred"
     send_keys(tmux_exe, active_session, "Tab")
@@ -529,9 +530,8 @@ def scenario_active_run(ctx: SmokeContext) -> None:
         2,
         "active F5/F6, local commands, palettes, and disabled commands must not reach the provider",
     )
-    send_keys(tmux_exe, active_session, "C-u")
 
-    send_literal(tmux_exe, active_session, "/")
+    send_literal(tmux_exe, active_session, "/", before="C-u")
     wait_for(tmux_exe, active_session, r"/help|Show commands", "active-run slash palette")
     send_literal(tmux_exe, active_session, "\x1b[1;129B")
     wait_for(tmux_exe, active_session, r"› /hotkeys|> /hotkeys", "active-run physical Ghostty arrow palette navigation")

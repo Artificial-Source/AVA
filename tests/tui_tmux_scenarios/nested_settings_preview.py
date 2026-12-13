@@ -6,6 +6,7 @@ import re
 import time
 
 from tui_smoke_helpers import (
+    POLL_INTERVAL,
     SmokeContext,
     capture,
     save_evidence,
@@ -71,8 +72,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
 
     def reload_display_settings(label: str) -> None:
         # Apply hand edits of display.json and of custom theme files, like a user would.
-        send_keys(tmux_exe, session, "C-u")
-        send_literal(tmux_exe, session, "/reload theme")
+        send_literal(tmux_exe, session, "/reload theme", before="C-u")
         wait_for(tmux_exe, session, r"/reload theme", f"{label}: reload draft")
         # Dismiss the reload-target completion, so that Enter submits the command instead of accepting a completion.
         send_keys(tmux_exe, session, "Escape")
@@ -369,7 +369,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
     deadline = time.monotonic() + 8.0
     trust_disk = trust_file.read_text(encoding="utf-8") if trust_file.exists() else ""
     while time.monotonic() < deadline and '"trusted":true' not in trust_disk:
-        time.sleep(0.05)
+        time.sleep(POLL_INTERVAL)
         trust_disk = trust_file.read_text(encoding="utf-8") if trust_file.exists() else ""
     if '"trusted":true' not in trust_disk:
         raise RuntimeError(f"trust action did not persist the trusted decision\npath:\n{trust_file}")
@@ -403,7 +403,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
     deadline = time.monotonic() + 8.0
     trust_disk = trust_file.read_text(encoding="utf-8") if trust_file.exists() else ""
     while time.monotonic() < deadline and '"trusted":true' in trust_disk:
-        time.sleep(0.05)
+        time.sleep(POLL_INTERVAL)
         trust_disk = trust_file.read_text(encoding="utf-8") if trust_file.exists() else ""
     if '"trusted":true' in trust_disk:
         raise RuntimeError(f"trust clear did not remove the persisted decision\npath text:\n{trust_disk}")

@@ -21,7 +21,7 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Iterator
 
 from fake_provider import FakeProvider, launch_fake_provider
 from test_timing_trace import timed_operation, timing_poll
@@ -163,16 +163,25 @@ def pane_current_command(tmux_client: TmuxClient, session: str) -> str:
     return tmux(tmux_client, "display-message", "-p", "-t", session, "#{pane_current_command}").stdout.strip()
 
 
+def _poll_until(deadline: float) -> Iterator[None]:
+    # Count the tmux round trip toward the interval between poll starts.
+    # Bounded observations below keep their own sampling schedule.
+    while (started := time.monotonic()) < deadline:
+        yield
+        remaining = POLL_INTERVAL - (time.monotonic() - started)
+        if remaining > 0:
+            time.sleep(remaining)
+
+
 @timed_operation("wait", label_argument="label")
 def wait_for(tmux_client: TmuxClient, session: str, pattern: str, label: str, timeout: float = 8.0) -> str:
     compiled = re.compile(pattern)
     deadline = time.monotonic() + timeout
     last = ""
-    while time.monotonic() < deadline:
+    for _ in _poll_until(deadline):
         last = _poll_screen(tmux_client, session, label, last)
         if compiled.search(last):
             return last
-        time.sleep(POLL_INTERVAL)
     raise RuntimeError(f"timed out waiting for {label}; expected /{pattern}/\nlast screen:\n{last}")
 
 
@@ -183,11 +192,10 @@ def wait_for_count(
     compiled = re.compile(pattern)
     deadline = time.monotonic() + timeout
     last = ""
-    while time.monotonic() < deadline:
+    for _ in _poll_until(deadline):
         last = _poll_screen(tmux_client, session, label, last)
         if len(compiled.findall(last)) >= expected_count:
             return last
-        time.sleep(POLL_INTERVAL)
     raise RuntimeError(
         f"timed out waiting for {label}; expected at least {expected_count} matches of /{pattern}/\nlast screen:\n{last}"
     )
@@ -198,11 +206,10 @@ def wait_for_absent(tmux_client: TmuxClient, session: str, pattern: str, label: 
     compiled = re.compile(pattern)
     deadline = time.monotonic() + timeout
     last = ""
-    while time.monotonic() < deadline:
+    for _ in _poll_until(deadline):
         last = _poll_screen(tmux_client, session, label, last)
         if not compiled.search(last):
             return last
-        time.sleep(POLL_INTERVAL)
     raise RuntimeError(f"timed out waiting for {label}; still matched /{pattern}/\nlast screen:\n{last}")
 
 
@@ -214,11 +221,10 @@ def wait_for_screen_change(
 
     deadline = time.monotonic() + timeout
     last = previous
-    while time.monotonic() < deadline:
+    for _ in _poll_until(deadline):
         last = _poll_screen(tmux_client, session, label, last)
         if last != previous:
             return last
-        time.sleep(POLL_INTERVAL)
     raise RuntimeError(f"timed out waiting for {label}; screen did not change\nlast screen:\n{last}")
 
 
@@ -234,11 +240,10 @@ def wait_for_styled_screen_change(
 
     deadline = time.monotonic() + timeout
     last = previous
-    while time.monotonic() < deadline:
+    for _ in _poll_until(deadline):
         last = _poll_screen(tmux_client, session, label, last, styled=True)
         if last != previous:
             return last
-        time.sleep(POLL_INTERVAL)
     raise RuntimeError(f"timed out waiting for {label}; styled screen did not change")
 
 
@@ -254,11 +259,10 @@ def wait_for_screen_state(
 
     deadline = time.monotonic() + timeout
     last = ""
-    while time.monotonic() < deadline:
+    for _ in _poll_until(deadline):
         last = _poll_screen(tmux_client, session, label, last)
         if predicate(last):
             return last
-        time.sleep(POLL_INTERVAL)
     raise RuntimeError(f"timed out waiting for {label}\nlast screen:\n{last}")
 
 
@@ -306,7 +310,7 @@ def wait_for_cursor_change(
 ) -> str:
     deadline = time.monotonic() + timeout
     last = previous
-    while time.monotonic() < deadline:
+    for _ in _poll_until(deadline):
         timing_poll()
         status = tmux(tmux_client, "has-session", "-t", session, check=False)
         if status.returncode != 0:
@@ -314,7 +318,6 @@ def wait_for_cursor_change(
         last = pane_cursor_position(tmux_client, session)
         if last != previous:
             return last
-        time.sleep(POLL_INTERVAL)
     screen = capture(tmux_client, session)
     raise RuntimeError(f"timed out waiting for {label}; cursor remained at {last}\nscreen:\n{screen}")
 
@@ -326,7 +329,7 @@ def wait_for_pane_command(
     compiled = re.compile(pattern)
     deadline = time.monotonic() + timeout
     last = ""
-    while time.monotonic() < deadline:
+    for _ in _poll_until(deadline):
         timing_poll()
         status = tmux(tmux_client, "has-session", "-t", session, check=False)
         if status.returncode != 0:
@@ -334,7 +337,6 @@ def wait_for_pane_command(
         last = pane_current_command(tmux_client, session)
         if compiled.search(last):
             return last
-        time.sleep(POLL_INTERVAL)
     screen = capture(tmux_client, session)
     raise RuntimeError(f"timed out waiting for {label}; expected pane command /{pattern}/, last {last}\nscreen:\n{screen}")
 
@@ -343,8 +345,16 @@ def send_keys(tmux_client: TmuxClient, session: str, *keys: str) -> None:
     tmux(tmux_client, "send-keys", "-t", session, *keys)
 
 
-def send_literal(tmux_client: TmuxClient, session: str, text: str) -> None:
-    tmux(tmux_client, "send-keys", "-t", session, "-l", text)
+def send_literal(
+    tmux_client: TmuxClient, session: str, text: str, *, before: str | None = None, after: str | None = None
+) -> None:
+    """Batch adjacent named keys only when no intermediate frame needs observing."""
+    # Separate argv commands keep -l local to the literal, including text
+    # that tmux would otherwise interpret as a key name.
+    send = ("send-keys", "-t", session)
+    prefix = (*send, before, ";") if before is not None else ()
+    suffix = (";", *send, after) if after is not None else ()
+    tmux(tmux_client, *prefix, *send, "-l", text, *suffix)
 
 
 def selected_modal_row(screen: str) -> str:
@@ -366,13 +376,12 @@ def wait_for_selected_modal_change(
     deadline = time.monotonic() + timeout
     last_screen = ""
     last_row = ""
-    while time.monotonic() < deadline:
+    for _ in _poll_until(deadline):
         timing_poll()
         last_screen = capture(tmux_client, session)
         last_row = selected_modal_row(last_screen)
         if last_row and last_row != previous:
             return last_row, last_screen
-        time.sleep(POLL_INTERVAL)
     raise RuntimeError(
         f"timed out waiting for {label}; selected row did not change from {previous!r}\n"
         f"last selected row: {last_row!r}\nscreen:\n{last_screen}"
@@ -382,11 +391,10 @@ def wait_for_selected_modal_change(
 @timed_operation("wait", label_argument=None, default_label="tmux session exit")
 def wait_for_session_exit(tmux_client: TmuxClient, session: str, timeout: float = 8.0) -> None:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    for _ in _poll_until(deadline):
         timing_poll()
         if tmux(tmux_client, "has-session", "-t", session, check=False).returncode != 0:
             return
-        time.sleep(POLL_INTERVAL)
     screen = capture(tmux_client, session)
     raise RuntimeError(f"tmux session did not exit\nscreen:\n{screen}")
 
