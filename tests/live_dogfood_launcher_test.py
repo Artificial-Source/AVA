@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline destructive-root and privacy regressions for live dogfood launchers."""
+"""Offline process, privacy, and evidence regressions for live dogfood launchers."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -265,53 +265,177 @@ import sys
 marker_path = Path(os.environ["FAKE_AVA_EXECUTION_MARKER"])
 marker_path.write_text("executed\n", encoding="utf-8")
 coding = (Path.cwd() / "src/task.txt").is_file()
-marker = "AVA_LIVE_CODING_DONE_4172"
+scenario = os.environ.get("FAKE_AVA_TRANSCRIPT", "valid")
+marker = "AVA_LIVE_CODING_DONE_4172" if coding else "ava-live-dogfood-marker"
+session_id = "fake-session"
+session = Path(os.environ["XDG_STATE_HOME"]) / "ava/sessions/fake/session.jsonl"
+tools = ("skill", "read_file", "apply_patch") if coding else ("read_file",)
+permission_ids = {"skill": "permreq_fake_skill", "apply_patch": "permreq_fake_edit"}
+prompt_failures = {
+    "prompt-auth-failure": "HTTP 401 Unauthorized",
+    "prompt-rate-limit": "HTTP 429 rate limit exceeded",
+    "prompt-network-failure": "connection timed out",
+}
 
 
 def emit(value):
-    print(json.dumps(value, separators=(",", ":")), flush=True)
+    separators = None if scenario == "valid" else (",", ":")
+    print(json.dumps(value, separators=separators), flush=True)
 
 
-if coding:
+def response(request_id, result, **fields):
+    emit({"type": "response", "id": request_id, "success": True, "result": result, **fields})
+
+
+def event(kind, *, request_id="prompt", **payload):
+    aliases = {key: payload[key] for key in ("call_id", "tool", "status") if key in payload}
+    emit({"type": kind, "name": kind, "request_id": request_id, "correlation_id": request_id,
+          "session_id": session_id, "payload": payload, **aliases})
+
+
+def tool_result(tool):
+    failed = scenario == f"failed-{tool}" or (scenario == "unrelated-tool" and tool == "read_file")
+    status = "error" if failed else "success"
+    permission = {"permission_request_ids": [permission_ids[tool]]} if tool in permission_ids else {}
+    event("tool_result", tool=tool, call_id=f"call-{tool}", status=status, **permission)
+    if scenario == "unrelated-tool" and tool == "read_file":
+        event("tool_result", request_id="other-prompt", tool=tool, call_id=f"call-{tool}", status="success")
+
+
+def validation():
+    # The sibling ok and unrelated successful responses must not hide a bad result.ok.
+    validation_session = "unrelated-session" if scenario == "unrelated-validation" else session_id
+    ok = scenario != "failed-validation"
+    response("validate-after", {"session_id": validation_session, "session_path": str(session), "ok": ok},
+             **({} if ok else {"ok": True}))
+
+
+def persist_coding_turn():
     target = Path.cwd() / "src/task.txt"
     target.write_text("# Live Coding Dogfood\n\nstatus: " + marker + "\n", encoding="utf-8")
-    session = Path(os.environ["XDG_STATE_HOME"]) / "ava/sessions/fake/session.jsonl"
     session.parent.mkdir(parents=True, exist_ok=True)
-    records = [
-        {"type": "assistant_output_item", "kind": "function_call", "tool_name": "skill", "operation": "edit"},
-        {"type": "assistant_turn_commit"},
-        {"type": "tool_result", "assistant_output_entry_id": "entry", "resolution": "allow", "tool_name": "apply_patch", "marker": marker},
-        {"type": "permission_decision", "tool_name": "skill", "resolution": "allow"},
-        {"type": "permission_decision", "tool_name": "apply_patch", "operation": "edit", "resolution": "allow"},
-    ]
-    session.write_text("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records), encoding="utf-8")
+    entries = []
+
+    def entry(record_type, entry_id, **data):
+        entries.append({"type": record_type, "id": entry_id, "data": data})
+
+    def answer():
+        entry("assistant_output_item", "answer", kind="text", assistant_turn_id="answer-turn", text=marker)
+        entry("assistant_turn_commit", "answer-commit", assistant_turn_id="answer-turn", finish_reason="completed")
+
+    for tool in tools:
+        turn = f"turn-{tool}"
+        entry("assistant_output_item", f"entry-{tool}", kind="function_call", assistant_turn_id=turn,
+              call_id=f"call-{tool}", name=tool)
+        if tool == "apply_patch" and scenario == "marker-on-tool-turn":
+            entry("assistant_output_item", "tool-answer", kind="text", assistant_turn_id=turn, text=marker)
+        entry("assistant_turn_commit", f"commit-{tool}", assistant_turn_id=turn, finish_reason="tool_calls")
+        if tool in permission_ids:
+            permission_id = "permreq_earlier_edit" if tool == "apply_patch" and scenario == "unrelated-edit-approval" else permission_ids[tool]
+            entry("permission_decision", f"approve-{tool}", tool_name=tool, operation="skill" if tool == "skill" else "edit",
+                  permission_request_id=permission_id, resolution="allow")
+        if tool == "apply_patch" and scenario == "marker-before-edit-result":
+            answer()
+        bound_tool = "read_file" if scenario == "unbound-session-edit" and tool == "apply_patch" else tool
+        entry("tool_result", f"result-{tool}", call_id=f"call-{tool}", name=tool, success=True,
+              assistant_output_entry_id=f"entry-{bound_tool}")
+    if scenario not in ("marker-on-tool-turn", "marker-before-edit-result"):
+        answer()
+    session.write_text("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in entries), encoding="utf-8")
+
+
+def finish_prompt():
+    for tool in tools:
+        if tool != "skill":
+            event("tool_start", tool=tool, call_id=f"call-{tool}")
+        tool_result(tool)
+    if coding:
+        persist_coding_turn()
+    if scenario == "early-validation":
+        validation()
+    final = {"marker-in-messages": "I read the file.", "other-response": "No marker here.",
+             "extra-answer-text": marker + "\n"}.get(scenario, marker)
+    if scenario in ("other-response", "extra-answer-text"):
+        response("other-prompt", {"session_id": session_id, "final_text": marker})
+    response("prompt", {"session_id": session_id, "final_text": final})
+
 
 for raw_line in sys.stdin:
-    try:
-        request = json.loads(raw_line)
-    except json.JSONDecodeError:
-        continue
-    if request.get("type") == "prompt":
-        if coding:
-            emit({"name": "tool_start", "tool": "skill"})
-            emit({"name": "tool_result", "tool": "skill", "status": "success"})
-            emit({"name": "tool_start", "tool": "read_file"})
-            emit({"name": "tool_result", "tool": "read_file", "status": "success"})
-            emit({"name": "permission_requested", "resolver_request_id": "fake-skill", "tool_name": "skill"})
-            emit({"name": "permission_replied", "resolver_request_id": "fake-skill", "tool_name": "skill", "decision": "allow"})
-            emit({"name": "tool_start", "tool": "apply_patch"})
-            emit({"name": "tool_result", "tool": "apply_patch", "status": "success"})
-            emit({"final_text": marker})
+    request = json.loads(raw_line)
+    request_id = request["id"]
+    if request["type"] == "prompt":
+        if scenario in prompt_failures:
+            emit({"type": "response", "id": "prompt", "success": False,
+                  "error": {"category": "provider", "code": "provider_error", "message": prompt_failures[scenario]}})
+        elif coding:
+            if scenario == "valid":
+                # The real prompt cannot finish until the launcher answers this skill request.
+                response("other-prompt", {"session_id": session_id, "final_text": marker})
+            event("tool_start", tool="skill", call_id="call-skill")
+            event("permission_requested", resolver_request_id="fake-skill", tool_name="skill",
+                  permission_request_id=permission_ids["skill"])
         else:
-            emit({"name": "tool_start", "tool": "read_file"})
-            emit({"name": "tool_result", "tool": "read_file", "status": "success"})
-            emit({"final_text": "ava-live-dogfood-marker"})
-    elif request.get("id") == "validate-after":
-        emit({"id": "validate-after", "ok": True})
-    elif request.get("id"):
-        emit({"id": request["id"], "ok": True})
+            finish_prompt()
+    elif request["type"] == "permission_reply":
+        assert (request["request_id"], request["correlation_id"], request["decision"]) == ("fake-skill", "prompt", "allow")
+        finish_prompt()
+        event("permission_replied", resolver_request_id="fake-other" if scenario == "unrelated-approval" else "fake-skill",
+              decision="allow")
+        response(request_id, {})
+    elif request_id == "validate-after":
+        if scenario != "early-validation":
+            validation()
+    elif request_id == "messages-after":
+        messages = [{"type": "tool_result", "data": {"result": marker}}] if scenario == "marker-in-messages" else []
+        response(request_id, {"messages": messages})
+    else:
+        response(request_id, {"ok": True})
 ''',
     )
+
+
+def assert_invalid_evidence_is_rejected(source, fake_ava, root, launcher):
+    name, script_name, root_variable, _, _ = launcher
+    provider_failures = (
+        ("prompt-auth-failure", 1, "classification=credential/auth-blocked"),
+        ("prompt-rate-limit", 1, "classification=provider/rate-limited"),
+        ("prompt-network-failure", 1, "classification=network-blocked"),
+    )
+    cases = {
+        "model": (
+            ("marker-in-messages", 2, "final assistant response"),
+            ("other-response", 2, "final assistant response"),
+            ("unrelated-tool", 2, "successful read_file"),
+            ("early-validation", 1, "post-prompt validate-after"),
+            ("unrelated-validation", 1, "validation did not report ok=true"),
+        ),
+        "coding": (
+            ("extra-answer-text", 2, "final assistant response"),
+            ("failed-skill", 2, "successful skill"),
+            ("failed-read_file", 2, "successful read_file"),
+            ("failed-apply_patch", 2, "successful apply_patch/edit_file"),
+            ("unrelated-approval", 2, "matching approval"),
+            ("failed-validation", 1, "validation did not report ok=true"),
+            ("unbound-session-edit", 1, "persisted coding session missing successful apply_patch/edit_file"),
+            ("unrelated-edit-approval", 1, "allow decisions matching successful skill/edit calls"),
+            ("marker-on-tool-turn", 1, "completed assistant marker after bound tool results"),
+            ("marker-before-edit-result", 1, "completed assistant marker after bound tool results"),
+        ),
+    }
+    case = make_private_dir(root / f"{name}-evidence")
+    home = make_private_dir(case / "home")
+    temporary = make_private_dir(case / "tmp")
+    parent = make_private_dir(case / "private-parent")
+    executed = case / "executed"
+    env = clean_environment(home, temporary, fake_ava, executed)
+    env[root_variable] = str(parent)
+    for scenario, status, diagnostic in (*provider_failures, *cases[name]):
+        executed.unlink(missing_ok=True)
+        result = run_launcher(source / "scripts" / script_name, dict(env, FAKE_AVA_TRANSCRIPT=scenario), source)
+        assert result.returncode == status, (scenario, result.stdout, result.stderr)
+        assert diagnostic in result.stdout, (scenario, result.stdout, result.stderr)
+        assert "classification=passed" not in result.stdout, scenario
+        assert executed.is_file() and not list(parent.iterdir()), scenario
 
 
 def assert_setup_failure_stops_execution(source, fake_ava, root, launcher):
@@ -353,46 +477,44 @@ while True:
 ''')
     env = clean_environment(home, temporary, fake_ava, marker)
     env[root_variable] = str(parent)
-    processes = []
-    try:
-        with owned_popen(["/bin/sh", str(source / "scripts" / script_name)],
-                         cwd=source, env=env, text=True,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-            deadline = time.monotonic() + test_timeout(5)
-            while time.monotonic() < deadline:
-                if marker.exists():
-                    processes = [int(value) for value in marker.read_text().split()]
-                    if len(processes) == 2:
-                        break
-                assert process.poll() is None, "launcher exited before fake child started"
-                time.sleep(0.01)
-            assert len(processes) == 2, "fake child never started"
-            requested_signal = signal.SIGTERM if name == "model" else signal.SIGINT
-            process.send_signal(requested_signal)
-            stdout, stderr = process.communicate(timeout=test_timeout(8))
-            assert process.returncode == 128 + requested_signal, (stdout, stderr)
-        assert not list(parent.iterdir()), "evidence removed only after group shutdown"
+    # A regular file cannot fill a pipe while we wait for the launcher alone.
+    # Leaving the ownership context still rescues descendants on failure.
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as output, owned_popen(
+        ["/bin/sh", str(source / "scripts" / script_name)],
+        cwd=source, env=env, stdout=output, stderr=subprocess.STDOUT,
+    ) as process:
+        processes = []
+        deadline = time.monotonic() + test_timeout(5)
+        while time.monotonic() < deadline:
+            if marker.exists():
+                processes = [int(value) for value in marker.read_text().split()]
+                if len(processes) == 2:
+                    break
+            assert process.poll() is None, "launcher exited before fake child started"
+            time.sleep(0.01)
+        assert len(processes) == 2, "fake child never started"
+        requested_signal = signal.SIGTERM if name == "model" else signal.SIGINT
+        process.send_signal(requested_signal)
+        status = process.wait(timeout=test_timeout(8))
+        if status != 128 + requested_signal:
+            output.seek(0)
+            raise AssertionError((status, output.read()))
         deadline = time.monotonic() + test_timeout(2)
-        remaining = list(processes)
+        remaining = set(processes)
         while remaining and time.monotonic() < deadline:
-            for pid in list(remaining):
+            for pid in tuple(remaining):
                 try:
-                    state = Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1]
+                    state = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1]
                 except FileNotFoundError:
                     remaining.remove(pid)
                     continue
-                # A killed orphan can remain a zombie until the host init reaps it.
+                # A killed orphan can remain a zombie until its adopter reaps it.
                 if state.startswith("Z "):
                     remaining.remove(pid)
             if remaining:
                 time.sleep(0.01)
-        assert not remaining, remaining
-    finally:
-        for pid in processes:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        assert not remaining, f"launcher left live descendants: {remaining}"
+        assert not list(parent.iterdir()), "launcher did not remove its evidence"
 
 
 def assert_launcher_checks(source, root):
@@ -403,6 +525,7 @@ def assert_launcher_checks(source, root):
         assert_success_and_parent_survival(source, fake_ava, root, launcher)
         assert_rejections_precede_execution(source, fake_ava, root, launcher)
         assert_setup_failure_stops_execution(source, fake_ava, root, launcher)
+        assert_invalid_evidence_is_rejected(source, fake_ava, root, launcher)
 
     # Each launcher owns separate case directories. Keep the same two-launch
     # bound as the matrix and join both before starting it.

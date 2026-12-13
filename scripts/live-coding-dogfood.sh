@@ -61,35 +61,26 @@ cat > "$config_dir/ava/models.json" <<EOF || live_smoke_error "cannot write mode
 {"default_provider":"$provider_json","default_model":"$model_json","models":[{"provider":"$provider_json","id":"$model_json","family":"live-coding-dogfood","context_window_tokens":8192,"max_output_tokens":2048,"supports_tools":true,"supports_streaming":false,"supports_reasoning":false,"reports_usage":true}]}
 EOF
 
+command -v python3 >/dev/null 2>&1 || live_smoke_error "python3 is required to read RPC JSONL"
 start_live_rpc
-
-reply_permissions()
-{
-  if [ ! -s "$rpc_out" ]; then return 0; fi
-  grep '"name":"permission_requested"' "$rpc_out" 2>/dev/null | while IFS= read -r line; do
-    resolver_id=$(printf '%s\n' "$line" | sed -n 's/.*"resolver_request_id":"\([^"]*\)".*/\1/p')
-    [ -n "$resolver_id" ] || continue
-    if grep -qx "$resolver_id" "$replied_ids" 2>/dev/null; then continue; fi
-    case "$line" in
-      *'"tool_name":"skill"'*|*'"tool_name":"apply_patch"'*|*'"tool_name":"edit_file"'*|*'"tool_name":"write_file"'*)
-        decision=allow
-        reason="approved by live coding dogfood"
-        ;;
-      *)
-        decision=deny
-        reason="live coding dogfood only permits skill and file mutation tools"
-        ;;
-    esac
-    printf '%s\n' "{\"id\":\"reply-$resolver_id\",\"type\":\"permission_reply\",\"request_id\":\"$resolver_id\",\"correlation_id\":\"prompt\",\"decision\":\"$decision\",\"reason\":\"$reason\"}" >&3
-    echo "$resolver_id" >> "$replied_ids"
-  done
-}
 
 printf '%s\n' "{\"id\":\"prompt\",\"type\":\"prompt\",\"protocol_version\":1,\"message\":\"Use the skill tool to load coding-smoke. Then use read_file to inspect src/task.txt. Then use apply_patch or edit_file to replace the line status: TODO with status: $marker. Do not use bash or network tools. Reply with exactly $marker and no other text.\"}" >&3
 
 i=0
-while ! grep -q '"final_text":"' "$rpc_out" 2>/dev/null; do
-  reply_permissions
+rpc_offset=0
+rpc_observed_size=0
+while :; do
+  rpc_size=$(wc -c < "$rpc_out")
+  if [ "$rpc_size" -ne "$rpc_observed_size" ]; then
+    rpc_observed_size=$rpc_size
+    rpc_update=$(python3 "$script_dir/live-dogfood-evidence.py" poll coding \
+      "$rpc_out" "$rpc_offset" "$replied_ids" "$combined_error") ||
+      { printf '%s\n' "$rpc_update"; exit 1; }
+    set -- $rpc_update
+    rpc_offset=$1
+    rpc_prompt_status=$2
+    [ "$rpc_prompt_status" = "waiting" ] || break
+  fi
   if ! kill -0 "$ava_pid" 2>/dev/null; then
     cat "$rpc_out" "$rpc_err" > "$combined_error" 2>/dev/null || true
     classify_failure "$combined_error"
@@ -109,16 +100,26 @@ while ! grep -q '"final_text":"' "$rpc_out" 2>/dev/null; do
   sleep 0.05
 done
 
-reply_permissions
-printf '%s\n' '{"id":"stats-after","type":"get_session_stats"}' >&3
-printf '%s\n' '{"id":"validate-after","type":"validate_session"}' >&3
-printf '%s\n' '{"id":"messages-after","type":"get_messages"}' >&3
+if [ "$rpc_prompt_status" != "failed" ]; then
+  printf '%s\n' '{"id":"stats-after","type":"get_session_stats"}' >&3
+  printf '%s\n' '{"id":"validate-after","type":"validate_session"}' >&3
+  printf '%s\n' '{"id":"messages-after","type":"get_messages"}' >&3
+fi
 finish_live_rpc
 
-if [ "$ava_status" -ne 0 ]; then
-  cat "$rpc_out" "$rpc_err" > "$combined_error" 2>/dev/null || true
+if [ "$rpc_prompt_status" = "failed" ] || [ "$ava_status" -ne 0 ]; then
+  if [ "$rpc_prompt_status" = "failed" ]; then
+    cat "$rpc_err" >> "$combined_error" 2>/dev/null || true
+  else
+    cat "$rpc_out" "$rpc_err" > "$combined_error" 2>/dev/null || true
+  fi
   classify_failure "$combined_error"
-  echo "$label live coding dogfood ava --rpc exited with $ava_status"
+  if [ "$ava_status" -eq 0 ]; then
+    echo "$label live coding dogfood prompt RPC failed"
+    ava_status=1
+  else
+    echo "$label live coding dogfood ava --rpc exited with $ava_status"
+  fi
   cat "$rpc_err" >&2 2>/dev/null || true
   print_evidence_note
   exit "$ava_status"
@@ -131,85 +132,8 @@ if ! grep -qx "status: $marker" "$target_file"; then
   exit 2
 fi
 
-for needle in \
-  '"id":"validate-after"' \
-  '"ok":true' \
-  '"tool":"skill"' \
-  '"tool":"read_file"' \
-  '"status":"success"' \
-  '"name":"permission_requested"' \
-  '"name":"permission_replied"' \
-  '"decision":"allow"' \
-  '"tool_name":"skill"'; do
-  if ! grep -q "$needle" "$rpc_out"; then
-    echo "classification=provider-behavior/inconclusive"
-    echo "$label live coding dogfood missing expected RPC evidence: $needle"
-    print_evidence_note
-    exit 2
-  fi
-done
-
-if ! grep -q '"tool":"apply_patch"' "$rpc_out" && ! grep -q '"tool":"edit_file"' "$rpc_out"; then
-  echo "classification=provider-behavior/inconclusive"
-  echo "$label edited the file without expected apply_patch/edit_file RPC evidence"
-  print_evidence_note
-  exit 2
-fi
-
-if ! grep -q "\"final_text\":\"$marker\"" "$rpc_out"; then
-  echo "classification=provider-behavior/inconclusive"
-  echo "$label did not return the exact coding marker"
-  print_evidence_note
-  exit 2
-fi
-
-session_file=
-for candidate in "$state_dir"/ava/sessions/*/*.jsonl "$state_dir"/ava/sessions/*.jsonl; do
-  if [ -f "$candidate" ]; then
-    session_file="$candidate"
-    break
-  fi
-done
-
-if [ -z "$session_file" ]; then
-  echo "classification=AVA regression"
-  echo "live coding dogfood did not persist a session file"
-  print_evidence_note
-  exit 1
-fi
-
-for needle in \
-  '"type":"assistant_output_item"' \
-  '"type":"assistant_turn_commit"' \
-  '"kind":"function_call"' \
-  '"type":"tool_result"' \
-  '"assistant_output_entry_id"' \
-  '"type":"permission_decision"' \
-  '"tool_name":"skill"' \
-  '"operation":"edit"' \
-  '"resolution":"allow"' \
-  "$marker"; do
-  if ! grep -q "$needle" "$session_file"; then
-    echo "classification=AVA regression"
-    echo "persisted session missing expected coding evidence: $needle"
-    print_evidence_note
-    exit 1
-  fi
-done
-
-if ! grep -q '"tool_name":"apply_patch"' "$session_file" && ! grep -q '"tool_name":"edit_file"' "$session_file"; then
-  echo "classification=AVA regression"
-  echo "persisted session missing expected edit tool permission evidence"
-  print_evidence_note
-  exit 1
-fi
-
-if grep -q '"type":"assistant_message"' "$session_file" || grep -q '"type":"tool_call"' "$session_file"; then
-  echo "classification=AVA regression"
-  echo "new live turn unexpectedly used legacy v3 assistant/tool-call records"
-  print_evidence_note
-  exit 1
-fi
+python3 "$script_dir/live-dogfood-evidence.py" check coding "$rpc_out" "$marker" "$state_dir/ava/sessions" ||
+  { evidence_status=$?; print_evidence_note; exit "$evidence_status"; }
 
 echo "classification=passed"
 echo "provider=$provider model=$model"

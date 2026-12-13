@@ -47,24 +47,26 @@ cat > "$config_dir/ava/models.json" <<EOF || live_smoke_error "cannot write mode
 {"default_provider":"$provider_json","default_model":"$model_json","models":[{"provider":"$provider_json","id":"$model_json","family":"live-dogfood","context_window_tokens":8192,"max_output_tokens":512,"supports_tools":true,"supports_streaming":false,"supports_reasoning":false,"reports_usage":true}]}
 EOF
 
+command -v python3 >/dev/null 2>&1 || live_smoke_error "python3 is required to read RPC JSONL"
 start_live_rpc
-
-reply_unexpected_permissions()
-{
-  if [ ! -s "$rpc_out" ]; then return 0; fi
-  sed -n 's/.*"resolver_request_id":"\([^"]*\)".*/\1/p' "$rpc_out" | while IFS= read -r resolver_id; do
-    [ -n "$resolver_id" ] || continue
-    if grep -qx "$resolver_id" "$replied_ids" 2>/dev/null; then continue; fi
-    printf '%s\n' "{\"id\":\"reply-$resolver_id\",\"type\":\"permission_reply\",\"request_id\":\"$resolver_id\",\"correlation_id\":\"prompt\",\"decision\":\"deny\",\"reason\":\"live dogfood only permits read-only tool use\"}" >&3
-    echo "$resolver_id" >> "$replied_ids"
-  done
-}
 
 printf '%s\n' "{\"id\":\"prompt\",\"type\":\"prompt\",\"protocol_version\":1,\"message\":\"Use the read_file tool to read src/live-smoke.txt, then reply with a short confirmation that includes the marker text. Do not use shell or edit tools.\"}" >&3
 
 i=0
-while ! grep -q '"final_text":"' "$rpc_out" 2>/dev/null; do
-  reply_unexpected_permissions
+rpc_offset=0
+rpc_observed_size=0
+while :; do
+  rpc_size=$(wc -c < "$rpc_out")
+  if [ "$rpc_size" -ne "$rpc_observed_size" ]; then
+    rpc_observed_size=$rpc_size
+    rpc_update=$(python3 "$script_dir/live-dogfood-evidence.py" poll model \
+      "$rpc_out" "$rpc_offset" "$replied_ids" "$combined_error") ||
+      { printf '%s\n' "$rpc_update"; exit 1; }
+    set -- $rpc_update
+    rpc_offset=$1
+    rpc_prompt_status=$2
+    [ "$rpc_prompt_status" = "waiting" ] || break
+  fi
   if ! kill -0 "$ava_pid" 2>/dev/null; then
     cat "$rpc_out" "$rpc_err" > "$combined_error" 2>/dev/null || true
     classify_failure "$combined_error"
@@ -82,44 +84,32 @@ while ! grep -q '"final_text":"' "$rpc_out" 2>/dev/null; do
   sleep 0.05
 done
 
-printf '%s\n' '{"id":"stats-after","type":"get_session_stats"}' >&3
-printf '%s\n' '{"id":"validate-after","type":"validate_session"}' >&3
-printf '%s\n' '{"id":"messages-after","type":"get_messages"}' >&3
+if [ "$rpc_prompt_status" != "failed" ]; then
+  printf '%s\n' '{"id":"stats-after","type":"get_session_stats"}' >&3
+  printf '%s\n' '{"id":"validate-after","type":"validate_session"}' >&3
+  printf '%s\n' '{"id":"messages-after","type":"get_messages"}' >&3
+fi
 finish_live_rpc
 
-if [ "$ava_status" -ne 0 ]; then
-  cat "$rpc_out" "$rpc_err" > "$combined_error" 2>/dev/null || true
+if [ "$rpc_prompt_status" = "failed" ] || [ "$ava_status" -ne 0 ]; then
+  if [ "$rpc_prompt_status" = "failed" ]; then
+    cat "$rpc_err" >> "$combined_error" 2>/dev/null || true
+  else
+    cat "$rpc_out" "$rpc_err" > "$combined_error" 2>/dev/null || true
+  fi
   classify_failure "$combined_error"
-  echo "$label live dogfood ava --rpc exited with $ava_status"
+  if [ "$ava_status" -eq 0 ]; then
+    echo "$label live dogfood prompt RPC failed"
+    ava_status=1
+  else
+    echo "$label live dogfood ava --rpc exited with $ava_status"
+  fi
   cat "$rpc_err" >&2 2>/dev/null || true
   exit "$ava_status"
 fi
 
-if ! grep -q '"id":"validate-after".*"ok":true' "$rpc_out"; then
-  echo "classification=AVA regression"
-  echo "session validation did not report ok=true"
-  exit 1
-fi
-
-if ! grep -q '"final_text":"[^"]' "$rpc_out"; then
-  echo "classification=AVA regression"
-  echo "final assistant response was empty"
-  exit 1
-fi
-
-if ! grep -q '"name":"tool_start".*"tool":"read_file"' "$rpc_out" || ! grep -q '"name":"tool_result".*"tool":"read_file".*"status":"success"' "$rpc_out"; then
-  echo "classification=provider-behavior/inconclusive"
-  echo "$label returned a final response, but did not complete the requested read_file tool call"
-  print_evidence_note
-  exit 2
-fi
-
-if ! grep -q "$marker" "$rpc_out"; then
-  echo "classification=provider-behavior/inconclusive"
-  echo "$label used the read_file tool but did not include the marker in the final response"
-  print_evidence_note
-  exit 2
-fi
+python3 "$script_dir/live-dogfood-evidence.py" check model "$rpc_out" "$marker" ||
+  { evidence_status=$?; print_evidence_note; exit "$evidence_status"; }
 
 echo "classification=passed"
 echo "provider=$provider model=$model"
