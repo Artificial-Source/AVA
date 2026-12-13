@@ -755,6 +755,7 @@ int main(int argc, char** argv)
       : scenario == "branch-summary"            ? 12
       : scenario == "text-three"                ? 3
       : scenario == "text-three-delayed-first"  ? 3
+      : scenario == "acp-session-routing"       ? 3
       : scenario == "text-three-delayed-second" ? 3
       : scenario == "compact-follow-up"         ? 6
       : scenario == "streaming-scroll"          ? 2
@@ -849,6 +850,7 @@ int main(int argc, char** argv)
                                    : scenario == "compact-delayed"           ? request_index == 1
                                    : scenario == "text-three-delayed-second" ? request_index == 1
                                    : scenario == "text-three-delayed-first"  ? request_index == 0
+                                   : scenario == "acp-session-routing"       ? request_index < 2
                                    : scenario == "text-delayed"              ? request_index == 0
                                                                              : false;
     if (gate_this_request)
@@ -863,6 +865,17 @@ int main(int argc, char** argv)
     }
 
     auto provider_response = response_for(scenario, request_index, target_path);
+    if (scenario == "acp-session-routing" && request_index > 0)
+    {
+      bool const prompt_a = request.find("ACP_PROMPT_A") != std::string::npos;
+      bool const prompt_b = request.find("ACP_PROMPT_B") != std::string::npos;
+      if (prompt_a == prompt_b)
+      {
+        std::cerr << "expected exactly one independent ACP prompt marker\n";
+        return 1;
+      }
+      provider_response.body = text_body(prompt_a ? "ACP_REPLY_A" : "ACP_REPLY_B");
+    }
     if (scenario == "branch-summary" && request.find("Summarize only the supplied abandoned parent-session branch") != std::string::npos)
       provider_response.body = text_body("BRANCH-SUMMARY-SECRET-PAYLOAD-91A useful abandoned parent context");
     if (scenario == "subagents-dialog" && request_index > 0)

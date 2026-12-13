@@ -438,7 +438,7 @@ def test_session_lifecycle(args, root):
     os.chmod(root, 0o700)
     os.chmod(workspace, 0o700)
     configure_fake_model(lifecycle_root)
-    provider = start_fake_provider(args.fake_provider, root / "provider", scenario="text-three-delayed-first")
+    provider = start_fake_provider(args.fake_provider, root / "provider", scenario="acp-session-routing")
     lifecycle = start(
         args.ava, lifecycle_root, cwd=workspace,
         extra_env={"MOONSHOT_BASE_URL": f"http://127.0.0.1:{provider.port}", "MOONSHOT_API_KEY": "fake-acp-key"},
@@ -514,14 +514,32 @@ def test_session_lifecycle(args, root):
     assert first_records[-1]["result"]["stopReason"] == "end_turn"
     assert first_records[-2]["method"] == "session/update"
 
-    prompt("pa", session_a, "independent a")
-    prompt("pb", session_b, "independent b")
-    independent = []
-    for record in records_until_ids(lifecycle, {"pa", "pb"}, 10, "parallel session prompt completion"):
-        independent.append(record)
-        if record.get("id") in {"pa", "pb"}:
-            assert record["result"]["stopReason"] == "end_turn"
-    assert all(record.get("error") is None for record in independent)
+    prompt("pa", session_a, "ACP_PROMPT_A")
+    provider.wait_for_request(1, "session A prompt reached provider", timeout=test_timeout(10))
+    prompt("pb", session_b, "ACP_PROMPT_B")
+    # The provider is holding A. Rejection proves B was admitted while A was still active.
+    prompt("same-active-b", session_b, "must reject")
+    active_rejection = read_line(lifecycle)
+    assert active_rejection["id"] == "same-active-b" and active_rejection["error"]["code"] == -32600, active_rejection
+    provider.release_request(1)
+
+    sessions = {"pa": session_a, "pb": session_b}
+    expected = {session_a: "ACP_REPLY_A", session_b: "ACP_REPLY_B"}
+    received = set()
+    for record in records_until_ids(lifecycle, sessions, 10, "parallel session prompt completion"):
+        assert record.get("error") is None, record
+        if record.get("method") == "session/update":
+            params = record["params"]
+            session_id = params["sessionId"]
+            update = params["update"]
+            assert session_id in expected and session_id not in received, record
+            assert update["sessionUpdate"] == "agent_message_chunk", record
+            assert update["content"] == {"type": "text", "text": expected[session_id]}, record
+            received.add(session_id)
+        else:
+            assert record["result"]["stopReason"] == "end_turn", record
+            session_id = sessions.pop(record["id"])
+            assert session_id in received, f"prompt {record['id']} completed before its assistant update"
 
     send(lifecycle, json.dumps({"jsonrpc": "2.0", "id": "close-a", "method": "session/close", "params": {"sessionId": session_a}}).encode())
     assert read_line(lifecycle)["result"] == {}

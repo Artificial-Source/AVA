@@ -6,6 +6,7 @@
 #include "tests/support/process_test_support.h"
 #include "tests/support/session_test_support.h"
 #include "tests/support/test_harness.h"
+#include "tests/support/test_timeout.h"
 #include "ava/http/transport.h"
 #include "ava/app/acp/service.h"
 #include "ava/app/runtime_credentials.h"
@@ -23,9 +24,11 @@
 #include "ava/core/path.h"
 #include "ava/core/result.h"
 #include "ava/core/runtime_outcome.h"
+#include "ava/core/thread.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -35,6 +38,7 @@
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <ios>
 #include <memory>
 #include <mutex>
@@ -644,16 +648,23 @@ void test_acp_session_lifecycle_real_prompt_and_provider_ownership()
       paths.models_file,
       R"({"default_provider":"moonshot","default_model":"acp-test","models":[{"provider":"moonshot","id":"acp-test","name":"ACP Test","family":"fake","supports_tools":false,"supports_streaming":false,"input_modalities":["text"],"output_modalities":["text"]}]})");
 
-  std::mutex ownership_mutex;
-  std::size_t bundle_count = 0;
-  ava::app::RuntimeProviderRunBundleFactory factory = [&](ava::app::runtime::session_ts const&, ava::app::runtime::RunOptions options,
+  std::atomic_size_t bundle_count = 0;
+  std::atomic_size_t update_count = 0;
+  std::atomic_bool first_received = false;
+  std::atomic_bool second_received = false;
+  std::promise<void> first_started;
+  std::promise<void> second_finished;
+  ava::app::RuntimeProviderRunBundleFactory factory = [&](runtime::session_ts const& unlocked_session, runtime::RunOptions options,
                                                           std::string_view) -> ava::core::Result<ava::app::RuntimeProviderRunBundle> {
-    auto transport = std::make_unique<ava::tests::FakeTransport>(std::vector<ava::http::HttpResponse>{ava::http::HttpResponse{
-        .status_code = 200, .headers = {}, .body = R"({"choices":[{"message":{"content":"owned response"},"finish_reason":"stop"}]})"}});
+    auto const source_id = runtime::session_ts::crat(unlocked_session)->store.options_r()->session_id;
+    if (++bundle_count == 1)
     {
-      std::lock_guard lock(ownership_mutex);
-      ++bundle_count;
+      // Keep the first prompt active until the second has returned its terminal result.
+      first_started.set_value();
+      if (second_finished.get_future().wait_until(ava::tests::now_plus_seconds(2)) != std::future_status::ready)
+        return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Provider, "second ACP prompt did not finish independently"));
     }
+    auto transport = std::make_unique<ava::tests::FakeTransport>(std::vector<ava::http::HttpResponse>{acp_text_response("owned response " + source_id)});
     options.access_token = "fake-test-key";
     options.stream = false;
     std::unique_ptr<ava::http::Transport> auth_transport = std::make_unique<ava::tests::FakeTransport>(std::vector<ava::http::HttpResponse>{});
@@ -673,11 +684,6 @@ void test_acp_session_lifecycle_real_prompt_and_provider_ownership()
   options.provider_bundle_factory = std::move(factory);
   ScopedAgentService fixture(std::move(root_owner), options);
   auto& service = fixture.service;
-  std::vector<std::string> updates;
-  service.bind_update_sender([&](std::string_view session_id, std::string_view update) -> ava::core::VoidResult {
-    updates.push_back(std::string(session_id) + ":" + std::string(update));
-    return {};
-  });
 
   auto initialized = service.handle_request(Request{.id = std::int64_t(1), .method = "initialize", .params_json = std::string(R"({"protocolVersion":1})")}, {});
   expect(initialized && initialized->find(R"("image":false)") != std::string::npos && initialized->find(R"("loadSession":false)") != std::string::npos,
@@ -691,6 +697,20 @@ void test_acp_session_lifecycle_real_prompt_and_provider_ownership()
   expect(first_id && second_id && *first_id != *second_id, "ACP connection creates independent session ids");
   if (first_id && second_id)
   {
+    service.bind_update_sender([&](std::string_view session_id, std::string_view update) -> ava::core::VoidResult {
+      ++update_count;
+      auto content = ava::core::json::object_field(update, "content");
+      if (ava::core::json::string_field(update, "sessionUpdate") == "agent_message_chunk" && content &&
+          ava::core::json::string_field(*content, "type") == "text")
+      {
+        auto text = ava::core::json::string_field(*content, "text");
+        if (session_id == *first_id && text == "owned response " + *first_id)
+          first_received = true;
+        if (session_id == *second_id && text == "owned response " + *second_id)
+          second_received = true;
+      }
+      return {};
+    });
     auto image_prompt =
         service.handle_request(Request{.id = std::int64_t(30),
                                        .method = "session/prompt",
@@ -705,9 +725,22 @@ void test_acp_session_lifecycle_real_prompt_and_provider_ownership()
     auto prompt_params = [](std::string const& id, std::string_view text) {
       return std::string("{\"sessionId\":\"") + id + "\",\"prompt\":[{\"type\":\"text\",\"text\":\"" + std::string(text) + "\"}]}";
     };
-    auto first_prompt = service.handle_request(Request{.id = std::int64_t(4), .method = "session/prompt", .params_json = prompt_params(*first_id, "one")}, {});
+    auto first_run = ava::core::make_async("acp_first_prompt", [&] {
+      auto result = service.handle_request(Request{.id = std::int64_t(4), .method = "session/prompt", .params_json = prompt_params(*first_id, "one")}, {});
+      return std::pair{std::move(result), first_received.load()};
+    });
+    if (!ava::tests::require(first_started.get_future().wait_until(ava::tests::now_plus_seconds(2)) == std::future_status::ready,
+                             "first ACP prompt reaches provider setup before the second starts"))
+    {
+      second_finished.set_value();
+      return;
+    }
     auto second_prompt =
         service.handle_request(Request{.id = std::int64_t(5), .method = "session/prompt", .params_json = prompt_params(*second_id, "two")}, {});
+    expect(second_received && update_count == 1, "second ACP session alone receives its assistant response before its prompt returns");
+    second_finished.set_value();
+    auto [first_prompt, first_on_time] = first_run.get();
+    expect(first_on_time, "first ACP session receives its own assistant response before its prompt returns");
     auto prompt_detail = first_prompt ? *first_prompt : first_prompt.error().message;
     prompt_detail += " / ";
     prompt_detail += (second_prompt ? *second_prompt : second_prompt.error().message);
@@ -715,8 +748,7 @@ void test_acp_session_lifecycle_real_prompt_and_provider_ownership()
            "ACP text prompts execute through the real runtime backend: " + prompt_detail);
   }
   expect(bundle_count == 2, "each ACP prompt run creates its own provider transport bundle");
-  expect(updates.size() == 2 && updates[0].find("owned response") != std::string::npos && updates[1].find("owned response") != std::string::npos,
-         "ACP emits one final text update per non-streaming prompt without duplication");
+  expect(update_count == 2, "ACP emits one final text update per non-streaming prompt without duplication");
 
   service.shutdown();
 }
@@ -1050,6 +1082,10 @@ void test_acp_session_list_pagination_and_snapshot_bounds()
   if (!ava::tests::require(append_listing_record(workspace, "2000-01-01T00:00:00Z", oversized_metadata),
                            "oversized continuation fixture persists a bounded session record"))
     return;
+  auto oversized_snapshot = byte_service.handle_request(Request{.id = std::int64_t(300), .method = "session/list", .params_json = "{}"}, {});
+  expect(!oversized_snapshot && oversized_snapshot.error().code == -32603 &&
+             oversized_snapshot.error().message.find("snapshot exceeds retained byte budget") != std::string::npos,
+         "one snapshot with an oversized continuation exceeds the retained byte budget for two small snapshots");
   auto check_failed_continuation = [&]() {
     auto initial = service.handle_request(Request{.id = std::int64_t(300), .method = "session/list", .params_json = "{}"}, {});
     auto token = initial ? ava::core::json::string_field(*initial, "nextCursor") : std::nullopt;
