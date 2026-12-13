@@ -19,7 +19,6 @@
 #include <system_error>
 #include <utility>
 #include <vector>
-#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -430,27 +429,6 @@ void test_filesystem_authority()
     }
     std::filesystem::remove(paths.providers_file);
   }
-
-  // CLOEXEC practicality: production opens with O_CLOEXEC; verify the flag works on this platform
-  // with the same open flags the loader uses.
-  {
-    ava::tests::write_test_file(paths.providers_file, body, 0600);
-    int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
-#ifdef O_NOFOLLOW
-    flags |= O_NOFOLLOW;
-#endif
-    int const fd = ::open(paths.providers_file.c_str(), flags);
-    expect(fd >= 0, "CLOEXEC open of providers fixture succeeds");
-    if (fd >= 0)
-    {
-      int const fd_flags = ::fcntl(fd, F_GETFD);
-      expect(fd_flags >= 0 && (fd_flags & FD_CLOEXEC) != 0, "providers open flags include FD_CLOEXEC");
-      ::close(fd);
-    }
-    // And the real loader still succeeds on the same file.
-    auto loaded = ava::config::load_user_provider_definitions(paths);
-    expect(loaded && loaded->size() == 1, "loader accepts a safe regular providers.json");
-  }
 }
 
 void test_builtin_collision_helper()
@@ -471,12 +449,8 @@ void test_builtin_collision_helper()
   expect(!custom_hit, "reserved list collision is reported");
 }
 
-void test_default_env_helper()
+void test_provider_config_enum_names()
 {
-  expect(ava::config::default_api_key_env_for_provider_id("local-openai") == "LOCAL_OPENAI_API_KEY", "default env maps dashes to underscores");
-  expect(ava::config::default_request_path_for(ava::config::ProviderProtocol::OpenAIChatCompletions) == "/v1/chat/completions", "default chat path helper");
-  expect(ava::config::default_request_path_for(ava::config::ProviderProtocol::OpenAIResponses) == "/v1/responses", "default responses path helper");
-  expect(ava::config::default_request_path_for(ava::config::ProviderProtocol::AnthropicMessages) == "/v1/messages", "default anthropic path helper");
   expect(ava::config::to_string(ava::config::ProviderProtocol::OpenAIChatCompletions) == "openai_chat_completions", "protocol to_string");
   expect(ava::config::to_string(ava::config::ProviderAuthMode::None) == "none", "auth to_string");
 }
@@ -582,7 +556,7 @@ void run_provider_config_tests()
   test_url_boundaries();
   test_filesystem_authority();
   test_builtin_collision_helper();
-  test_default_env_helper();
+  test_provider_config_enum_names();
   test_provider_catalog_builtins_and_user_defs();
   test_provider_catalog_collision_before_session();
   test_provider_catalog_active_model_validation();

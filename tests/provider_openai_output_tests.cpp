@@ -127,11 +127,14 @@ void test_openai_ordered_output_capture()
   auto const duplicate_id = ava::provider::parse_openai_sse(
       "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"msg_duplicate\",\"type\":\"message\",\"phase\":\"commentary\"}}\n\n"
       "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"msg_duplicate\",\"type\":\"message\",\"phase\":\"commentary\"}}\n\n");
-  auto has_error = [](auto const& parsed_events) {
-    return parsed_events &&
-           std::any_of(parsed_events->begin(), parsed_events->end(), [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; });
+  auto has_error_message = [](auto const& parsed_events, std::string_view message) {
+    return parsed_events && std::ranges::any_of(*parsed_events, [message](auto const& event) {
+             return event.type == ava::provider::StreamEventType::Error && event.error_message == message;
+           });
   };
-  expect(has_error(duplicate_index) && has_error(duplicate_id), "OpenAI documented output lifecycles reject duplicate output indexes and IDs");
+  expect(has_error_message(duplicate_index, "OpenAI output item index is already bound to another item ID") &&
+             has_error_message(duplicate_id, "OpenAI output item was added more than once"),
+         "OpenAI documented output lifecycles reject duplicate output indexes and IDs");
 
   auto event = [](ava::provider::StreamEventType type) {
     auto value = ava::provider::StreamEvent{};

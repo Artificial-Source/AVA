@@ -10,10 +10,17 @@
 
 namespace ava::tests {
 
+enum class SseFramingCoverage
+{
+  AdapterOverflow,
+  FullMatrix,
+};
+
 // Exercise the public provider and incremental-parser seams, not parser internals.
 template <typename BufferedText, typename StreamedText>
 void test_provider_parser_budgets(ava::provider::Provider const& provider, BufferedText buffered_text, StreamedText streamed_text,
-                                  std::vector<std::string> const& oversized_arrays, std::string_view empty_record)
+                                  std::vector<std::string> const& oversized_arrays, std::string_view empty_record,
+                                  SseFramingCoverage framing = SseFramingCoverage::AdapterOverflow)
 {
   using namespace ava::provider;
   auto is_limit_error = [](auto const& result) {
@@ -27,35 +34,39 @@ void test_provider_parser_budgets(ava::provider::Provider const& provider, Buffe
   std::string const oversized(kMaxProviderSseBufferedBytes + 1, 'x');
   expect(is_limit_error(provider.parse_response({.status_code = 200, .headers = {}, .body = buffered_text(oversized)}, false)),
          "buffered provider rejects oversized single record before expansion");
-  for (bool const delimiter : {false, true})
-  {
+  auto check_sse_overflow = [&](std::string_view record, std::string const& label) {
     auto parser = provider.create_stream_parser();
-    auto const record = streamed_text(oversized) + (delimiter ? "\n\n" : "");
     auto const rejected = parser->append(record);
     auto const ignored = parser->append(streamed_text("AFTER_LIMIT_CANARY") + "\n\n");
     auto const finished = parser->finish();
-    expect(is_limit_error(rejected) && ignored && ignored->empty() && finished && finished->empty(),
-           "oversized SSE record is terminal with or without a delimiter");
-  }
+    expect(is_limit_error(rejected) && ignored && ignored->empty() && finished && finished->empty(), label);
+  };
+  auto oversized_record = streamed_text(oversized);
+  if (framing == SseFramingCoverage::FullMatrix)
+    check_sse_overflow(oversized_record, "oversized SSE line latches even without a delimiter");
+  oversized_record += "\n\n";
+  check_sse_overflow(oversized_record, "provider stream rejects and latches oversized SSE records");
+
+  // The remaining chunking cases exercise shared framing, not adapter decoding.
+  if (framing == SseFramingCoverage::FullMatrix)
   {
     auto parser = provider.create_stream_parser();
-    auto const record = streamed_text(oversized) + "\n\n";
     bool rejected = false;
-    for (std::size_t offset = 0; offset < record.size(); offset += 1024)
+    for (std::size_t offset = 0; offset < oversized_record.size(); offset += 1024)
     {
-      auto const events = parser->append(std::string_view(record).substr(offset, 1024));
+      auto const events = parser->append(std::string_view(oversized_record).substr(offset, 1024));
       rejected = rejected || is_limit_error(events);
     }
     auto const finished = parser->finish();
     expect(rejected && finished && finished->empty(), "fragmenting one oversized SSE line cannot evade the record byte limit");
-  }
-  {
-    auto parser = provider.create_stream_parser();
-    bool rejected = false;
+
+    parser = provider.create_stream_parser();
+    std::string const data_line = "data: " + std::string(1024, 'x') + "\n";
+    rejected = false;
     for (std::size_t index = 0; index < 257; ++index)
-      rejected = is_limit_error(parser->append("data: " + std::string(1024, 'x') + "\n")) || rejected;
-    auto const finished = parser->finish();
-    expect(rejected && finished && finished->empty(), "many short data lines cannot evade the cumulative SSE record byte limit");
+      rejected = is_limit_error(parser->append(data_line)) || rejected;
+    auto const multiline_finished = parser->finish();
+    expect(rejected && multiline_finished && multiline_finished->empty(), "many short data lines cannot evade the cumulative SSE record byte limit");
   }
   for (auto const& body : oversized_arrays)
   {

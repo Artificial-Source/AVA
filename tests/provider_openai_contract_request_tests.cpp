@@ -8,7 +8,6 @@
 #include "ava/core/openai_wire.h"
 #include "ava/core/result.h"
 
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -36,7 +35,7 @@ void test_native_reasoning_validation_fails_closed()
 }
 }  // namespace
 
-std::optional<ava::http::HttpRequest> exercise_contract_request_serialization(ava::provider::OpenAIProvider const& provider)
+void exercise_contract_request_serialization(ava::provider::OpenAIProvider const& provider)
 {
   test_native_reasoning_validation_fails_closed();
   constexpr std::string_view system_prompt_marker = "AVA-ISSUE-54-OPENAI-SYSTEM-PROMPT";
@@ -557,9 +556,6 @@ std::optional<ava::http::HttpRequest> exercise_contract_request_serialization(av
   auto const missing_token = provider.build_request(
       ava::provider::ProviderRequest{.provider_id = "openai", .model_id = "gpt-5.5", .system_prompt = "system", .messages = {}, .tools_json = {}}, "");
   expect(!missing_token && missing_token.error().category() == ava::core::ErrorCategory::PermissionDenied, "OpenAI request rejects empty token");
-  if (!request)
-    return std::nullopt;
-  return *request;
 }
 
 }  // namespace ava::tests::provider_openai_suite

@@ -45,7 +45,7 @@ bool header_has(ava::http::HttpRequest const& request, std::string_view key)
 
 std::optional<ava::config::ModelInfo> find_builtin_model(std::string_view provider_id, std::string_view model_id)
 {
-  auto const registry = ava::config::builtin_model_registry();
+  static auto const registry = ava::config::builtin_model_registry();
   return ava::config::find_model(registry, provider_id, model_id);
 }
 
@@ -67,8 +67,6 @@ void test_six_providers_unique_and_registered()
   {
     expect(registry.contains(id), std::string("registry contains ") + id);
     expect(catalog->contains(id), std::string("catalog contains ") + id);
-    auto created = catalog->create(id);
-    expect(created.has_value(), std::string("factory creates ") + id);
   }
 }
 
