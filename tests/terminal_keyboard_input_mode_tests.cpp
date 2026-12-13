@@ -199,28 +199,24 @@ void test_unrelated_input_is_buffered()
   expect(take_buffered_input(context).empty(), "taking buffered negotiation input must clear it");
 }
 
-// Read input until there is no more and return the text of all inputs, concatenated.
-std::string read_input_text()
+// Consume exactly one event and check both the key-handler and composer views of its payload.
+bool read_character_matches(std::string_view text, bool bracketed_paste = false)
 {
-  using namespace ava::tui::runtime_input;
-  std::string text;
-  for (;;)
-  {
-    auto const polled = read_stdscr_input();
-    if (polled.kind == InputPollKind::Empty)
-      return text;
-    text += polled.input.text;
-  }
+  auto const polled = read_stdscr_input();
+  auto const& input = polled.input;
+  return polled.kind == ava::tui::runtime_input::InputPollKind::Input && input.event.key == terminal::Key::Character && input.event.character == text.front() &&
+         input.event.text == text && input.text == text && input.bracketed_paste == bracketed_paste && !input.resize;
 }
 
 // Verify Context exposes negotiation-preserved bytes exactly once to the runtime input owner.
 void test_context_replays_preserved_startup_input_once()
 {
   terminal::Context& context = ava::core::Application::instance().terminal_context();
-  std::string const preserved = std::string("typed") + static_cast<char>(0xc3) + static_cast<char>(0xa9);
   ava::tui::runtime_input::queue_buffered_keyboard_input();
   expect(ava::tui::runtime_input::startup_input_queue_size() == 6, "every preserved startup character is queued as one input");
-  expect(read_input_text() == preserved, "runtime input re-encodes canonical wide startup characters to their original UTF-8 text");
+  for (std::string_view const text : {"t", "y", "p", "e", "d", "\xc3\xa9"})
+    expect(read_character_matches(text), "runtime input replays each startup character in order with its original UTF-8 text");
+  expect(read_stdscr_input().kind == ava::tui::runtime_input::InputPollKind::Empty, "no events follow the preserved startup characters");
   wchar_t wch = 0;
   expect(!context.try_get_buffered_keyboard_input(&wch), "Context exposes each negotiation-preserved character exactly once");
   expect(!context.try_get_buffered_keyboard_input(nullptr), "a null Context output pointer consumes no buffered keyboard input");
@@ -234,15 +230,9 @@ void test_runtime_replays_utf8_split_between_negotiation_and_descriptor()
   ava::tui::runtime_input::queue_buffered_keyboard_input();
   expect(ava::tui::runtime_input::startup_input_queue_size() == padding_size + 1, "all buffered input is queued, regardless of the capacity for probe input");
   for (std::size_t index = 0; index < padding_size; ++index)
-  {
-    auto const polled = read_stdscr_input();
-    expect(polled.kind == ava::tui::runtime_input::InputPollKind::Input && polled.input.text == "x",
-           "startup padding remains ordered before the split UTF-8 character");
-  }
-  auto const unicode = read_stdscr_input();
-  expect(unicode.kind == ava::tui::runtime_input::InputPollKind::Input && unicode.input.event.key == ava::tui::terminal::Key::Character &&
-             unicode.input.text == "\xc3\xa9",
-         "runtime input combines a UTF-8 sequence split between negotiation storage and the descriptor");
+    expect(read_character_matches("x"), "startup padding remains ordered before the split UTF-8 character");
+  expect(read_character_matches("\xc3\xa9"), "runtime input combines a UTF-8 sequence split between negotiation storage and the descriptor");
+  expect(read_stdscr_input().kind == ava::tui::runtime_input::InputPollKind::Empty, "no events follow the split UTF-8 character");
 }
 
 // Verify that a bracketed paste of which only the first part was read during negotiation is queued as a single paste,
@@ -252,10 +242,9 @@ void test_paste_split_between_negotiation_and_descriptor()
   using namespace ava::tui::runtime_input;
   queue_buffered_keyboard_input();
   expect(startup_input_queue_size() == 1, "a partially buffered paste is queued as one input");
-  auto const paste = read_stdscr_input();
-  expect(paste.kind == InputPollKind::Input && paste.input.bracketed_paste && paste.input.text == split_paste_text(),
-         "a paste that is split between negotiation storage and the descriptor remains complete");
-  expect(read_input_text() == "z", "input that follows the paste is read normally");
+  expect(read_character_matches(split_paste_text(), true), "a paste split between negotiation storage and the descriptor remains one complete paste");
+  expect(read_character_matches("z"), "the character following the paste is ordinary keyboard input");
+  expect(read_stdscr_input().kind == InputPollKind::Empty, "no events follow the ordinary post-paste character");
 }
 
 // Verify malformed UTF-8 can never be decoded into Escape, a surrogate, or an out-of-range scalar.
@@ -296,15 +285,16 @@ void test_handoff_input_follows_queued_input()
   terminal::Context& context = ava::core::Application::instance().terminal_context();
 
   queue_buffered_keyboard_input();
-  auto const first = read_stdscr_input();
-  expect(first.kind == InputPollKind::Input && first.input.text == "a", "handoff fixture reads its first queued input");
+  expect(read_character_matches("a"), "handoff fixture reads its first queued input");
 
   context.leave_terminal_for_handoff();
   prepare_input(input, "de" + std::string(kKittyReplies));
   context.restore_terminal_after_handoff();
   queue_buffered_keyboard_input();
 
-  expect(read_input_text() == "bcde", "input from before the handoff precedes input that was typed during the handoff");
+  for (std::string_view const text : {"b", "c", "d", "e"})
+    expect(read_character_matches(text), "each queued character from before the handoff precedes input typed during the handoff");
+  expect(read_stdscr_input().kind == InputPollKind::Empty, "no events follow the handoff replay");
 }
 
 // Verify that explicit repeated shutdown emits each required restoration sequence only once.

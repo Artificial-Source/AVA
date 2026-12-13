@@ -1377,7 +1377,7 @@ bool test_atomic_search_input_prompt_precedence()
     std::mutex mutex;
     std::condition_variable changed;
     bool start_provider = false;
-    bool provider_attempted = false;
+    std::optional<bool> provider_saw_pending;
     bool dispatch_returned = false;
     bool provider_resolved = false;
     bool provider_timed_out = false;
@@ -1394,9 +1394,10 @@ bool test_atomic_search_input_prompt_precedence()
 
     // Every pointed-to value outlives the joined provider. Shared observations
     // use mutex; the copied resolver and prompt keep callback identities stable.
-    ava::core::JoinThread provider = ava::core::JoinThread::create(
-        "provider", [resolver, prompt, mutex = &mutex, changed = &changed, start = &start_provider, attempted = &provider_attempted,
-                     dispatched = &dispatch_returned, resolved = &provider_resolved, timed_out = &provider_timed_out, order = &order, answer = &answer] {
+    ava::core::JoinThread provider =
+        ava::core::JoinThread::create("provider", [resolver, prompt, owner = &std::as_const(coordinator), mutex = &mutex, changed = &changed,
+                                                   start = &start_provider, saw_pending = &provider_saw_pending, dispatched = &dispatch_returned,
+                                                   resolved = &provider_resolved, timed_out = &provider_timed_out, order = &order, answer = &answer] {
           {
             std::unique_lock lock(*mutex);
             if (!changed->wait_until(lock, ava::tests::now_plus_seconds(1), [start] { return *start; }))
@@ -1405,7 +1406,13 @@ bool test_atomic_search_input_prompt_precedence()
               changed->notify_all();
               return;
             }
-            *attempted = true;
+          }
+          // Never hold the test mutex while acquiring the queue lock: the search
+          // callback must be able to time out and release a regressed queue lock.
+          bool const pending = owner->has_pending_requests();
+          {
+            std::lock_guard lock(*mutex);
+            *saw_pending = pending;
           }
           changed->notify_all();
           auto result = resolver(prompt);
@@ -1422,15 +1429,18 @@ bool test_atomic_search_input_prompt_precedence()
     // exceptional/failing path. Successful iterations leave the coordinator open.
     auto cancel_pending = at_scope_end([owner = &coordinator] { owner->shutdown(); });
 
+    bool read_empty_queue_during_search = false;
     auto const initial = coordinator.dispatch_search_input_with_prompt_precedence([&]() {
       std::unique_lock lock(mutex);
       order.push_back("search-input");
       start_provider = true;
       changed.notify_all();
-      if (!changed.wait_for(lock, std::chrono::seconds(1), [&]() { return provider_attempted || provider_timed_out; }))
-        provider_timed_out = true;
-      return !provider_timed_out && !provider_resolved;
+      read_empty_queue_during_search =
+          changed.wait_for(lock, std::chrono::seconds(1), [&]() { return provider_saw_pending.has_value() || provider_timed_out; }) &&
+          provider_saw_pending == false && !provider_resolved;
     });
+    if (!ava::tests::require(read_empty_queue_during_search, "provider reads the empty prompt queue before the search callback returns"))
+      return false;
     {
       std::lock_guard lock(mutex);
       dispatch_returned = true;
@@ -1438,16 +1448,11 @@ bool test_atomic_search_input_prompt_precedence()
     changed.notify_all();
     bool const published = wait_for_pending_prompt(coordinator, event_loop);
     bool queued_attempt_dispatched = false;
-    auto const queued = coordinator.dispatch_search_input_with_prompt_precedence(
-        [&]() {
-          queued_attempt_dispatched = true;
-          return true;
-        },
-        {},
-        [&]() {
-          std::lock_guard lock(mutex);
-          order.push_back("before-prompt");
-        });
+    auto const queued = coordinator.dispatch_search_input_with_prompt_precedence([&]() { queued_attempt_dispatched = true; }, {},
+                                                                                 [&]() {
+                                                                                   std::lock_guard lock(mutex);
+                                                                                   order.push_back("before-prompt");
+                                                                                 });
     // Automatic resolution may require its normal retry timer. Block until that
     // timer or another notification makes progress; a fallback bounds regressions.
     LoopWaitDeadline deadline;

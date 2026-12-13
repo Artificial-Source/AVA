@@ -1304,7 +1304,7 @@ struct VirtualTerminalResult
   bool base_drawn = false;
   bool modal_drawn = false;
   bool cursor_restored_after_modal = false;
-  bool cached_row_draw_preserves_unchanged_lower_row = false;
+  bool cached_row_draw_updates_only_upper_row = false;
   bool graphic_overlay_cache_stable = false;
   bool checked_builtin_dark_default_screen_bg = false;
   bool builtin_dark_stdscr_background_is_default = false;
@@ -1482,19 +1482,27 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
         return false;
       auto const upper_row = static_cast<std::size_t>(std::distance(initial_surfaces.begin(), upper));
       auto const lower_row = static_cast<std::size_t>(std::distance(initial_surfaces.begin(), lower));
+      auto expected_upper_screen_row = ncurses_screen_row(upper_row);
       auto const initial_lower_screen_row = ncurses_screen_row(lower_row);
-      if (lower_row != upper_row + 1 || !initial_lower_screen_row || initial_lower_screen_row->find("LOWER-CACHE-ROW") == std::string::npos)
+      if (lower_row != upper_row + 1 || !expected_upper_screen_row || !initial_lower_screen_row ||
+          initial_lower_screen_row->find("LOWER-CACHE-ROW") == std::string::npos)
         return false;
 
-      cached_snapshot.input.replace(0, std::string_view("UPPER-CACHE-ROW").size(), "EDITD-CACHE-ROW");
+      // Only the edited cells should change, including on the actual ncurses screen.
+      constexpr std::string_view original = "UPPER-CACHE-ROW";
+      constexpr std::string_view replacement = "EDITD-CACHE-ROW";
+      auto const column = expected_upper_screen_row->find(original);
+      if (column == std::string::npos)
+        return false;
+      expected_upper_screen_row->replace(column, original.size(), replacement);
+      cached_snapshot.input.replace(0, original.size(), replacement);
       if (!tui_test_support::draw_into_stdscr(cached_snapshot, completion_cache, transcript_cache, screen_cache))
         return false;
       auto const changed_rows = ava::tui::detail::changed_screen_rows(initial_surfaces, screen_cache.surfaces, {}, false);
-      auto const retained_lower_screen_row = ncurses_screen_row(lower_row);
-      return changed_rows == std::vector<std::size_t>{upper_row} && retained_lower_screen_row &&
-             retained_lower_screen_row->find("LOWER-CACHE-ROW") != std::string::npos;
+      return changed_rows == std::vector<std::size_t>{upper_row} && ncurses_screen_row(upper_row) == expected_upper_screen_row &&
+             ncurses_screen_row(lower_row) == initial_lower_screen_row;
     };
-    result.cached_row_draw_preserves_unchanged_lower_row = exercise_cached_row_draw();
+    result.cached_row_draw_updates_only_upper_row = exercise_cached_row_draw();
 
     auto exercise_graphic_overlay_cache = [&]() {
       if (profile.no_color)
@@ -1561,9 +1569,10 @@ void test_ncurses_newterm_smoke_without_real_tty(VirtualTerminalProfile const& p
 {
   auto const result = exercise_virtual_terminal_profile(profile);
   expect(result.screen_created, "ncurses smoke test uses the runner-initialized screen without a real terminal for " + profile.name);
-  expect(result.base_drawn && result.modal_drawn && result.cursor_restored_after_modal && result.cached_row_draw_preserves_unchanged_lower_row &&
-             result.graphic_overlay_cache_stable && (!result.checked_builtin_dark_default_screen_bg || result.builtin_dark_stdscr_background_is_default),
-         "ncurses smoke test draws base/modal frames, preserves unchanged rows, suppresses identical graphic payloads while retransmitting changes and "
+  expect(result.cached_row_draw_updates_only_upper_row, "cached redraw paints the upper-row edit and preserves the lower row for " + profile.name);
+  expect(result.base_drawn && result.modal_drawn && result.cursor_restored_after_modal && result.graphic_overlay_cache_stable &&
+             (!result.checked_builtin_dark_default_screen_bg || result.builtin_dark_stdscr_background_is_default),
+         "ncurses smoke test draws base/modal frames, suppresses identical graphic payloads while retransmitting changes and "
          "invalidations and deleting removed Kitty images, restores the cursor, and preserves the terminal-default background for " +
              profile.name);
   if (profile.name == "xterm baseline")
