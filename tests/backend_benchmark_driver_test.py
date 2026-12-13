@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -74,33 +76,28 @@ def write_canary(path: pathlib.Path, marker: pathlib.Path, code: int = 42) -> No
     )
 
 
-class BenchmarkDriverTests(unittest.TestCase):
-    def test_benchmark_temporary_directory_is_named_and_removed_on_failure(self) -> None:
-        """An exceptional fixture exit removes only its owned /tmp/ava-* root."""
-        with self.assertRaisesRegex(RuntimeError, "fixture failure"):
-            with harness.benchmark_temporary_directory() as temporary:
-                root = pathlib.Path(temporary)
-                self.assertEqual(root.parent, pathlib.Path("/tmp"))
-                self.assertTrue(root.name.startswith("ava-bench-test-"))
-                (root / "fixture").write_text("test", encoding="utf-8")
-                raise RuntimeError("fixture failure")
-        self.assertFalse(root.exists())
+def live_git_suite() -> unittest.TestSuite:
+    class FixtureCase(harness.BenchmarkHarnessTests):
+        script = SCRIPT_PATH
 
-    def test_live_comparison_reuses_private_seed_but_isolates_worktrees(self) -> None:
-        """Two provenance fixtures share only private Git objects, not writable worktrees."""
-        class FixtureCase(harness.BenchmarkHarnessTests):
-            script = SCRIPT_PATH
-
-        FixtureCase.setUpClass()
-        try:
-            case = FixtureCase("test_comparison_resolves_recorded_commits_and_trees")
+        def test_live_comparison_reuses_private_seed_but_isolates_worktrees(self) -> None:
+            """Two provenance fixtures share only private Git objects, not writable worktrees."""
             required_paths = (
-                *case.module.PROCESS_PRODUCTION_SOURCE_PATHS,
+                *self.module.PROCESS_PRODUCTION_SOURCE_PATHS,
                 ".gitmodules",
                 "scripts/benchmark-backend.py",
             )
             source_path = "src/ava/tools/bash_tool.cpp"
             source_original = (REPO_ROOT / source_path).read_bytes()
+            # Register before the seed: class cleanups run in reverse order,
+            # after every comparison has finished using the shared object store.
+            seed = None
+
+            def verify_seed_removed():
+                if seed is not None:
+                    self.assertFalse(seed.exists())
+
+            self.addClassCleanup(verify_seed_removed)
             # A rejected local copy is not a second private seed.
             commands = []
             run_git = harness.run_fixture_git
@@ -113,7 +110,7 @@ class BenchmarkDriverTests(unittest.TestCase):
             with mock.patch.object(harness, "run_fixture_git", record_success):
                 roots = []
                 for _ in range(2):
-                    with case.live_plugin_comparison_documents() as documents:
+                    with self.live_plugin_comparison_documents() as documents:
                         roots.append(documents[2])
                         self.assertEqual(roots[-1].parent.parent, pathlib.Path("/tmp"))
                         self.assertTrue(roots[-1].parent.name.startswith("ava-bench-test-"))
@@ -125,8 +122,8 @@ class BenchmarkDriverTests(unittest.TestCase):
                                 self.assertTrue((worktree / path).exists(), path)
                             for omitted in ("apps", "docs"):
                                 self.assertFalse((worktree / omitted).exists(), omitted)
-                            with case.module._scope_index(worktree, "HEAD") as index:
-                                entries = case.module._scope_entries_from_index(
+                            with self.module._scope_index(worktree, "HEAD") as index:
+                                entries = self.module._scope_entries_from_index(
                                     worktree, index, required_paths, ()
                                 )
                             for entry in entries:
@@ -143,7 +140,7 @@ class BenchmarkDriverTests(unittest.TestCase):
                                 content = path.read_bytes()
                                 blob = b"blob " + str(len(content)).encode("ascii") + b"\0" + content
                                 self.assertEqual(hashlib.sha1(blob).hexdigest(), entry["object"], path)
-                        comparison = case.module.compare_process_documents(*documents[:2])
+                        comparison = self.compare_with_live_provenance(*documents[:2])
                         self.assertEqual(comparison["status"], "measured")
 
                         # Leave this dirty until cleanup: the next fixture must still
@@ -151,7 +148,7 @@ class BenchmarkDriverTests(unittest.TestCase):
                         changed = documents[2] / source_path
                         original = changed.read_bytes()
                         changed.write_bytes(original + b"\nprivate fixture mutation\n")
-                        comparison = case.module.compare_process_documents(*documents[:2])
+                        comparison = self.compare_with_live_provenance(*documents[:2])
                         self.assertEqual(comparison["status"], "unsupported")
                         self.assertIn("before.measured_checkout.current_dirty", comparison["mismatches"])
                         self.assertIn(
@@ -164,8 +161,8 @@ class BenchmarkDriverTests(unittest.TestCase):
                         )
                         self.assertEqual((REPO_ROOT / source_path).read_bytes(), source_original)
                         self.assertEqual(
-                            case.module._git_blob_at_path(
-                                FixtureCase._comparison_seed,
+                            self.module._git_blob_at_path(
+                                self._comparison_seed,
                                 documents[0]["provenance"]["measured_checkout"]["commit"],
                                 source_path,
                             )[1],
@@ -174,7 +171,7 @@ class BenchmarkDriverTests(unittest.TestCase):
                         alternates = roots[-1].parent / "repository/.git/objects/info/alternates"
                         self.assertEqual(
                             alternates.read_text(encoding="utf-8").splitlines(),
-                            [str(FixtureCase._comparison_seed / ".git/objects")],
+                            [str(self._comparison_seed / ".git/objects")],
                         )
                         # An equally destructive document edit must not leak into
                         # the next comparison's recorded commit identities.
@@ -197,8 +194,8 @@ class BenchmarkDriverTests(unittest.TestCase):
                     self.assertIn("--dissociate", private[0])
                 self.assertEqual(len([args for args in clones if "--shared" in args]), 2)
                 self.assertNotEqual(roots[0], roots[1])
-                self.assertTrue(FixtureCase._comparison_seed.exists())
-                seed = FixtureCase._comparison_seed
+                seed = self._comparison_seed
+                self.assertTrue(seed.exists())
                 self.assertEqual(seed.parent.parent, pathlib.Path("/tmp"))
                 self.assertTrue(seed.parent.name.startswith("ava-bench-comparison-seed-"))
                 objects = seed / ".git/objects"
@@ -207,9 +204,59 @@ class BenchmarkDriverTests(unittest.TestCase):
                     for name in files:
                         path = os.path.join(directory, name)
                         self.assertEqual(os.stat(path).st_nlink, 1, path)
-        finally:
-            FixtureCase.doClassCleanups()
-        self.assertFalse(seed.exists())
+
+        def test_live_comparisons(self) -> None:
+            # The isolation case has finished creating the private seed and
+            # exercising both commits. Keep its owner alive through all joins.
+            seed = self.comparison_fixture_seed(REPO_ROOT)
+            loader = harness.BenchmarkTestLoader(True)
+            loader.live_git_tests = True
+            names = loader.getTestCaseNames(harness.BenchmarkHarnessTests)
+            self.assertTrue(names)
+
+            def run_group(group):
+                # setUpClass imports a separate benchmark module per worker:
+                # a patched validator must never affect another comparison.
+                class ComparisonCase(harness.BenchmarkHarnessTests):
+                    script = SCRIPT_PATH
+                    _comparison_seed = seed
+                    _comparison_commits = dict(self._comparison_commits)
+
+                stream = io.StringIO()
+                cases = unittest.TestSuite(ComparisonCase(name) for name in group)
+                result = unittest.TextTestRunner(stream=stream, verbosity=2).run(cases)
+                return result, stream.getvalue()
+
+            # Each case already checks out three worktrees concurrently. Bound
+            # the additional overlap to independent, mostly Git-bound checks.
+            cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+            workers = min(3, len(names), cores)
+            groups = [names[i::workers] for i in range(workers)]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                for group, (result, output) in zip(groups, pool.map(run_group, groups), strict=True):
+                    sys.stderr.write(output)
+                    with self.subTest(cases=group):
+                        self.assertEqual(result.testsRun, len(group))
+                        self.assertTrue(result.wasSuccessful(), output)
+                        self.assertFalse(result.skipped, output)
+
+    return unittest.TestSuite((
+        FixtureCase("test_live_comparison_reuses_private_seed_but_isolates_worktrees"),
+        FixtureCase("test_live_comparisons"),
+    ))
+
+
+class BenchmarkDriverTests(unittest.TestCase):
+    def test_benchmark_temporary_directory_is_named_and_removed_on_failure(self) -> None:
+        """An exceptional fixture exit removes only its owned /tmp/ava-* root."""
+        with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+            with harness.benchmark_temporary_directory() as temporary:
+                root = pathlib.Path(temporary)
+                self.assertEqual(root.parent, pathlib.Path("/tmp"))
+                self.assertTrue(root.name.startswith("ava-bench-test-"))
+                (root / "fixture").write_text("test", encoding="utf-8")
+                raise RuntimeError("fixture failure")
+        self.assertFalse(root.exists())
 
     def test_comparison_seed_detaches_from_linked_checkout_with_alternates(self) -> None:
         class FixtureCase(harness.BenchmarkHarnessTests):
@@ -341,7 +388,6 @@ class BenchmarkDriverTests(unittest.TestCase):
         self.assertGreaterEqual(live["TIMEOUT"], 120)
         self.assertNotIn("RUN_SERIAL", live)
         assert_default_processors("ava_benchmark.live_git_self_test")
-        self.assertIn("ava_benchmark_git_fixture", live["RESOURCE_LOCK"])
         for name in ("ava_benchmark.smoke", "ava_benchmark.process_smoke"):
             properties = tests[name]
             self.assertNotIn("RUN_SERIAL", properties, name)
@@ -386,10 +432,9 @@ class BenchmarkDriverTests(unittest.TestCase):
                 self.assertNotIn("RESOURCE_LOCK", properties, name)
                 self.assertNotIn("RUN_SERIAL", properties, name)
 
-        for name in ("ava_tests.benchmark_driver", "ava_benchmark.process_harness_self_test"):
-            properties = tests[name]
+        for name in ("ava_tests.benchmark_driver", "ava_benchmark.process_harness_self_test", "ava_benchmark.live_git_self_test"):
             assert_default_processors(name)
-            self.assertIn("ava_benchmark_git_fixture", properties["RESOURCE_LOCK"], name)
+            self.assertNotIn("RESOURCE_LOCK", tests[name], name)
         for name, properties in tests.items():
             if name.startswith("ava_tests."):
                 self.assertEqual(properties["SKIP_RETURN_CODE"], 77, name)
@@ -769,23 +814,15 @@ class OwnedProcessTests(unittest.TestCase):
             with self.assertRaises(ProcessLookupError, msg="the other monitor survived its peer's failure"):
                 os.kill(int(marker.read_text()), 0)
 
+
 def main() -> int:
-    live = "--live-git-tests" in sys.argv
-    if live:
+    if "--live-git-tests" in sys.argv:
         sys.argv.remove("--live-git-tests")
-    loader = unittest.defaultTestLoader
-    names = loader.getTestCaseNames(BenchmarkDriverTests)
-    live_driver = "test_live_comparison_reuses_private_seed_but_isolates_worktrees"
-    suite = unittest.TestSuite(
-        BenchmarkDriverTests(name) for name in names if (name == live_driver) == live
-    )
-    if not live:
+        suite = live_git_suite()
+    else:
+        loader = unittest.defaultTestLoader
+        suite = loader.loadTestsFromTestCase(BenchmarkDriverTests)
         suite.addTests(loader.loadTestsFromTestCase(OwnedProcessTests))
-    if live:
-        harness.BenchmarkHarnessTests.script = SCRIPT_PATH
-        live_loader = harness.BenchmarkTestLoader(True)
-        live_loader.live_git_tests = True
-        suite.addTests(live_loader.loadTestsFromTestCase(harness.BenchmarkHarnessTests))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     return 1 if not result.wasSuccessful() else 77 if result.skipped else 0
 

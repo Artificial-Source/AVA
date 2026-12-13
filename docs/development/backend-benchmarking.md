@@ -55,7 +55,7 @@ The registered `ava_benchmark.smoke` CTest uses broad reliability ceilings only:
 
 Both `ava_benchmark.smoke` (`TIMEOUT 75`) and `ava_benchmark.process_smoke` (`TIMEOUT 120`) use ordinary parallel CTest scheduling. They gate broad reliability ceilings, not microperformance comparisons, so detailed benchmark measurements should be launched in isolation explicitly. Fixture-specific locks remain limited to tests that share those fixtures.
 
-Comparator fixtures in `ava_tests.benchmark_driver` and `ava_benchmark.process_harness_self_test` are synthetic-only. Live-Git cases run separately as `ava_benchmark.live_git_self_test` (`TIMEOUT 180`) and retain the shared Git-fixture lock. `ava_benchmark.historical_artifact` is optional (`TIMEOUT 15`) and returns skip code 77 when the retained historical M0 artifact is absent.
+Comparator fixtures in `ava_tests.benchmark_driver` and `ava_benchmark.process_harness_self_test` are synthetic-only. `ava_benchmark.live_git_self_test` (`TIMEOUT 180`) checks the private Git object copy first, then runs up to three comparisons at once. Each worker loads its own benchmark module and every case gets fresh worktrees. `ava_benchmark.historical_artifact` is optional (`TIMEOUT 15`) and returns skip code 77 when the retained historical M0 artifact is absent.
 
 On non-Linux hosts, helper timing measurements can still run, but procfs idle process-tree RSS is explicitly unsupported. The macOS repeated-call result is a labeled peak-high-water fallback rather than current RSS; a platform with neither supported behavior reports `unsupported`, which intentionally does not satisfy the required smoke seam.
 

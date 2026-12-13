@@ -697,11 +697,11 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 (harness_root, harness_commit),
             )
             try:
-                # Register serially: worktree creation and sparse configuration both
-                # touch common Git metadata. Each checkout then has its own index.
+                # Git copies the managing clone's sparse patterns into each new
+                # worktree. Register serially; each checkout still has its own index.
+                git("sparse-checkout", "set", "--cone", "src", "cmake", "scripts")
                 for path, revision in worktrees:
                     git("worktree", "add", "--detach", "--no-checkout", str(path), revision)
-                    run_fixture_git(path, "sparse-checkout", "set", "--cone", "src", "cmake", "scripts")
 
                 # Join every checkout before inspecting or removing any worktree,
                 # including when a sibling checkout failed.

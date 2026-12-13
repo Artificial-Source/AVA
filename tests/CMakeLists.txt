@@ -999,8 +999,6 @@ if(Python3_Interpreter_FOUND)
             ${CMAKE_CURRENT_SOURCE_DIR}/backend_benchmark_test.py
             --script ${CMAKE_SOURCE_DIR}/scripts/benchmark-backend.py
             --process-tests)
-  # Live provenance checks still create fresh worktrees for each case, and
-  # can take longer under a parallel CTest run than when run in isolation.
   set_tests_properties(ava_benchmark.process_harness_self_test PROPERTIES
     TIMEOUT 30
     LABELS "benchmark;process;offline;self-test"
@@ -1013,13 +1011,14 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(ava_tests.benchmark_driver PROPERTIES TIMEOUT 30
     LABELS "benchmark;offline;self-test;python"
     ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1;AVA_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
-  set_tests_properties(ava_tests.benchmark_driver ava_benchmark.process_harness_self_test PROPERTIES
-    RESOURCE_LOCK ava_benchmark_git_fixture COST 3)
+  # Synthetic cases have private temporary repositories; only the live
+  # suite checks out the historical commits, also under its own private seed.
+  set_tests_properties(ava_tests.benchmark_driver ava_benchmark.process_harness_self_test PROPERTIES COST 3)
 
   add_test(NAME ava_benchmark.live_git_self_test
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/backend_benchmark_driver_test.py --live-git-tests)
   set_tests_properties(ava_benchmark.live_git_self_test PROPERTIES
-    TIMEOUT 180 RESOURCE_LOCK ava_benchmark_git_fixture COST 30
+    TIMEOUT 180 COST 30
     LABELS "benchmark;offline;self-test;git-heavy;python"
     ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 
