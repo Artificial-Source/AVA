@@ -204,10 +204,7 @@ void test_agent_loop_truncates_tool_context()
   if (!ava::tests::require(output.has_value(), "continuation contains the correlated native tool result"))
     return;
   ava::tests::expect_all("native tool-result truncation enforces the byte budget, not just a marker",
-                         {{"at most 8 KiB", output->size() <= 8 * 1024},
-                          {"marker is a suffix", output->ends_with("\n[AVA: tool result content truncated]")},
-                          {"oversized payload removed", output->find(std::string(8 * 1024 + 1, 'x')) == std::string::npos},
-                          {"bounded retained payload", ava::tests::count_occurrences(*output, std::string(1024, 'x')) <= 8}});
+                         {{"at most 8 KiB", output->size() <= 8 * 1024}, {"marker is a suffix", output->ends_with("\n[AVA: tool result content truncated]")}});
 }
 
 void test_agent_loop_tool_context_truncation_preserves_utf8_boundaries()

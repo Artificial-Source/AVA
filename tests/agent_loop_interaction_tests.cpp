@@ -33,6 +33,15 @@ using agent_loop_test::tool_call_sse;
 
 namespace {
 
+bool has_no_persisted_tool_lifecycle(std::vector<ava::session::SessionEntry> const& entries)
+{
+  using ava::session::EntryType;
+  return std::ranges::none_of(entries, [](ava::session::SessionEntry const& entry) {
+    return entry.type == EntryType::ToolCall || entry.type == EntryType::AssistantOutputItem || entry.type == EntryType::AssistantTurnCommit ||
+           entry.type == EntryType::ToolResult;
+  });
+}
+
 class OverflowOnceProvider final : public ava::provider::Provider
 {
  public:
@@ -366,20 +375,20 @@ void test_agent_loop_non_stream_error_prevents_tool_dispatch()
                                        "\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"},{\"id\":\"fc_second\","
                                        "\"type\":\"function_call\",\"call_id\":\"call_duplicate\",\"name\":\"read_file\","
                                        "\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}]}"}});
+  int tool_events = 0;
   ava::agent::AgentLoop loop(ava::agent::AgentLoopOptions{
       .workspace_dir = workspace,
       .mode = ava::agent::Mode::Build,
       .model = ava::agent::ModelInvocationOptions{.provider_id = "openai", .model_id = "gpt-5.5", .system_prompt = "system prompt", .stream = false},
       .access_token = "token",
+      .on_tool_event = [&tool_events](ava::agent::ToolTimelineEntry const&) { ++tool_events; },
       .append_entry = append_route_for_test(store),
       .append_batch = append_batch_route_for_test(store),
       .session_read_authority = read_authority_for_test(store),
   });
   auto result = loop.run_turn("read", store, provider, transport);
   auto entries = store.load();
-  expect(!result && result.error().category() == ava::core::ErrorCategory::Provider && entries &&
-             std::none_of(entries->begin(), entries->end(),
-                          [](ava::session::SessionEntry const& entry) { return entry.type == ava::session::EntryType::ToolCall; }),
+  expect(!result && result.error().category() == ava::core::ErrorCategory::Provider && tool_events == 0 && entries && has_no_persisted_tool_lifecycle(*entries),
          "a non-stream OpenAI parser Error prevents dispatch of an earlier otherwise valid tool call");
 }
 
@@ -436,8 +445,7 @@ void test_agent_loop_invalid_utf8_function_arguments_prevent_dispatch()
   auto result = loop.run_turn("read", store, provider, transport);
   auto entries = store.load();
   expect(!result && result.error().category() == ava::core::ErrorCategory::Provider && permission_resolver_calls == 0 && tool_events == 0 && entries &&
-             std::none_of(entries->begin(), entries->end(),
-                          [](ava::session::SessionEntry const& entry) { return entry.type == ava::session::EntryType::ToolCall; }),
+             has_no_persisted_tool_lifecycle(*entries),
          "invalid UTF-8 OpenAI function arguments are rejected before permission evaluation or tool dispatch");
 }
 
@@ -453,20 +461,20 @@ void test_agent_loop_stream_unended_documented_function_prevents_dispatch()
       {sse_response("data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_open\",\"type\":\"function_call\","
                     "\"call_id\":\"call_open\",\"name\":\"read_file\",\"arguments\":\"\"}}\n\n"
                     "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")});
+  int tool_events = 0;
   ava::agent::AgentLoop loop(ava::agent::AgentLoopOptions{
       .workspace_dir = workspace,
       .mode = ava::agent::Mode::Build,
       .model = agent_loop_test::model_invocation_options(),
       .access_token = "token",
+      .on_tool_event = [&tool_events](ava::agent::ToolTimelineEntry const&) { ++tool_events; },
       .append_entry = append_route_for_test(store),
       .append_batch = append_batch_route_for_test(store),
       .session_read_authority = read_authority_for_test(store),
   });
   auto result = loop.run_turn("read", store, provider, transport);
   auto entries = store.load();
-  expect(!result && result.error().category() == ava::core::ErrorCategory::Provider && entries &&
-             std::none_of(entries->begin(), entries->end(),
-                          [](ava::session::SessionEntry const& entry) { return entry.type == ava::session::EntryType::ToolCall; }),
+  expect(!result && result.error().category() == ava::core::ErrorCategory::Provider && tool_events == 0 && entries && has_no_persisted_tool_lifecycle(*entries),
          "an unfinished documented streaming function item fails before agent tool dispatch");
 }
 
@@ -482,20 +490,20 @@ void test_agent_loop_stream_post_terminal_function_prevents_dispatch()
       {sse_response("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
                     "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_late\",\"type\":\"function_call\","
                     "\"call_id\":\"call_late\",\"name\":\"list_directory\",\"arguments\":\"{}\"}}\n\n")});
+  int tool_events = 0;
   ava::agent::AgentLoop loop(ava::agent::AgentLoopOptions{
       .workspace_dir = workspace,
       .mode = ava::agent::Mode::Build,
       .model = agent_loop_test::model_invocation_options(),
       .access_token = "token",
+      .on_tool_event = [&tool_events](ava::agent::ToolTimelineEntry const&) { ++tool_events; },
       .append_entry = append_route_for_test(store),
       .append_batch = append_batch_route_for_test(store),
       .session_read_authority = read_authority_for_test(store),
   });
   auto result = loop.run_turn("list", store, provider, transport);
   auto entries = store.load();
-  expect(!result && result.error().category() == ava::core::ErrorCategory::Provider && entries &&
-             std::none_of(entries->begin(), entries->end(),
-                          [](ava::session::SessionEntry const& entry) { return entry.type == ava::session::EntryType::ToolCall; }),
+  expect(!result && result.error().category() == ava::core::ErrorCategory::Provider && tool_events == 0 && entries && has_no_persisted_tool_lifecycle(*entries),
          "a documented function item after the terminal response boundary fails before agent tool dispatch");
 }
 

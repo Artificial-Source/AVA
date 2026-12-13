@@ -6,9 +6,7 @@
 #include "ava/agent/tool_summaries.h"
 #include "ava/tools/file_tools.h"
 #include "ava/session/session_store.h"
-#include "ava/core/mode.h"
 
-#include <filesystem>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -18,11 +16,6 @@ namespace {
 
 using ava::session::EntryType;
 using ava::session::SessionEntry;
-
-ava::tools::ToolContext test_context(std::filesystem::path const& workspace)
-{
-  return ava::tools::ToolContext{.workspace_dir = workspace, .mode = ava::core::Mode::Build, .session_id = "session_todo"};
-}
 
 ava::agent::ProviderToolCall todo_call(std::string_view arguments)
 {
@@ -45,11 +38,8 @@ void test_todowrite_registry_and_success_snapshot()
                                                                                          {"execution mode", meta->metadata.execution_mode == "synchronous"}});
   expect(meta->metadata.schema_json.find("\"name\":\"todowrite\"") != std::string::npos, "todowrite schema advertises the tool name");
 
-  auto const root = create_empty_root("todowrite-success");
-  auto const workspace = root / "workspace";
-  std::filesystem::create_directories(workspace);
   auto result = ava::agent::todowrite_result(
-      test_context(workspace),
+      {},
       todo_call(
           R"({"todos":[{"id":"setup","content":"Prepare workspace","status":"completed"},{"id":"impl","content":"Implement feature","status":"in_progress"},{"id":"verify","content":"Run tests","status":"pending"}]})"));
   expect(result.success && result.result_text.find("\"ok\":true") != std::string::npos &&
@@ -69,10 +59,7 @@ void test_todowrite_registry_and_success_snapshot()
 
 void test_todowrite_validation_bounds()
 {
-  auto const root = create_empty_root("todowrite-validate");
-  auto const workspace = root / "workspace";
-  std::filesystem::create_directories(workspace);
-  auto ctx = test_context(workspace);
+  ava::tools::ToolContext const ctx;
 
   auto unknown = ava::agent::todowrite_result(ctx, todo_call(R"({"todos":[],"extra":true})"));
   expect(!unknown.success && unknown.result_text.find("unknown field") != std::string::npos, "todowrite rejects unknown top-level fields");
