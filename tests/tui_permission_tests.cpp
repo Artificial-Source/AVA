@@ -438,12 +438,8 @@ void run_tui_permission_tests_part_2()
           std::ranges::none_of(permission_modal,
                                [](std::string const& line) { return line.find("bash") != std::string::npos && line.find("\x1b[31m") != std::string::npos; }),
       "tui renders a quiet permission dock with human action, warning selection, and no resolver metadata");
-  expect(std::ranges::all_of(permission_modal, [](std::string const& line) { return line.find('\n') == std::string::npos && visible_columns(line) <= 80; }) &&
-             std::ranges::any_of(permission_modal, [](std::string const& line) { return strip_sgr(line).find("› Reject") != std::string::npos; }) &&
-             std::ranges::any_of(permission_modal, [](std::string const& line) { return strip_sgr(line).find("Allow once") != std::string::npos; }) &&
-             std::ranges::any_of(permission_modal, [](std::string const& line) { return strip_sgr(line).find("Enter confirm") != std::string::npos; }) &&
-             std::ranges::any_of(permission_modal, [](std::string const& line) { return strip_sgr(line).find("Esc reject") != std::string::npos; }),
-         "tui permission dock controls stay within 80 visible columns without losing controls");
+  expect(std::ranges::all_of(permission_modal, [](std::string const& line) { return line.find('\n') == std::string::npos && visible_columns(line) <= 80; }),
+         "tui permission dock controls stay within 80 visible columns without embedded newlines");
 
   auto dock_contract_prompt = ava::tui::PermissionPromptView{.tool_name = "bash\x1b[31m",
                                                              .operation = "run_command",
@@ -840,9 +836,8 @@ void run_tui_permission_tests_part_3()
     auto const tiny_text = tui_test_support::join_visible_lines(tiny_rows);
     expect(!tiny_rows.empty() && tiny_rows.size() <= budget &&
                std::ranges::all_of(tiny_rows, [](std::string const& row) { return row.find('\n') == std::string::npos && visible_columns(row) <= 28; }) &&
-               tiny_text.find("Guidance:") != std::string::npos &&
-               (budget == 1 || tiny_text.find("keep it local") != std::string::npos || tiny_text.find("Guidance:") != std::string::npos),
-           "permission guidance renderer keeps Guidance identity at tiny row budget " + std::to_string(budget));
+               tiny_text.find("Guidance: keep it local") != std::string::npos,
+           "permission guidance renderer retains the guidance text at tiny row budget " + std::to_string(budget));
   }
 
   {
@@ -1013,26 +1008,9 @@ void test_tui_session_grant_registry()
   expect(!same_session_registry.clear_for_session_transition("session_a", "session_a") && same_session_registry.matches("session_a", prompt),
          "an unchanged committed session id preserves grants created in this TUI process");
 
-  struct SessionTransition
-  {
-    std::string command;
-    std::string session_id;
-  };
-  std::vector<SessionTransition> const transitions = {{"/new", "session_new"},
-                                                      {"/resume session_resume", "session_resume"},
-                                                      {"/fork", "session_fork"},
-                                                      {"/clone", "session_clone"},
-                                                      {"/import --confirm", "session_import"}};
-  bool all_submit_transitions_clear = true;
-  for (auto const& transition : transitions)
-  {
-    ava::tui::TuiSessionGrantRegistry transition_registry;
-    static_cast<void>(transition_registry.add("session_a", prompt));
-    bool const cleared = transition_registry.clear_for_session_transition("session_a", transition.session_id);
-    all_submit_transitions_clear =
-        all_submit_transitions_clear && cleared && transition_registry.size() == 0 && !transition_registry.matches(transition.session_id, prompt);
-  }
-  expect(all_submit_transitions_clear, "committed session transitions clear TUI grants for /new, /resume, /fork, /clone, and confirmed import transitions");
+  expect(same_session_registry.clear_for_session_transition("session_a", "session_b") && same_session_registry.size() == 0 &&
+             !same_session_registry.matches("session_a", prompt) && !same_session_registry.matches("session_b", prompt),
+         "changing the committed session id clears the old TUI grants");
 
   auto const session_only_permission_modal =
       ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",

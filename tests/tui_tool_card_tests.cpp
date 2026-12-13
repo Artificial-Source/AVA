@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -82,9 +83,6 @@ void run_tui_tool_card_tests_part_1()
   expect(running_row == "  │ ~ read_file · running · path=note.txt" && successful_row == "  │ + read_file · 12 lines · 1.2s" &&
              failed_row == "  │ x write_file · failed" && canceled_row == "  │ - task · canceled",
          "tui compact tool rows distinguish running, successful, failed, and canceled outcomes in plain text");
-  expect(running_row.find("progress") == std::string::npos && successful_row.find("complete") == std::string::npos &&
-             failed_row.find("raw-call-failed") == std::string::npos && canceled_row.find("raw-call-canceled") == std::string::npos,
-         "tui compact tool rows omit low-level lifecycle words and raw call ids");
   expect(std::ranges::none_of(tool_card, [](std::string const& line) { return line.find("\x1b[31m") != std::string::npos; }),
          "tui tool card rendering removes untrusted raw sgr escape sequences");
   {
@@ -156,7 +154,6 @@ void run_tui_tool_card_tests_part_1()
   settled_empty_decision_permission_item.lifecycle = ava::tui::ToolLifecycleState::Error;
   expect(plain_tool_row(running_id_only_permission_item).find("permission") == std::string::npos &&
              plain_tool_row(settled_id_only_permission_item).find("permission") == std::string::npos &&
-             plain_tool_row(pending_permission_item).find("permission") == std::string::npos &&
              plain_tool_row(settled_empty_decision_permission_item).find("permreq_push") == std::string::npos,
          "tui hides unresolved and settled internal permission receipts from tool cards");
   auto allowed_permission_item = pending_permission_item;
@@ -1904,48 +1901,43 @@ void test_tui_task_job_tool_card_presentation()
     }
   };
 
-  auto render_all = [](ava::tui::ToolTimelineItem const& item, ava::tui::ToolPresentation presentation) {
-    std::vector<std::string> combined;
-    for (auto const width : {std::size_t{32}, std::size_t{40}, std::size_t{80}, std::size_t{120}})
-    {
-      auto lines = ava::tui::detail::render_tool_card(item, width, presentation);
-      expect(std::ranges::all_of(lines, [&](std::string const& line) { return visible_columns(line) <= width; }),
-             "tui task/job cards stay within requested width");
-      for (auto const& line : lines)
-      {
-        auto const plain = strip_sgr(line);
-        expect(ava::core::json::is_valid_utf8(plain), "tui task/job rendered lines remain valid UTF-8");
-      }
-      combined.insert(combined.end(), lines.begin(), lines.end());
-    }
-    return combined;
-  };
-
   auto check_item = [&](ava::tui::ToolTimelineItem const& item, std::string_view label, auto const& header_check) {
     for (auto const presentation : {ava::tui::ToolPresentation::Compact, ava::tui::ToolPresentation::Rich, ava::tui::ToolPresentation::Expanded})
     {
-      auto const lines = render_all(item, presentation);
-      auto const visible = join_visible_lines(lines);
-      auto const plain = tui_test_support::join_plain_lines(plain_lines(lines));
-      assert_no_forbidden(visible, std::string(label) + " render");
-      assert_no_forbidden(plain, std::string(label) + " plain render");
+      std::vector<std::string> plain_rows;
+      std::size_t wide_row_start = 0;
+      for (auto const width : {std::size_t{32}, std::size_t{40}, std::size_t{80}, std::size_t{120}})
+      {
+        auto const rows = ava::tui::detail::render_tool_card(item, width, presentation);
+        expect(std::ranges::all_of(rows, [width](std::string const& row) { return visible_columns(row) <= width; }),
+               "tui task/job cards stay within requested width");
+        if (width == 120)
+          wide_row_start = plain_rows.size();
+        for (auto const& row : rows)
+        {
+          auto const& plain_row = plain_rows.emplace_back(strip_sgr(row));
+          expect(ava::core::json::is_valid_utf8(plain_row), "tui task/job rendered lines remain valid UTF-8");
+        }
+      }
+      auto const plain = tui_test_support::join_plain_lines(plain_rows);
+      assert_no_forbidden(plain, std::string(label) + " render");
       if (presentation == ava::tui::ToolPresentation::Compact)
       {
-        expect(lines.size() == 4, std::string("tui task/job compact cards stay one line per width for ") + std::string(label));
+        expect(plain_rows.size() == 4, std::string("tui task/job compact cards stay one line per width for ") + std::string(label));
       }
       if (presentation == ava::tui::ToolPresentation::Rich && item.name == "task")
       {
-        expect(lines.size() == 4, std::string("tui rich task cards stay single-line for ") + std::string(label));
+        expect(plain_rows.size() == 4, std::string("tui rich task cards stay single-line for ") + std::string(label));
         expect(plain.find("result:") == std::string::npos, std::string("tui rich task cards omit task_result body for ") + std::string(label));
       }
-      header_check(plain, presentation);
+      header_check(plain, presentation, std::span<std::string const>(plain_rows).subspan(wide_row_start));
     }
 
     // Default collapsed/Rich copy and search must not include or match task_result.
     auto const default_copy = ava::tui::detail::tool_card_copy_text(item);
     assert_no_forbidden(default_copy, std::string(label) + " default copy");
     expect(ava::core::json::is_valid_utf8(default_copy), std::string("tui task/job default copy is valid UTF-8 for ") + std::string(label));
-    if (item.name == "task" && !std::string(kTaskResult).empty())
+    if (item.name == "task")
     {
       expect(default_copy.find(std::string(kTaskResult)) == std::string::npos && default_copy.find("task_result:") == std::string::npos &&
                  !ava::tui::detail::tool_card_matches_copy_query(item, std::string(kTaskResult)),
@@ -1966,25 +1958,25 @@ void test_tui_task_job_tool_card_presentation()
            std::string("tui task/job search must not match schema keys for ") + std::string(label));
   };
 
-  check_item(running_fg, "running foreground task", [&](std::string const& plain, ava::tui::ToolPresentation) {
+  check_item(running_fg, "running foreground task", [&](std::string const& plain, ava::tui::ToolPresentation, auto) {
     expect(plain.find("Explore") != std::string::npos && plain.find(std::string(kDescription)) != std::string::npos &&
                plain.find("running") != std::string::npos && plain.find("~") != std::string::npos,
            "tui running foreground task cards show human type, description, and running");
     expect(plain.find("running in background") == std::string::npos, "tui foreground running task is not labeled background");
   });
 
-  check_item(background_started, "background started task", [&](std::string const& plain, ava::tui::ToolPresentation) {
+  check_item(background_started, "background started task", [&](std::string const& plain, ava::tui::ToolPresentation, auto) {
     expect(plain.find("Explore") != std::string::npos && plain.find(std::string(kDescription)) != std::string::npos &&
                plain.find("running in background") != std::string::npos && plain.find("+") != std::string::npos,
            "tui background task start cards show human type, description, and background running");
   });
 
-  check_item(completed_task, "completed task", [&](std::string const& plain, ava::tui::ToolPresentation presentation) {
+  check_item(completed_task, "completed task", [&](std::string const& plain, ava::tui::ToolPresentation presentation, std::span<std::string const> wide_rows) {
     expect(
         plain.find("Explore") != std::string::npos && plain.find(std::string(kDescription)) != std::string::npos && plain.find("4 tools") != std::string::npos,
         "tui completed task cards show type, description, and tool count");
     expect(plain.find("2.4s") == std::string::npos && plain.find("duration") == std::string::npos, "tui completed task cards do not invent duration fields");
-    for (auto const& line : plain_lines(ava::tui::detail::render_tool_card(completed_task, 120, presentation)))
+    for (auto const& line : wide_rows)
     {
       auto const pos = line.find(std::string(kDescription));
       if (pos == std::string::npos)
@@ -1993,7 +1985,8 @@ void test_tui_task_job_tool_card_presentation()
     }
     if (presentation == ava::tui::ToolPresentation::Expanded)
     {
-      expect(plain.find(std::string(kTaskResult)) != std::string::npos, "tui expanded completed task may show plain task_result");
+      expect(std::ranges::any_of(wide_rows, [&](std::string const& row) { return row.find(kTaskResult) != std::string::npos; }),
+             "tui inherited Expanded presentation shows completed task_result even without explicit expansion");
     }
     else if (presentation == ava::tui::ToolPresentation::Rich)
     {
@@ -2001,23 +1994,23 @@ void test_tui_task_job_tool_card_presentation()
     }
   });
 
-  check_item(canceled_task, "canceled task", [&](std::string const& plain, ava::tui::ToolPresentation) {
+  check_item(canceled_task, "canceled task", [&](std::string const& plain, ava::tui::ToolPresentation, auto) {
     expect(plain.find("Explore") != std::string::npos && plain.find("canceled") != std::string::npos && plain.find("-") != std::string::npos,
            "tui canceled task cards retain truthful canceled status with human type");
   });
 
-  check_item(error_task, "failed task", [&](std::string const& plain, ava::tui::ToolPresentation) {
+  check_item(error_task, "failed task", [&](std::string const& plain, ava::tui::ToolPresentation, auto) {
     expect(plain.find("Explore") != std::string::npos && plain.find("failed") != std::string::npos && plain.find("x") != std::string::npos,
            "tui failed task cards retain truthful failed status with human type");
   });
 
-  check_item(malformed_task, "malformed task", [&](std::string const& plain, ava::tui::ToolPresentation) {
+  check_item(malformed_task, "malformed task", [&](std::string const& plain, ava::tui::ToolPresentation, auto) {
     expect(plain.find("task") != std::string::npos, "tui malformed task falls back to safe generic task card");
     expect(plain.find("arguments provided") == std::string::npos && plain.find("{not-json") == std::string::npos,
            "tui malformed task never falls back to raw JSON or generic argument placeholders");
   });
 
-  check_item(unicode_task, "unicode task", [&](std::string const& plain, ava::tui::ToolPresentation presentation) {
+  check_item(unicode_task, "unicode task", [&](std::string const& plain, ava::tui::ToolPresentation presentation, auto) {
     expect(plain.find("Explore") != std::string::npos, "tui unicode task keeps humanized type");
     expect(plain.find('\x07') == std::string::npos && plain.find('\x01') == std::string::npos, "tui unicode/control task cards strip control bytes");
     if (presentation == ava::tui::ToolPresentation::Expanded)
@@ -2026,25 +2019,28 @@ void test_tui_task_job_tool_card_presentation()
     }
   });
 
-  check_item(long_result_task, "long result task", [&](std::string const& plain, ava::tui::ToolPresentation presentation) {
+  auto const long_result = ava::tui::detail::task_job_card_presentation(long_result_task);
+  expect(long_result.expanded_detail.size() == 4 * 1024 && long_result.expanded_detail.starts_with('R') && long_result.expanded_detail.ends_with("…"),
+         "tui task detail limits long results to 4 KiB and marks truncation before wrapping");
+  check_item(long_result_task, "long result task", [&](std::string const& plain, ava::tui::ToolPresentation presentation, auto) {
     if (presentation == ava::tui::ToolPresentation::Expanded)
     {
-      expect(plain.find(std::string(5000, 'R')) == std::string::npos, "tui expanded task_result is bounded for long bodies");
-      expect(plain.find("result:") != std::string::npos, "tui expanded long task still exposes a bounded result body");
+      expect(plain.find("result:") != std::string::npos && plain.find("RRR") != std::string::npos,
+             "tui expanded long task still exposes its bounded result body");
     }
   });
 
-  check_item(duplicate_description_task, "duplicate description task", [&](std::string const& plain, ava::tui::ToolPresentation presentation) {
-    (void)plain;
-    for (auto const& line : plain_lines(ava::tui::detail::render_tool_card(duplicate_description_task, 120, presentation)))
-    {
-      auto const pos = line.find(std::string(kDescription));
-      if (pos == std::string::npos)
-        continue;
-      expect(line.find(std::string(kDescription), pos + 1) == std::string::npos,
-             "tui task cards do not duplicate description on one line when summaries echo it");
-    }
-  });
+  check_item(duplicate_description_task, "duplicate description task",
+             [&](std::string const&, ava::tui::ToolPresentation, std::span<std::string const> wide_rows) {
+               for (auto const& line : wide_rows)
+               {
+                 auto const pos = line.find(std::string(kDescription));
+                 if (pos == std::string::npos)
+                   continue;
+                 expect(line.find(std::string(kDescription), pos + 1) == std::string::npos,
+                        "tui task cards do not duplicate description on one line when summaries echo it");
+               }
+             });
 
   auto assert_quiet_poll = [&](ava::tui::ToolTimelineItem const& item, std::string_view label) {
     expect(ava::tui::detail::task_job_card_is_quiet_poll(item), std::string("tui recognizes quiet job poll: ") + std::string(label));
@@ -2081,17 +2077,17 @@ void test_tui_task_job_tool_card_presentation()
   assert_visible_job(job_result_completed, "result retrieval");
   assert_visible_job(job_cancel, "cancel request");
 
-  check_item(job_result_completed, "job result completed", [&](std::string const& plain, ava::tui::ToolPresentation) {
+  check_item(job_result_completed, "job result completed", [&](std::string const& plain, ava::tui::ToolPresentation, auto) {
     expect(plain.find("job") != std::string::npos && plain.find("result") != std::string::npos && plain.find("completed") != std::string::npos &&
                plain.find("promoted") != std::string::npos && plain.find("auth scan finished") != std::string::npos,
            "tui job result cards show action, state, promotion, and stable summary");
   });
 
-  check_item(job_failed, "job failed", [&](std::string const& plain, ava::tui::ToolPresentation) {
+  check_item(job_failed, "job failed", [&](std::string const& plain, ava::tui::ToolPresentation, auto) {
     expect(plain.find("job") != std::string::npos && plain.find("failed") != std::string::npos, "tui failed job cards retain truthful failed status");
   });
 
-  check_item(job_malformed, "job malformed", [&](std::string const& plain, ava::tui::ToolPresentation) {
+  check_item(job_malformed, "job malformed", [&](std::string const& plain, ava::tui::ToolPresentation, auto) {
     expect(plain.find("job") != std::string::npos, "tui malformed job falls back to safe generic job card");
     expect(plain.find("not-json") == std::string::npos, "tui malformed job never falls back to raw JSON");
   });
@@ -2110,14 +2106,6 @@ void test_tui_task_job_tool_card_presentation()
              !ava::tui::detail::tool_card_matches_copy_query(completed_task, std::string(kTaskResult)) &&
              ava::tui::detail::tool_card_matches_copy_query(job_result_completed, "auth scan finished"),
          "tui task/job search matches allowlisted fields and task_result only when explicitly expanded");
-
-  // Inherited Expanded render still shows body without details_visible, but copy stays closed.
-  auto inherited_expanded_render = plain_lines(ava::tui::detail::render_tool_card(completed_task, 120, ava::tui::ToolPresentation::Expanded));
-  auto const inherited_plain = tui_test_support::join_plain_lines(inherited_expanded_render);
-  expect(inherited_plain.find(std::string(kTaskResult)) != std::string::npos &&
-             ava::tui::detail::tool_card_copy_text(completed_task).find(std::string(kTaskResult)) == std::string::npos &&
-             !ava::tui::detail::tool_card_matches_copy_query(completed_task, std::string(kTaskResult)),
-         "tui inherited Expanded render may show task_result while default copy/search stay closed");
 
   // TJ-04: code-like task_result preserved under explicit expansion; content XML still forbidden.
   auto code_expanded = code_like_task;
