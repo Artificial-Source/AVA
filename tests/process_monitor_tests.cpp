@@ -400,17 +400,25 @@ void test_snapshot_lifetime_and_descriptor_churn()
   auto public_snapshot = supervisor.snapshot();
   auto monitor = SupervisorTestAccess::monitor_snapshot(supervisor);
   bool settled_once = public_snapshot.records.size() == 1 && public_snapshot.records.front().settlement_count == 1;
-  ava::tests::expect_all("an in-flight snapshot owns descriptors across finalization/churn and ignores stale readiness",
+  ava::tests::expect_all("an in-flight snapshot releases descriptors after finalization and churn",
                          {{"child launched", child.has_value()},
                           {"monitor frozen", frozen},
                           {"finalized before churn", finalized_before_churn},
                           {"one shutdown settlement", shutdown.settled_count == 1},
                           {"settled once", settled_once},
                           {"no invalid descriptor events", monitor.counters.pollnval_events == 0},
-                          {"stale event ignored", monitor.counters.stale_events >= 1},
                           {"no watches", monitor.counters.current_watches == 0},
                           {"no wake descriptors", monitor.counters.current_wake_descriptors == 0},
-                          {"no monitor threads", monitor.counters.current_monitor_threads == 0}});
+                          {"no monitor threads", monitor.counters.current_monitor_threads == 0},
+                          {"no pidfd resource failures", monitor.counters.pidfd_resource_failures == 0},
+                          {"no other pidfd failures", monitor.counters.pidfd_other_failures == 0}});
+
+  if (monitor.counters.pidfd_successes > 0)
+    expect(monitor.counters.stale_events >= 1, "the in-flight pidfd snapshot ignores stale readiness after finalization and churn");
+  else if (monitor.counters.pidfd_unavailable_failures + monitor.counters.pidfd_denied_failures > 0)
+    ava::tests::request_skip("stale pidfd readiness across descriptor churn", "pidfd_open unavailable or denied for the fixture");
+  else
+    expect(false, "the descriptor-churn fixture acquires a pidfd or observes an unavailable or denied backend");
 }
 
 }  // namespace

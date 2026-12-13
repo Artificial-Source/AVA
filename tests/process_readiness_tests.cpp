@@ -639,10 +639,14 @@ void test_completion_creation_races_repeat()
 void test_completion_descriptor_hygiene_and_bounds()
 {
   auto application = application_owner();
-  auto baseline = descriptor_count();
-  bool later_exec_clean = false;
-  bool no_per_wait_growth = false;
-  bool no_record_growth = false;
+  auto const baseline = descriptor_count();
+  auto const expect_descriptor_growth = [](std::optional<std::size_t> before, std::optional<std::size_t> after, std::uint64_t growth,
+                                           std::string const& message) {
+    if (before && after)
+      ava::tests::expect_eq(*after, *before + growth, message);
+    else
+      ava::tests::request_skip(message, "/proc/self/fd census unavailable");
+  };
   {
     ava::process::Supervisor supervisor;
     SupervisorFallback fallback(supervisor);
@@ -660,15 +664,17 @@ void test_completion_descriptor_hygiene_and_bounds()
       repeats = repeats && repeated && repeated->deadline_expired;
     }
     auto after_repeats = descriptor_count();
-    no_per_wait_growth =
-        !before_channel || !after_channel || !after_repeats || (*after_channel == *before_channel + 2 && *after_repeats == *after_channel && repeats);
+    expect(repeats, "the initial and all repeated waits on a gated child reach their deadlines");
+    expect_descriptor_growth(before_channel, after_channel, 2, "the first activity wait creates one completion channel");
+    expect_descriptor_growth(after_channel, after_repeats, 0, "repeated activity waits reuse the completion channel");
 
     auto checker = spawn_fake(supervisor, application, "check-only-standard-fds", ava::process::StreamModeV1::Discard, ava::process::StreamModeV1::Capture,
                               ava::process::StreamModeV1::Discard);
     std::string checker_text;
-    later_exec_clean = checker && checker->standard_output && read_until(*checker->standard_output, checker_text, "CLEAN\n", ava::tests::now_plus_seconds(2s));
+    bool const later_exec_clean =
+        checker && checker->standard_output && read_until(*checker->standard_output, checker_text, "CLEAN\n", ava::tests::now_plus_seconds(2s));
     auto checker_status = checker ? wait_status(supervisor, checker->handle) : std::nullopt;
-    later_exec_clean = later_exec_clean && checker_status && checker_status->exit_code == 0;
+    expect(later_exec_clean && checker_status && checker_status->exit_code == 0, "completion descriptors do not leak across exec");
     if (checker)
     {
       checker->handle = ava::process::ProcessHandle{};
@@ -699,14 +705,11 @@ void test_completion_descriptor_hygiene_and_bounds()
     static_cast<void>(ava::process::testing::SupervisorTestAccess::wait_for_monitor_cycle(supervisor, cycle, ava::tests::now_plus_seconds(1s)));
     auto monitor = ava::process::testing::SupervisorTestAccess::monitor_snapshot(supervisor);
     auto after_records = descriptor_count();
-    no_record_growth = !baseline || !after_records ||
-                       (*after_records == *baseline + monitor.counters.current_wake_descriptors && monitor.counters.current_watches == 0 && records_ok);
+    expect(records_ok, "the gated child and all subsequent records complete");
+    expect(monitor.counters.current_watches == 0, "completed records leave no monitor watches");
+    expect_descriptor_growth(baseline, after_records, monitor.counters.current_wake_descriptors, "completed records leave only the monitor wake descriptors");
   }
-  auto after_supervisor = descriptor_count();
-  bool const teardown_clean = !baseline || !after_supervisor || *baseline == *after_supervisor;
-
-  expect(later_exec_clean && no_per_wait_growth && no_record_growth && teardown_clean,
-         "completion channels are CLOEXEC, created once per used handle, and released across repeated waits, records, and supervisor teardown");
+  expect_descriptor_growth(baseline, descriptor_count(), 0, "supervisor teardown restores the descriptor baseline");
 }
 
 void test_public_header_has_no_native_identity_accessor()
