@@ -10,11 +10,13 @@
 #include "ava/provider/catalog.h"
 #include "ava/core/error.h"
 
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 #include <fcntl.h>
@@ -410,14 +412,21 @@ void test_filesystem_authority()
     std::filesystem::remove(paths.providers_file, ec);
   }
 
-  // Wrong owner when safely testable (requires privilege to chown).
+   // Keep the fixture readable so a failed open cannot stand in for the owner check.
   {
-    ava::tests::write_test_file(paths.providers_file, body, 0600);
-    auto const foreign_uid = ::geteuid() == 0 ? 65534 : static_cast<uid_t>(-1);
-    if (::geteuid() == 0 && foreign_uid != static_cast<uid_t>(-1) && ::chown(paths.providers_file.c_str(), foreign_uid, static_cast<gid_t>(-1)) == 0)
+    ava::tests::write_test_file(paths.providers_file, body, 0644);
+    uid_t const foreign_uid = ::geteuid() == 65534 ? 0 : 65534;
+    if (::chown(paths.providers_file.c_str(), foreign_uid, static_cast<gid_t>(-1)) == 0)
     {
-      auto loaded = ava::config::load_user_provider_definitions(paths);
-      expect(!loaded, "wrong-owner providers.json is rejected");
+      auto const loaded = ava::config::load_user_provider_definitions(paths);
+      expect(!loaded && loaded.error().category() == ava::core::ErrorCategory::PermissionDenied &&
+                 error_mentions(loaded.error(), "owned by the effective user") && error_has_path_context(loaded.error()),
+             "readable providers.json with the wrong owner is rejected specifically for ownership");
+    }
+    else
+    {
+      int const error = errno;
+      ava::tests::request_skip("wrong-owner providers.json", "cannot change fixture ownership: " + std::error_code(error, std::generic_category()).message());
     }
     std::filesystem::remove(paths.providers_file);
   }

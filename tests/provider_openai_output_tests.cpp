@@ -15,9 +15,11 @@
 #include "ava/core/result.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -306,19 +308,27 @@ void test_v4_ordered_turn_persistence_replay_and_openai_serialization()
                                          .reasoning = std::nullopt,
                                          .system_prompt_cache_ttl = ""},
                                         "token");
-  auto const body = request ? request->body : std::string{};
+  std::string_view const body = request ? std::string_view(request->body) : std::string_view{};
   auto const commentary = body.find(R"({"type":"message","id":"msg_v4_commentary")");
   auto const first_function = body.find(R"({"type":"function_call","id":"fc_v4_0","call_id":"call_v4_0")");
   auto const second_function = body.find(R"({"type":"function_call","id":"fc_v4_1","call_id":"call_v4_1")");
   auto const final = body.find(R"({"type":"message","id":"msg_v4_final")");
-  auto const first_output = body.find(R"({"type":"function_call_output","call_id":"call_v4_0")");
-  auto const second_output = body.find(R"({"type":"function_call_output","call_id":"call_v4_1")");
-  expect(request && body.find(R"({"id":"rs_v4_0","type":"reasoning")") != std::string::npos && commentary != std::string::npos &&
-             first_function != std::string::npos && second_function != std::string::npos &&
-             body.find(R"({"id":"rs_v4_1","type":"reasoning")") != std::string::npos && final != std::string::npos &&
-             body.find(R"("phase":"commentary")") != std::string::npos && body.find(R"("phase":"final_answer")") != std::string::npos &&
-             commentary < first_function && first_function < second_function && second_function < final && first_output < second_output,
-         "OpenAI replay serializes exact ordered reasoning, commentary/final message IDs and phases, function IDs, and logical result order");
+  expect(request && body.find(R"({"id":"rs_v4_0","type":"reasoning")") != std::string_view::npos && commentary != std::string_view::npos &&
+             first_function != std::string_view::npos && second_function != std::string_view::npos &&
+             body.find(R"({"id":"rs_v4_1","type":"reasoning")") != std::string_view::npos && final != std::string_view::npos &&
+             body.find(R"("phase":"commentary")") != std::string_view::npos && body.find(R"("phase":"final_answer")") != std::string_view::npos &&
+             commentary < first_function && first_function < second_function && second_function < final,
+         "OpenAI replay serializes exact ordered reasoning, commentary/final message IDs and phases, and function IDs");
+
+  auto const input_items = ava::core::json::strict_objects_in_array_field(body, "input");
+  auto const is_tool_output = [](auto const& item) { return ava::core::json::string_field(item, "type") == "function_call_output"; };
+  constexpr std::array expected_outputs{std::pair{"call_v4_0", "first result"}, std::pair{"call_v4_1", "second result"}};
+  expect(input_items && std::ranges::equal(*input_items | std::views::filter(is_tool_output), expected_outputs,
+                                           [](auto const& item, auto const& expected) {
+                                             return ava::core::json::string_field(item, "call_id") == expected.first &&
+                                                    ava::core::json::string_field(item, "output") == expected.second;
+                                           }),
+         "OpenAI replay sends exactly one output for each call, with its own payload, in logical call order");
 
   std::string const long_message_id(80, 'x');
   ava::provider::ChatMessage terminal_text_only{.role = "assistant",

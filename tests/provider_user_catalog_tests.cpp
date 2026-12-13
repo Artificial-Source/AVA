@@ -12,7 +12,9 @@
 #include "ava/provider/catalog.h"
 #include "ava/provider/openai_provider.h"
 #include "ava/provider/provider.h"
+#include "ava/core/error.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -67,7 +69,7 @@ std::string providers_json_three_protocols()
       "protocol": "openai_chat_completions",
       "base_url": "http://127.0.0.1:11434",
       "auth": "api_key",
-      "api_key_env": "LOCAL_CHAT_API_KEY",
+      "api_key_env": "AVA_TEST_LOCAL_CHAT_KEY",
       "compatibility": {"include_stream_usage": true}
     },
     {
@@ -145,7 +147,7 @@ void test_catalog_activates_three_protocols_and_auth_none()
          "user providers are registered as runtime factories");
   expect((*catalog)->provider_auth_is_none("local-anthropic") && !(*catalog)->provider_auth_is_none("local-chat"),
          "auth:none is exposed on the catalog descriptor");
-  expect((*catalog)->provider_api_key_env("local-chat") == "LOCAL_CHAT_API_KEY", "api_key_env is retained on the descriptor");
+  expect((*catalog)->provider_api_key_env("local-chat") == "AVA_TEST_LOCAL_CHAT_KEY", "api_key_env is retained on the descriptor");
 
   auto chat = (*catalog)->create("local-chat");
   expect(chat.has_value(), "chat factory creates");
@@ -204,21 +206,27 @@ void test_user_api_key_precedence_and_isolation()
       paths, ava::config::ProviderCredential{
                  .provider_id = "local-chat", .access_token = "stored-chat-key", .credential_type = "api_key", .account_id = "", .source = "test"});
   expect(stored.has_value(), "stored user provider API key writes auth.json");
-  ScopedEnvVar configured_key("LOCAL_CHAT_API_KEY", "env-chat-key");
-  ScopedEnvVar generic_key("LOCAL_OPENAI_API_KEY", "wrong-generic-env");
+  ScopedEnvVar configured_key("AVA_TEST_LOCAL_CHAT_KEY", "env-chat-key");
+  ScopedEnvVar derived_key("LOCAL_CHAT_API_KEY", "wrong-derived-env");
+  ScopedEnvVar other_provider_key("LOCAL_OPENAI_API_KEY", "wrong-other-provider-env");
   NullTransport transport;
   auto prepared = ava::app::prepare_runtime_credentials(paths, "local-chat", {}, transport, "test", *catalog);
   expect(prepared && prepared->access_token == "stored-chat-key" && prepared->credential_type == "api_key",
          "stored provider-scoped API key wins over configured env");
 
   std::error_code ec;
-  std::filesystem::remove(paths.auth_file, ec);
+  if (!ava::tests::require(std::filesystem::remove(paths.auth_file, ec) && !ec, "remove stored credential before testing environment lookup"))
+    return;
   prepared = ava::app::prepare_runtime_credentials(paths, "local-chat", {}, transport, "test", *catalog);
-  expect(prepared && prepared->access_token == "env-chat-key", "configured api_key_env is used when stored key is absent");
+  expect(prepared && prepared->access_token == "env-chat-key" && prepared->credential_type == "api_key",
+         "configured api_key_env wins over the derived env when the stored key is absent");
 
-  ScopedEnvVar absent_configured_key("LOCAL_CHAT_API_KEY", std::nullopt);
+  ScopedEnvVar absent_configured_key("AVA_TEST_LOCAL_CHAT_KEY", std::nullopt);
   prepared = ava::app::prepare_runtime_credentials(paths, "local-chat", {}, transport, "test", *catalog);
-  expect(!prepared, "missing stored key and configured env fails closed without falling back to generic env names");
+  expect(!prepared && prepared.error().category() == ava::core::ErrorCategory::InvalidArgument &&
+             std::ranges::any_of(prepared.error().context(),
+                                 [](auto const& context) { return context.key == "api_key_env" && context.value == "AVA_TEST_LOCAL_CHAT_KEY"; }),
+         "missing configured env fails closed and names the required variable without falling back to other keys");
 
   prepared = ava::app::prepare_runtime_credentials(paths, "local-anthropic", {}, transport, "test", *catalog);
   expect(prepared && prepared->credential_type == "none" && prepared->access_token.empty(),

@@ -437,6 +437,7 @@ set(AVA_TEST_SUITES
   provider_openai
   provider_anthropic
   provider_gemini
+  provider_smoke_boundary
   provider_live_smoke
   agent_loop_resilience
   agent_loop

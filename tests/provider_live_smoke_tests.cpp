@@ -3,10 +3,11 @@
 #include "ava/http/curl_transport.h"
 #include "ava/process/scope.h"
 #include "ava/process/supervisor.h"
+#include "ava/agent/assistant_turn.h"
 #include "ava/provider/registry.h"
+#include "ava/core/string_utils.h"
 
 #include <cstdlib>
-#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -14,6 +15,8 @@
 #include <vector>
 
 namespace {
+
+constexpr char kSmokeAnswer[] = "ava-live-smoke";
 
 bool env_enabled(std::string_view name)
 {
@@ -126,6 +129,24 @@ std::vector<LiveSmokeCase> configured_live_smokes()
   return cases;
 }
 
+ // Return only fixed diagnostics: do not log provider payloads, even on failure.
+std::optional<std::string_view> smoke_response_problem(ava::provider::Provider const& provider, ava::http::HttpResponse const& response)
+{
+  auto const events = provider.parse_response(response, false);
+  if (!events)
+    return "response could not be parsed";
+  auto const turn = ava::agent::parse_assistant_turn(*events, {});
+  if (!turn)
+    return "response did not form a valid assistant turn";
+  if (turn->finish_reason != ava::provider::ProviderFinishReason::Completed)
+    return "assistant turn did not finish successfully";
+  if (!turn->tool_calls.empty())
+    return "assistant turn unexpectedly called a tool";
+  if (ava::core::trim_view(turn->text) != kSmokeAnswer)
+    return "assistant answer did not match the smoke marker";
+  return std::nullopt;
+}
+
 void run_live_smoke_case(ava::provider::ProviderRegistry& registry, ava::http::Transport& transport, LiveSmokeCase const& smoke)
 {
   auto provider = registry.create(smoke.provider_id);
@@ -137,7 +158,7 @@ void run_live_smoke_case(ava::provider::ProviderRegistry& registry, ava::http::T
       ava::provider::ProviderRequest{.provider_id = smoke.provider_id,
                                      .model_id = smoke.model_id,
                                      .system_prompt = "You are a live smoke test endpoint verifier.",
-                                     .messages = {ava::provider::ChatMessage{.role = "user", .content = "Reply with exactly: ava-live-smoke"}},
+                                     .messages = {ava::provider::ChatMessage{.role = "user", .content = std::string("Reply with exactly: ") + kSmokeAnswer}},
                                      .tools_json = {},
                                      .stream = false,
                                      .max_output_tokens = 512},
@@ -151,34 +172,44 @@ void run_live_smoke_case(ava::provider::ProviderRegistry& registry, ava::http::T
   if (!response)
     return;
 
-  auto events = (*provider)->parse_response(*response, false);
-  expect(events.has_value(), smoke.label + " live smoke response parses");
-  if (!events)
-    return;
-
-  bool saw_text = false;
-  bool saw_done = false;
-  std::string stop_reason;
-  std::size_t reasoning_events = 0;
-  for (auto const& event : *events)
-  {
-    saw_text = saw_text || (event.type == ava::provider::StreamEventType::TextDelta && !event.text.empty());
-    reasoning_events += event.type == ava::provider::StreamEventType::ReasoningDelta ? 1U : 0U;
-    if (event.type == ava::provider::StreamEventType::Done)
-    {
-      saw_done = true;
-      stop_reason = event.finish_reason ? std::string(ava::provider::to_string(*event.finish_reason)) : std::string{};
-    }
-  }
-  if (!saw_text || !saw_done)
-  {
-    std::cerr << smoke.label << " live smoke diagnostic: saw_text=" << (saw_text ? "true" : "false") << " saw_done=" << (saw_done ? "true" : "false")
-              << " stop_reason=" << stop_reason << " reasoning_events=" << reasoning_events << '\n';
-  }
-  expect(saw_text && saw_done, smoke.label + " live smoke produces text and a terminal done event");
+  auto const problem = smoke_response_problem(**provider, *response);
+  expect(!problem, smoke.label + " live smoke: " + std::string(problem.value_or("completed with the requested answer")));
 }
 
 }  // namespace
+
+void run_provider_smoke_boundary_tests()
+{
+  auto registry = ava::provider::builtin_provider_registry();
+  auto gemini = registry.create("gemini");
+  if (!ava::tests::require(gemini && *gemini, "create the builtin Gemini provider for offline smoke response fixtures"))
+    return;
+
+  struct Fixture
+  {
+    char const* label;
+    char const* body;
+    bool accepted;
+  };
+  constexpr Fixture fixtures[] = {
+      {"completed visible answer after reasoning",
+       R"({"candidates":[{"content":{"parts":[{"text":"internal","thought":true},{"text":" ava-live-smoke\n"}]},"finishReason":"STOP"}]})", true},
+      {"extra answer text", R"({"candidates":[{"content":{"parts":[{"text":"Here is ava-live-smoke"}]},"finishReason":"STOP"}]})", false},
+      {"marker only in reasoning", R"({"candidates":[{"content":{"parts":[{"text":"ava-live-smoke","thought":true}]},"finishReason":"STOP"}]})", false},
+      {"refusal despite visible marker", R"({"candidates":[{"content":{"parts":[{"text":"ava-live-smoke"}]},"finishReason":"SAFETY"}]})", false},
+      {"missing finish reason", R"({"candidates":[{"content":{"parts":[{"text":"ava-live-smoke"}]}}]})", false},
+      {"truncated despite visible marker", R"({"candidates":[{"content":{"parts":[{"text":"ava-live-smoke"}]},"finishReason":"MAX_TOKENS"}]})", false},
+      {"answer with unrequested tool call",
+       R"({"candidates":[{"content":{"parts":[{"text":"ava-live-smoke"},{"functionCall":{"id":"call_1","name":"read_file","args":{"path":"README.md"}}}]},"finishReason":"STOP"}]})",
+       false},
+  };
+  for (auto const& fixture : fixtures)
+  {
+    auto const problem = smoke_response_problem(**gemini, {.status_code = 200, .headers = {}, .body = fixture.body});
+    bool const accepted = !problem;
+    expect(accepted == fixture.accepted, std::string("Gemini buffered smoke: ") + fixture.label + ": " + std::string(problem.value_or("accepted")));
+  }
+}
 
 void run_provider_live_smoke_tests()
 {
