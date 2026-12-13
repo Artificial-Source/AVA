@@ -195,6 +195,22 @@ def run_fixture_git(
     return completed.stdout.strip()
 
 
+LIVE_BEFORE_COMMIT = "13fb0cef5925368fa12f8bcf693235281bce099f"
+LIVE_AFTER_COMMIT = "2a30f40ec562b49915c3b09369cf4e6897de3d4d"
+
+
+def live_comparison_revisions(source_repository: pathlib.Path) -> dict[str, int]:
+    """Pin the harness first, followed by the two historical Plugin commits."""
+    revisions = run_fixture_git(
+        source_repository, "rev-list", "--timestamp", "--no-walk=unsorted",
+        "HEAD", LIVE_BEFORE_COMMIT, LIVE_AFTER_COMMIT, "--",
+    )
+    return {
+        revision: int(timestamp)
+        for timestamp, revision in (line.split() for line in revisions.splitlines())
+    }
+
+
 def _clone_comparison_seed(source: pathlib.Path, seed: pathlib.Path) -> None:
     common_dir = source / run_fixture_git(source, "rev-parse", "--git-common-dir")
     objects = common_dir / "objects"
@@ -253,7 +269,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
             cls.addClassCleanup(delattr, cls, "_comparison_commits")
         return cls._comparison_seed
 
-    def _comparison_commit_provenance(self, revision: str):
+    def _comparison_commit_json(self, revision: str) -> str:
         # Only these fields depend solely on committed objects. Give every
         # mutation test its own copy; live requalification still regenerates
         # everything from the individual worktrees, never from this cache.
@@ -268,7 +284,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                     self._comparison_seed, revision
                 ),
             })
-        return self.module.json.loads(self._comparison_commits[revision])
+        return self._comparison_commits[revision]
 
     def setUp(self) -> None:
         # Most comparator unit tests use synthetic paths; dedicated requalification
@@ -664,22 +680,18 @@ class BenchmarkHarnessTests(unittest.TestCase):
         read only; all worktrees and their Git metadata are removed on exit.
         """
         source_repository = pathlib.Path(self.script).resolve().parents[1]
-        before_commit = "13fb0cef5925368fa12f8bcf693235281bce099f"
-        after_commit = "2a30f40ec562b49915c3b09369cf4e6897de3d4d"
+        before_commit = LIVE_BEFORE_COMMIT
+        after_commit = LIVE_AFTER_COMMIT
 
         # Worktree registration writes to the managing repository's .git directory.
         # Each test gets its own registry and worktrees so destructive provenance
         # checks cannot affect another test or the read-only source checkout.
         # The private class-owned seed copies objects without linking to the source;
         # per-test clones may safely borrow objects from that seed until class cleanup.
-        revisions = run_fixture_git(
-            source_repository, "rev-list", "--timestamp", "--no-walk=unsorted",
-            "HEAD", before_commit, after_commit, "--",
+        commit_times = (
+            self._live_revisions if hasattr(self, "_live_revisions")
+            else live_comparison_revisions(source_repository)
         )
-        commit_times = {
-            revision: int(timestamp)
-            for timestamp, revision in (line.split() for line in revisions.splitlines())
-        }
         harness_commit = next(iter(commit_times))  # --no-walk=unsorted preserves argument order.
         seed = self.comparison_fixture_seed(source_repository)
         with benchmark_temporary_directory() as temporary:
@@ -717,8 +729,8 @@ class BenchmarkHarnessTests(unittest.TestCase):
                         for path, revision in worktrees
                     ]
                     before, after = self.comparison_documents()
-                    before["provenance"].update(self._comparison_commit_provenance(before_commit))
-                    after["provenance"].update(self._comparison_commit_provenance(after_commit))
+                    before["provenance"].update(self.module.json.loads(self._comparison_commit_json(before_commit)))
+                    after["provenance"].update(self.module.json.loads(self._comparison_commit_json(after_commit)))
                     for checkout in checkouts:
                         checkout.result()
 
@@ -1398,13 +1410,11 @@ class BenchmarkHarnessTests(unittest.TestCase):
 
     def test_process_exact_plugin_pair_has_isolated_family_and_changed_shared_scopes(self) -> None:
         repository = pathlib.Path(self.script).resolve().parents[1]
-        before_revision = "13fb0cef5925368fa12f8bcf693235281bce099f"
-        after_revision = "2a30f40ec562b49915c3b09369cf4e6897de3d4d"
         before_scopes, before_shared = self.module.process_source_scope_identities(
-            repository, before_revision
+            repository, LIVE_BEFORE_COMMIT
         )
         after_scopes, after_shared = self.module.process_source_scope_identities(
-            repository, after_revision
+            repository, LIVE_AFTER_COMMIT
         )
         changed_families = [
             family

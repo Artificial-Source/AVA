@@ -7,6 +7,7 @@ import concurrent.futures
 import hashlib
 import io
 import json
+import multiprocessing
 import os
 import pathlib
 import re
@@ -76,9 +77,14 @@ def write_canary(path: pathlib.Path, marker: pathlib.Path, code: int = 42) -> No
     )
 
 
-def live_git_suite() -> unittest.TestSuite:
-    class FixtureCase(harness.BenchmarkHarnessTests):
+def _run_live_group(names, check_isolation, seed, revisions, commits):
+    # Each process has a private validator and Git command recorder. Only
+    # the parent's private object store and immutable commit data are reused.
+    class ComparisonCase(harness.BenchmarkHarnessTests):
         script = SCRIPT_PATH
+        _comparison_seed = seed
+        _comparison_commits = commits
+        _live_revisions = revisions
 
         def test_live_comparison_reuses_private_seed_but_isolates_worktrees(self) -> None:
             """Two provenance fixtures share only private Git objects, not writable worktrees."""
@@ -89,16 +95,6 @@ def live_git_suite() -> unittest.TestSuite:
             )
             source_path = "src/ava/tools/bash_tool.cpp"
             source_original = (REPO_ROOT / source_path).read_bytes()
-            # Register before the seed: class cleanups run in reverse order,
-            # after every comparison has finished using the shared object store.
-            seed = None
-
-            def verify_seed_removed():
-                if seed is not None:
-                    self.assertFalse(seed.exists())
-
-            self.addClassCleanup(verify_seed_removed)
-            # A rejected local copy is not a second private seed.
             commands = []
             run_git = harness.run_fixture_git
 
@@ -186,62 +182,98 @@ def live_git_suite() -> unittest.TestSuite:
                 self.assertEqual(len(worktree_adds), 6)
                 self.assertTrue(all("--no-checkout" in args for args in worktree_adds))
                 clones = [args for args in commands if args[1:2] == ("clone",)]
-                private = [args for args in clones if "--shared" not in args]
-                self.assertEqual(len(private), 1)
-                self.assertIn("--no-checkout", private[0])
-                if "--no-local" not in private[0]:
-                    self.assertIn("--no-hardlinks", private[0])
-                    self.assertIn("--dissociate", private[0])
-                self.assertEqual(len([args for args in clones if "--shared" in args]), 2)
+                self.assertEqual(len(clones), 2)
+                self.assertTrue(all("--shared" in args for args in clones))
                 self.assertNotEqual(roots[0], roots[1])
-                seed = self._comparison_seed
-                self.assertTrue(seed.exists())
-                self.assertEqual(seed.parent.parent, pathlib.Path("/tmp"))
-                self.assertTrue(seed.parent.name.startswith("ava-bench-comparison-seed-"))
-                objects = seed / ".git/objects"
-                self.assertFalse((objects / "info/alternates").exists())
-                for directory, _, files in os.walk(objects):
-                    for name in files:
-                        path = os.path.join(directory, name)
-                        self.assertEqual(os.stat(path).st_nlink, 1, path)
+
+    stream = io.StringIO()
+    cases = unittest.TestSuite()
+    if check_isolation:
+        cases.addTest(ComparisonCase("test_live_comparison_reuses_private_seed_but_isolates_worktrees"))
+    cases.addTests(ComparisonCase(name) for name in names)
+    result = unittest.TextTestRunner(stream=stream, verbosity=2).run(cases)
+    return result.testsRun, result.wasSuccessful(), len(result.skipped), stream.getvalue()
+
+
+def live_git_suite() -> unittest.TestSuite:
+    class FixtureCase(harness.BenchmarkHarnessTests):
+        script = SCRIPT_PATH
+
+        def test_private_seed_is_standalone(self) -> None:
+            # Registered first so this assertion runs after all workers join
+            # and the class-owned temporary repository has been removed.
+            seed = None
+
+            def verify_seed_removed():
+                if seed is not None:
+                    self.assertFalse(seed.exists())
+
+            self.addClassCleanup(verify_seed_removed)
+            clones = []
+            run_git = harness.run_fixture_git
+
+            def record_clone(*args, **kwargs):
+                result = run_git(*args, **kwargs)
+                if args[1] == "clone":
+                    clones.append(args)
+                return result
+
+            with mock.patch.object(harness, "run_fixture_git", record_clone):
+                seed = self.comparison_fixture_seed(REPO_ROOT)
+            self.assertEqual(len(clones), 1)
+            self.assertNotIn("--shared", clones[0])
+            self.assertIn("--no-checkout", clones[0])
+            if "--no-local" not in clones[0]:
+                self.assertIn("--no-hardlinks", clones[0])
+                self.assertIn("--dissociate", clones[0])
+            self.assertTrue(seed.exists())
+            self.assertEqual(seed.parent.parent, pathlib.Path("/tmp"))
+            self.assertTrue(seed.parent.name.startswith("ava-bench-comparison-seed-"))
+            objects = seed / ".git/objects"
+            self.assertFalse((objects / "info/alternates").exists())
+            for directory, _, files in os.walk(objects):
+                for name in files:
+                    path = os.path.join(directory, name)
+                    self.assertEqual(os.stat(path).st_nlink, 1, path)
 
         def test_live_comparisons(self) -> None:
-            # The isolation case has finished creating the private seed and
-            # exercising both commits. Keep its owner alive through all joins.
             seed = self.comparison_fixture_seed(REPO_ROOT)
+            revisions = harness.live_comparison_revisions(REPO_ROOT)
+            for revision in (harness.LIVE_BEFORE_COMMIT, harness.LIVE_AFTER_COMMIT):
+                self._comparison_commit_json(revision)
             loader = harness.BenchmarkTestLoader(True)
             loader.live_git_tests = True
             names = loader.getTestCaseNames(harness.BenchmarkHarnessTests)
             self.assertTrue(names)
 
-            def run_group(group):
-                # setUpClass imports a separate benchmark module per worker:
-                # a patched validator must never affect another comparison.
-                class ComparisonCase(harness.BenchmarkHarnessTests):
-                    script = SCRIPT_PATH
-                    _comparison_seed = seed
-                    _comparison_commits = dict(self._comparison_commits)
-
-                stream = io.StringIO()
-                cases = unittest.TestSuite(ComparisonCase(name) for name in group)
-                result = unittest.TextTestRunner(stream=stream, verbosity=2).run(cases)
-                return result, stream.getvalue()
-
-            # Each case already checks out three worktrees concurrently. Bound
-            # the additional overlap to independent, mostly Git-bound checks.
+            # The last group also checks two triples of isolated worktrees.
+            # Count both when packing the groups, but run that test only once.
             cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-            workers = min(3, len(names), cores)
-            groups = [names[i::workers] for i in range(workers)]
-            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-                for group, (result, output) in zip(groups, pool.map(run_group, groups), strict=True):
-                    sys.stderr.write(output)
+            workers = min(4, len(names) + 1, cores)
+            groups = [[] for _ in range(workers)]
+            for name in names:
+                lightest = min(groups, key=lambda group: len(group) + 2 * (group is groups[-1]))
+                lightest.append(name)
+
+            # Don't inherit mutable test patches, cleanup callbacks or open
+            # descriptors from the seed owner. Join before class cleanup.
+            with concurrent.futures.ProcessPoolExecutor(
+                max_workers=workers, mp_context=multiprocessing.get_context("spawn")
+            ) as pool:
+                jobs = [
+                    pool.submit(_run_live_group, group, group is groups[-1], seed, revisions, self._comparison_commits)
+                    for group in groups
+                ]
+                for group, job in zip(groups, jobs, strict=True):
                     with self.subTest(cases=group):
-                        self.assertEqual(result.testsRun, len(group))
-                        self.assertTrue(result.wasSuccessful(), output)
-                        self.assertFalse(result.skipped, output)
+                        count, passed, skipped, output = job.result()
+                        sys.stderr.write(output)
+                        self.assertEqual(count, len(group) + (group is groups[-1]), output)
+                        self.assertTrue(passed, output)
+                        self.assertEqual(skipped, 0, output)
 
     return unittest.TestSuite((
-        FixtureCase("test_live_comparison_reuses_private_seed_but_isolates_worktrees"),
+        FixtureCase("test_private_seed_is_standalone"),
         FixtureCase("test_live_comparisons"),
     ))
 
