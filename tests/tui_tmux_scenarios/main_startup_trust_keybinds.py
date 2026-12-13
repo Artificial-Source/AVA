@@ -730,7 +730,10 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     wait_for_absent(tmux_exe, session, r"Validate \$XDG_CONFIG_HOME/ava/keybinds", "invalid keybindings validate palette dismissed")
     send_keys(tmux_exe, session, "Enter", "Enter")
     invalid_keybindings_validate = wait_for(
-        tmux_exe, session, r"keybindings file is invalid|conflicting TUI keybinding|Ctrl\+P", "invalid keybindings validate command"
+        tmux_exe,
+        session,
+        r"(?s)keybindings file is invalid:.*Ctrl\+P.*Previous active bindings remain in use",
+        "complete invalid keybindings validate report",
     )
     if "keybindings file is invalid" not in invalid_keybindings_validate or "Ctrl+P" not in invalid_keybindings_validate:
         raise RuntimeError(
