@@ -190,7 +190,6 @@ def main():
     assert codecompanion["completedEvidenceReports"] == []
     assert "terminal=false" in codecompanion["terminalLimitation"]
     assert [entry["name"] for entry in interop["clients"] if entry["evidenceLabel"] == "manual verified"] == ["Zed"]
-    assert jetbrains["completedEvidenceReports"] == [] and codecompanion["completedEvidenceReports"] == []
     for entry in clients.values():
         docs_path, anchor = entry["configurationDocumentationPath"].split("#", 1)
         document = source / docs_path

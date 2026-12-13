@@ -60,6 +60,19 @@ using ava::app::acp::JsonRpcId;
 using namespace acp_test;
 namespace runtime = ava::app::runtime;
 
+namespace ava::app::acp {
+
+struct AcpSessionRegistryTestAccess
+{
+  static std::size_t retained_snapshot_bytes(AcpSessionRegistry const& registry)
+  {
+    std::lock_guard lock(registry.mutex_);
+    return registry.list_snapshot_bytes_;
+  }
+};
+
+}  // namespace ava::app::acp
+
 void test_acp_service_gating_reinitialize_and_negotiation()
 {
   using namespace ava::app::acp;
@@ -1021,6 +1034,22 @@ void test_acp_session_list_pagination_and_snapshot_bounds()
                                                                                          {"next-oldest retained", oldest_retained.has_value()},
                                                                                          {"newest retained", newest.has_value()}});
 
+  // Materialize one snapshot with the production budget and use the exact
+  // allocator-dependent byte charge the registry recorded for it.
+  std::size_t snapshot_bytes;
+  {
+    AcpSessionOptions list_options;
+    list_options.launch_root = options.launch_root;
+    list_options.paths = paths;
+    AcpSessionRegistry registry(std::move(list_options));
+    auto listed = registry.list_json(std::nullopt, std::nullopt);
+    if (!ava::tests::require(listed && ava::core::json::string_field(*listed, "nextCursor"), "production snapshot budget accepts the small fixture"))
+      return;
+    snapshot_bytes = AcpSessionRegistryTestAccess::retained_snapshot_bytes(registry);
+  }
+  if (!ava::tests::require(snapshot_bytes > 0, "one materialized continuation has a nonzero retained byte charge"))
+    return;
+
   auto pinned = pin_agent_service_model(options);
   if (!ava::tests::require(pinned.has_value(), "snapshot-budget fixture resolves the configured model"))
     return;
@@ -1033,31 +1062,16 @@ void test_acp_session_list_pagination_and_snapshot_bounds()
       return initialized;
     return budget_service.handle_request(Request{.id = std::int64_t(2), .method = "session/list", .params_json = std::string("{}")}, {});
   };
-  auto zero_budget = at_budget(0);
-  if (!ava::tests::require(!zero_budget && zero_budget.error().code == -32603, "zero snapshot byte budget rejects a nonempty continuation"))
-    return;
-  // Start with the observed wire size and double until bracketed, then
-  // bisect to the exact byte without assuming allocator-specific capacities.
-  std::size_t rejected_bytes = 0;
-  std::size_t accepted_bytes = kMaxSessionListSnapshotBytes;
-  if (!ava::tests::require(at_budget(accepted_bytes).has_value(), "production snapshot budget accepts the small fixture"))
-    return;
-  auto probe = first_page->size();
-  while (accepted_bytes - rejected_bytes > 1)
-  {
-    auto listed = at_budget(probe);
-    if (listed)
-      accepted_bytes = probe;
-    else
-    {
-      if (!ava::tests::require(listed.error().message.find("snapshot exceeds retained byte budget") != std::string::npos,
-                               "only snapshot byte-budget rejections set the lower bound"))
-        return;
-      rejected_bytes = probe;
-    }
-    probe = std::min(probe * 2, rejected_bytes + (accepted_bytes - rejected_bytes) / 2);
-  }
-  pinned->max_session_list_snapshot_bytes = 2 * accepted_bytes;
+  auto const zero_budget = at_budget(0);
+  auto const one_byte_short = at_budget(snapshot_bytes - 1);
+  auto const exact_budget = at_budget(snapshot_bytes);
+  ava::tests::expect_all(
+      "session/list enforces the exact retained snapshot byte threshold",
+      {{"zero budget rejects a nonempty continuation", !zero_budget && zero_budget.error().code == -32603},
+       {"one byte short rejects retention", !one_byte_short && one_byte_short.error().code == -32603 &&
+                                                one_byte_short.error().message.find("snapshot exceeds retained byte budget") != std::string::npos},
+       {"exact budget retains the continuation", exact_budget && ava::core::json::string_field(*exact_budget, "nextCursor")}});
+  pinned->max_session_list_snapshot_bytes = 2 * snapshot_bytes;
   AgentService byte_service(std::move(*pinned));
   if (!ava::tests::require(byte_service.handle_request(initialize_request(), {}).has_value(), "aggregate-byte fixture initializes"))
     return;

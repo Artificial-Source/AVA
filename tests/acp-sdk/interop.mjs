@@ -538,7 +538,7 @@ async function terminalScenario(acp, args, base) {
   assert.deepEqual(methods, expectedMethods, `terminal method sequence mismatch: ${terminalDiagnostics}`);
   assert.equal(releases, 1, "terminal must be released exactly once");
   assert.equal(existsSync(path.join(scenario.roots.workspace, "terminal-e2e-marker")), false, "AVA executed the terminal command locally");
-  assert.ok((await readFile(scenario.requestLog, "utf8")).includes("OFFICIAL_SDK_TERMINAL_OUTPUT"));
+  assert.ok(providerLog.includes("OFFICIAL_SDK_TERMINAL_OUTPUT"));
 }
 
 async function cancellationScenario(acp, args, base) {

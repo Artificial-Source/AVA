@@ -733,6 +733,10 @@ void test_acp_client_terminal_status_defaults_and_cleanup()
   run_defaulted_status_case("output-valid-code-sibling", R"({"exitCode":"bad","signal":7})",
                             R"({"output":"ok","truncated":false,"exitStatus":{"exitCode":5,"signal":{},"_meta":[]}})", 5);
   run_defaulted_status_case("unknown-status", R"({"exitCode":-1,"signal":7})", R"({"output":"ok","truncated":false,"exitStatus":"bad"})", -1);
+  run_defaulted_status_case("matching-signal-siblings", R"({"exitCode":"bad","signal":"SIGTERM"})",
+                            R"({"output":"","truncated":false,"exitStatus":{"exitCode":{},"signal":"SIGTERM"}})", -1);
+  run_defaulted_status_case("conflicting-signal-siblings", R"({"exitCode":"bad","signal":"SIGTERM"})",
+                            R"({"output":"","truncated":false,"exitStatus":{"exitCode":{},"signal":"SIGKILL"}})", -1, "exitStatus conflicts");
   run_defaulted_status_case("required-output-fields", R"({"exitCode":0})", R"({"output":"missing truncated","_meta":[]})", -1,
                             "requires string output and boolean truncated");
 
@@ -795,26 +799,4 @@ void test_acp_client_terminal_status_defaults_and_cleanup()
       ava::tools::CommandExecutionRequest{.argv = {"true"}, .cwd = "/workspace", .timeout = 100ms, .output_byte_limit = 1024});
   expect(!conflicting_status && conflicting_status.error().format().find("exitStatus conflicts") != std::string::npos && conflicting_status_releases == 1,
          "ACP terminal adapter rejects cross-response exit-kind disagreement and releases exactly once");
-
-  auto signal_status_gateway = std::make_shared<ClientRequestGateway>();
-  int signal_status_releases = 0;
-  signal_status_gateway->bind(
-      [&](std::string method, std::optional<std::string>, std::chrono::milliseconds, OutboundCallPolicy) -> ava::core::Result<PendingCall> {
-        if (method == "terminal/create")
-          return ready_call("signal-status-create", CallResult(std::string(R"({"terminalId":"terminal-signal-status"})")));
-        if (method == "terminal/wait_for_exit")
-          return ready_call("signal-status-wait", CallResult(std::string(R"({"exitCode":"bad","signal":"SIGTERM"})")));
-        if (method == "terminal/output")
-          return ready_call("signal-status-output",
-                            CallResult(std::string(R"({"output":"","truncated":false,"exitStatus":{"exitCode":{},"signal":"SIGTERM"}})")));
-        if (method == "terminal/release")
-          ++signal_status_releases;
-        return ready_call(method, CallResult(std::string("{}")));
-      },
-      [](JsonRpcId const&, std::string) { return true; });
-  auto signal_status_commands = make_client_command_executor("session-signal-status", signal_status_gateway);
-  auto signal_status =
-      signal_status_commands->execute(ava::tools::CommandExecutionRequest{.argv = {"true"}, .cwd = "/workspace", .timeout = 100ms, .output_byte_limit = 1024});
-  expect(signal_status && signal_status->exit_code == -1 && signal_status_releases == 1,
-         "ACP terminal adapter preserves valid signal siblings when malformed exitCode fields default absent and releases exactly once");
 }

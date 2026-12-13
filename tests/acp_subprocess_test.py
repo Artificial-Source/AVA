@@ -337,7 +337,6 @@ def test_protocol_recovery(args, root):
     assert capabilities["loadSession"] is False
     assert capabilities["sessionCapabilities"] == {"list": {}, "resume": {}, "close": {}}
     assert capabilities["promptCapabilities"] == {"image": True, "audio": False, "embeddedContext": False}
-    assert "delete" not in capabilities["sessionCapabilities"]
     assert initialized["result"]["authMethods"] == []
     send(process, json.dumps({"jsonrpc": "2.0", "id": "list-omitted", "method": "session/list"}).encode())
     assert read_line(process)["result"]["sessions"] == []
