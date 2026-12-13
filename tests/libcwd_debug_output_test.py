@@ -252,12 +252,10 @@ def main() -> int:
             output_directory = root / "debug-output"
             opted_env = base_env.copy()
             opted_env["AVA_DEBUG_OUTPUT_DIR"] = str(output_directory)
-            concurrent_processes = [
-                start(ava, ["core_mode"], opted_env, root),
-                start(ava, ["diagnostics"], opted_env, root),
-            ]
+            concurrent_suites = ("core_mode", "core_utf8")
+            concurrent_processes = [start(ava, [suite], opted_env, root) for suite in concurrent_suites]
             concurrent_results = wait_concurrently(concurrent_processes)
-            for suite, result in zip(("core_mode", "diagnostics"), concurrent_results, strict=True):
+            for suite, result in zip(concurrent_suites, concurrent_results, strict=True):
                 require(result.returncode == 0, f"concurrent {suite} run failed: {result.stderr}")
                 require(result.stdout == f"{suite} tests passed\n", f"unexpected concurrent {suite} stdout: {result.stdout!r}")
                 require(result.stderr == "", f"concurrent {suite} run wrote stderr: {result.stderr!r}")
@@ -265,11 +263,11 @@ def main() -> int:
             require(output_directory.is_dir(), "opt-in output directory was not created")
             require(stat.S_IMODE(output_directory.stat().st_mode) == 0o700, "created output directory is not exact mode 0700")
             core_log = log_text(output_directory, "core_mode")
-            diagnostics_log = log_text(output_directory, "diagnostics")
-            require(marker("core_mode") in core_log, "core suite routing marker missing from its log")
-            require(marker("diagnostics") not in core_log, "diagnostics marker collided with core suite log")
-            require(marker("diagnostics") in diagnostics_log, "diagnostics routing marker missing from its log")
-            require(marker("core_mode") not in diagnostics_log, "core marker collided with diagnostics suite log")
+            utf8_log = log_text(output_directory, "core_utf8")
+            require(marker("core_mode") in core_log, "core_mode routing marker missing from its log")
+            require(marker("core_utf8") not in core_log, "core_utf8 marker collided with core_mode log")
+            require(marker("core_utf8") in utf8_log, "core_utf8 routing marker missing from its log")
+            require(marker("core_mode") not in utf8_log, "core_mode marker collided with core_utf8 log")
 
             real_test_name = "ava_cli.headless_rpc_question_reply"
             real_env = opted_env.copy()
