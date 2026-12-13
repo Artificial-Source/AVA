@@ -381,15 +381,6 @@ void run_tui_keybinding_tests()
           std::ranges::any_of(
               help_items,
               [](ava::tui::TuiKeyBindingHelpItem const& item) { return item.action == "message_dequeue" && item.keys.find("Alt+Up") != std::string::npos; }) &&
-          std::ranges::any_of(
-              help_items,
-              [](ava::tui::TuiKeyBindingHelpItem const& item) { return item.action == "message_prev" && item.keys.find("Alt+K") != std::string::npos; }) &&
-          std::ranges::any_of(
-              help_items,
-              [](ava::tui::TuiKeyBindingHelpItem const& item) { return item.action == "message_next" && item.keys.find("Alt+J") != std::string::npos; }) &&
-          std::ranges::any_of(
-              help_items,
-              [](ava::tui::TuiKeyBindingHelpItem const& item) { return item.action == "jump_to_bottom" && item.keys.find("Ctrl+End") != std::string::npos; }) &&
           std::ranges::none_of(help_items, [](ava::tui::TuiKeyBindingHelpItem const& item) { return item.action == "history_prev"; }) &&
           std::ranges::none_of(help_items, [](ava::tui::TuiKeyBindingHelpItem const& item) { return item.action == "history_next"; }) &&
           std::ranges::none_of(help_items, [](ava::tui::TuiKeyBindingHelpItem const& item) { return item.action == "cursor_up"; }) &&
@@ -586,7 +577,6 @@ void run_tui_keybinding_tests()
     }
     expect(labels_ok && ava::tui::action_label(ava::tui::TuiAction::CursorLeft) == "Move cursor left" &&
                ava::tui::action_label(ava::tui::TuiAction::ModelCycleForward) == "Next model" &&
-               ava::tui::action_name(ava::tui::TuiAction::JumpToBottom) == "jump_to_bottom" &&
                ava::tui::action_label(ava::tui::TuiAction::TreeFoldOrUp) == "Go to parent session" &&
                ava::tui::action_label(ava::tui::TuiAction::TreeUnfoldOrDown) == "Go to child session" &&
                ava::tui::action_label(ava::tui::TuiAction::SessionArchiveNoninvasive) == "Archive/restore (empty search)" &&

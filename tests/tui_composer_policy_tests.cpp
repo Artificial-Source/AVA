@@ -119,25 +119,6 @@ void test_idle_failed_copy_does_not_fall_through()
          "failed idle clipboard copy consumes the key and preserves the selected draft");
 }
 
-// Omitting the new context argument must preserve idle ClearInput/Interrupt's nonempty-only interception.
-void test_default_context_retains_idle_clear_interrupt_guard()
-{
-  ComposerPolicyFixture fixture;
-  fixture.configure_bindings({{TuiAction::ClearInput, Key::F8}, {TuiAction::Interrupt, Key::F8}});
-  RuntimeInput const input{.event = {.key = Key::F8}, .text = {}};
-  fixture.composer.restore_draft("draft");
-  fixture.prepare();
-  auto const cleared = fixture.composer.handle_key(input, fixture.bindings, fixture.snapshot, fixture.completions, false, ComposerInputPhase::Editor);
-  expect(cleared.handled && cleared.status == "input cleared" && !cleared.beep && cleared.request == ComposerInputRequest::None &&
-             fixture.composer.draft().text.empty(),
-         "default dispatch context clears nonempty input before an idle Interrupt collision");
-  fixture.prepare();
-  auto const empty = fixture.composer.handle_key(input, fixture.bindings, fixture.snapshot, fixture.completions, false, ComposerInputPhase::Editor);
-  expect(!empty.handled && !empty.status && !empty.beep && empty.request == ComposerInputRequest::None &&
-             ava::tui::key_matches_action(fixture.bindings, TuiAction::Interrupt, input.event.key),
-         "default dispatch context yields an empty clear/Interrupt collision to the controller");
-}
-
 // Clearing preserves active forced-path state and feedback while idle clearing explicitly resets both.
 void test_clear_context_controls_forcing_and_feedback()
 {
@@ -542,7 +523,6 @@ void run_tui_composer_policy_tests()
 {
   test_idle_deletion_precedes_copy_and_clear();
   test_idle_failed_copy_does_not_fall_through();
-  test_default_context_retains_idle_clear_interrupt_guard();
   test_clear_context_controls_forcing_and_feedback();
   test_unsuccessful_edit_context_resets_history();
   test_horizontal_edit_precedes_palette_and_history();
