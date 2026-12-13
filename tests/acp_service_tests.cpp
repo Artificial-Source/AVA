@@ -25,16 +25,17 @@
 #include "ava/core/runtime_outcome.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <expected>
 #include <filesystem>
 #include <fstream>
 #include <ios>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -312,17 +313,18 @@ void test_acp_retained_resume_validates_cwd_and_limits()
     auto snapshot = (*coordinator)->snapshot(id, job->job.identity.job_id);
     expect(snapshot && snapshot->job.execution != ava::agent::SubagentExecutionState::Canceled, "ACP close preserves the original live child");
   }
-  // ACP and legacy readers share the hard line ceiling, but ACP additionally
-  // caps total bytes. Grow through the original owner's unbounded file policy.
-  std::size_t const chunk_bytes = 512 * 1024;
+  // Divide just over the file limit across enough real messages to leave
+  // room for JSONL framing below the shared hard line ceiling.
+  constexpr auto chunks = kAcpSessionReadLimits.max_file_bytes / kAcpSessionReadLimits.max_line_bytes + 1;
+  auto const data = "{\"text\":\"" + std::string(kAcpSessionReadLimits.max_file_bytes / chunks + 1, 'x') + "\"}";
   bool appended_all = true;
-  for (std::size_t index = 0; index <= kAcpSessionReadLimits.max_file_bytes / chunk_bytes; ++index)
+  for (std::size_t index = 0; index < chunks; ++index)
   {
     auto appended = controller->append(ava::session::SessionEntry{.id = "acp-retained-growth-" + std::to_string(index),
                                                                   .parent_id = "",
                                                                   .type = ava::session::EntryType::UserMessage,
                                                                   .timestamp = ava::session::now_timestamp(),
-                                                                  .data_json = "{\"text\":\"" + std::string(chunk_bytes, 'x') + "\"}"});
+                                                                  .data_json = data});
     appended_all = appended_all && appended.has_value();
     if (!appended)
       break;
@@ -786,7 +788,17 @@ void test_acp_exact_identity_persisted_cwd_and_restart()
       {});
   bounded.shutdown();
   std::ifstream oversized_file(oversized_path, std::ios::binary);
-  std::string oversized_after((std::istreambuf_iterator<char>(oversized_file)), std::istreambuf_iterator<char>());
+  std::array<char, 64 * 1024> block;
+  std::string_view remaining = oversized_bytes;
+  while (!remaining.empty())
+  {
+    auto const count = std::min(remaining.size(), block.size());
+    if (!oversized_file.read(block.data(), static_cast<std::streamsize>(count)) || std::string_view(block.data(), count) != remaining.substr(0, count))
+      break;
+    remaining.remove_prefix(count);
+  }
+  bool const unchanged = remaining.empty() && oversized_file.peek() == std::char_traits<char>::eof() && !oversized_file.bad();
+  auto const status = std::filesystem::symlink_status(oversized_path);
   bool quarantine_exists = false;
   auto const quarantine_prefix = oversized_path.filename().string() + ".torn-tail.";
   std::error_code quarantine_iter_error;
@@ -795,8 +807,12 @@ void test_acp_exact_identity_persisted_cwd_and_restart()
   {
     quarantine_exists = quarantine_exists || iterator->path().filename().string().starts_with(quarantine_prefix);
   }
-  expect(!oversized_resume && oversized_after == oversized_bytes && !quarantine_exists,
-         "ACP session/resume passes bounded recovery limits and rejects an oversized file unchanged without quarantine");
+  ava::tests::expect_all("ACP session/resume passes bounded recovery limits and rejects an oversized file unchanged without quarantine",
+                         {{"resume rejected", !oversized_resume},
+                          {"all bytes unchanged", unchanged},
+                          {"private file", std::filesystem::is_regular_file(status) &&
+                                               status.permissions() == (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write)},
+                          {"no quarantine", !quarantine_iter_error && !quarantine_exists}});
 }
 
 void test_acp_cross_process_lease_and_bounded_streaming()
@@ -873,38 +889,39 @@ void test_acp_session_list_pagination_and_snapshot_bounds()
   std::filesystem::create_directories(workspace);
   configure_acp_test_model(root);
   auto paths = ava::tests::app_test_paths(root);
+  auto append_listing_record = [&](std::filesystem::path const& bucket, std::string timestamp, std::string data) {
+    auto store = ava::session::SessionStore::create(bucket, paths.sessions_dir);
+    if (!ava::tests::require(store.has_value(), "pagination fixture creates a fresh session"))
+      return false;
+    auto lease = ava::session::SessionLease::create_and_acquire(store->session_path());
+    return lease && store->append(*lease, ava::session::SessionEntry{.id = ava::core::make_id("entry"),
+                                                                     .parent_id = "",
+                                                                     .type = ava::session::EntryType::SessionStart,
+                                                                     .timestamp = std::move(timestamp),
+                                                                     .data_json = std::move(data)});
+  };
+  auto const workspace_metadata = "{\"original_cwd\":\"" + ava::core::json::escape(workspace.string()) + "\"}";
   for (int index = 0; index < 55; ++index)
   {
-    auto store = ava::session::SessionStore::create(workspace, paths.sessions_dir);
-    if (!ava::tests::require(store.has_value(), "pagination fixture creates session " + std::to_string(index)))
-      return;
-    if (!ava::tests::require(
-            append_session_entry_for_test(
-                *store, ava::session::SessionEntry{.id = ava::core::make_id("entry"),
-                                                   .parent_id = "",
-                                                   .type = ava::session::EntryType::SessionStart,
-                                                   .timestamp = "2026-07-12T12:" + std::to_string(index / 10) + std::to_string(index % 10) + ":00Z",
-                                                   .data_json = "{\"original_cwd\":\"" + ava::core::json::escape(workspace.string()) + "\"}"})
-                .has_value(),
-            "pagination fixture persists session metadata " + std::to_string(index)))
+    auto timestamp = "2026-07-12T12:" + std::to_string(index / 10) + std::to_string(index % 10) + ":00Z";
+    if (!ava::tests::require(append_listing_record(workspace, std::move(timestamp), workspace_metadata),
+                             "pagination fixture persists session metadata " + std::to_string(index)))
       return;
   }
-  std::string request_body;
   AgentServiceOptions options;
   options.agent_version = "1";
   options.launch_root = ava::core::normalized_absolute_path(workspace);
   options.paths = paths;
-  options.provider_bundle_factory = recording_bundle_factory(&request_body);
   ScopedAgentService fixture(std::move(root_owner), options);
   auto& service = fixture.service;
-  service.bind_update_sender([](std::string_view, std::string_view) -> ava::core::VoidResult { return {}; });
   if (!ava::tests::require(fixture.initialize().has_value(), "ACP pagination fixture initializes"))
     return;
   auto first_page = service.handle_request(Request{.id = std::int64_t(2), .method = "session/list", .params_json = std::string("{}")}, {});
   auto const first_items = first_page ? ava::core::json::objects_in_array_field(*first_page, "sessions") : std::vector<std::string>{};
   auto cursor = first_page ? ava::core::json::string_field(*first_page, "nextCursor").value_or("") : "";
-  expect(first_page && first_items.size() == kSessionListPageSize && !cursor.empty() && first_page->size() < kMaxRecordBytes,
-         "session/list returns a bounded first page and pinned-schema nextCursor");
+  if (!ava::tests::require(first_page && first_items.size() == kSessionListPageSize && !cursor.empty() && first_page->size() < kMaxRecordBytes,
+                           "session/list returns a bounded first page and pinned-schema nextCursor"))
+    return;
   auto const nested = workspace / "nested";
   std::filesystem::create_directory(nested);
   auto nested_store = ava::session::SessionStore::create(workspace, paths.sessions_dir);
@@ -946,29 +963,38 @@ void test_acp_session_list_pagination_and_snapshot_bounds()
       service.handle_request(Request{.id = std::int64_t(4), .method = "session/list", .params_json = std::string(R"({"cursor":"v2:forged"})")}, {});
   expect(!invalid_cursor && invalid_cursor.error().code == -32602, "session/list rejects forged or unsupported cursor state");
 
-  std::vector<std::string> retained_cursors;
+  std::deque<std::string> retained_cursors;
   for (std::size_t index = 0; index <= kMaxSessionListSnapshots; ++index)
   {
     auto listed = service.handle_request(Request{.id = std::int64_t(100), .method = "session/list", .params_json = std::string("{}")}, {});
     auto token = listed ? ava::core::json::string_field(*listed, "nextCursor") : std::nullopt;
     if (!ava::tests::require(token.has_value(), "count-eviction fixture creates cursor " + std::to_string(index)))
       return;
-    retained_cursors.push_back(*token);
+    retained_cursors.push_back(std::move(*token));
   }
   auto read_cursor = [](AgentService& host, std::string const& token) {
     return host.handle_request(Request{.id = std::int64_t(200), .method = "session/list", .params_json = "{\"cursor\":\"" + token + "\"}"}, {});
   };
-  auto evicted = read_cursor(service, retained_cursors.front());
-  auto oldest_retained = read_cursor(service, retained_cursors[1]);
+  auto consume_oldest = [&] {
+    auto result = read_cursor(service, retained_cursors.front());
+    retained_cursors.pop_front();
+    return result;
+  };
+  auto evicted = consume_oldest();
+  auto oldest_retained = consume_oldest();
   auto newest = read_cursor(service, retained_cursors.back());
+  retained_cursors.pop_back();
   ava::tests::expect_all("session/list count capacity evicts the oldest snapshot only", {{"oldest evicted", !evicted && evicted.error().code == -32602},
                                                                                          {"next-oldest retained", oldest_retained.has_value()},
                                                                                          {"newest retained", newest.has_value()}});
 
+  auto pinned = pin_agent_service_model(options);
+  if (!ava::tests::require(pinned.has_value(), "snapshot-budget fixture resolves the configured model"))
+    return;
   auto at_budget = [&](std::size_t bytes) {
-    auto budget_options = options;
+    auto budget_options = *pinned;
     budget_options.max_session_list_snapshot_bytes = bytes;
-    AgentService budget_service(budget_options);
+    AgentService budget_service(std::move(budget_options));
     auto initialized = budget_service.handle_request(initialize_request(), {});
     if (!ava::tests::require(initialized.has_value(), "snapshot-budget fixture initializes"))
       return initialized;
@@ -977,23 +1003,29 @@ void test_acp_session_list_pagination_and_snapshot_bounds()
   auto zero_budget = at_budget(0);
   if (!ava::tests::require(!zero_budget && zero_budget.error().code == -32603, "zero snapshot byte budget rejects a nonempty continuation"))
     return;
-  // Calibrate a small two-snapshot budget without assuming allocator-specific
-  // string capacities; the eviction assertions below are the behavioral checks.
+  // Start with the observed wire size and double until bracketed, then
+  // bisect to the exact byte without assuming allocator-specific capacities.
   std::size_t rejected_bytes = 0;
   std::size_t accepted_bytes = kMaxSessionListSnapshotBytes;
   if (!ava::tests::require(at_budget(accepted_bytes).has_value(), "production snapshot budget accepts the small fixture"))
     return;
+  auto probe = first_page->size();
   while (accepted_bytes - rejected_bytes > 1)
   {
-    auto const probe = rejected_bytes + (accepted_bytes - rejected_bytes) / 2;
-    if (at_budget(probe))
+    auto listed = at_budget(probe);
+    if (listed)
       accepted_bytes = probe;
     else
+    {
+      if (!ava::tests::require(listed.error().message.find("snapshot exceeds retained byte budget") != std::string::npos,
+                               "only snapshot byte-budget rejections set the lower bound"))
+        return;
       rejected_bytes = probe;
+    }
+    probe = std::min(probe * 2, rejected_bytes + (accepted_bytes - rejected_bytes) / 2);
   }
-  auto byte_options = options;
-  byte_options.max_session_list_snapshot_bytes = 2 * accepted_bytes;
-  AgentService byte_service(byte_options);
+  pinned->max_session_list_snapshot_bytes = 2 * accepted_bytes;
+  AgentService byte_service(std::move(*pinned));
   if (!ava::tests::require(byte_service.handle_request(initialize_request(), {}).has_value(), "aggregate-byte fixture initializes"))
     return;
   std::vector<std::string> byte_cursors;
@@ -1003,7 +1035,7 @@ void test_acp_session_list_pagination_and_snapshot_bounds()
     auto token = listed ? ava::core::json::string_field(*listed, "nextCursor") : std::nullopt;
     if (!ava::tests::require(token.has_value(), "aggregate-byte fixture creates cursor " + std::to_string(index)))
       return;
-    byte_cursors.push_back(*token);
+    byte_cursors.push_back(std::move(*token));
   }
   auto byte_evicted = read_cursor(byte_service, byte_cursors[0]);
   auto byte_retained = read_cursor(byte_service, byte_cursors[1]);
@@ -1013,19 +1045,8 @@ void test_acp_session_list_pagination_and_snapshot_bounds()
                           {"second snapshot retained at exact aggregate budget", byte_retained.has_value()},
                           {"newest retained", byte_newest.has_value()}});
 
-  auto append_listing_record = [&](std::filesystem::path const& bucket, std::string timestamp, std::string data) {
-    auto store = ava::session::SessionStore::create(bucket, paths.sessions_dir);
-    if (!store)
-      return false;
-    return append_session_entry_for_test(*store, ava::session::SessionEntry{.id = ava::core::make_id("entry"),
-                                                                            .parent_id = "",
-                                                                            .type = ava::session::EntryType::SessionStart,
-                                                                            .timestamp = std::move(timestamp),
-                                                                            .data_json = std::move(data)})
-        .has_value();
-  };
-  auto const oversized_cwd = "/" + std::string(kMaxSessionListResultBytes, 'x');
-  if (!ava::tests::require(append_listing_record(workspace, "2000-01-01T00:00:00Z", "{\"original_cwd\":\"" + oversized_cwd + "\"}"),
+  auto const oversized_metadata = "{\"original_cwd\":\"/" + std::string(kMaxSessionListResultBytes, 'x') + "\"}";
+  if (!ava::tests::require(append_listing_record(workspace, "2000-01-01T00:00:00Z", oversized_metadata),
                            "oversized continuation fixture persists a bounded session record"))
     return;
   auto check_failed_continuation = [&]() {
@@ -1039,32 +1060,41 @@ void test_acp_session_list_pagination_and_snapshot_bounds()
       expect(!rejected && rejected.error().message.find("page exceeds bounded result size") != std::string::npos,
              "failed continuation serialization budget neither advances nor erases its cursor");
     }
-    return *token;
+    return std::move(*token);
   };
-  static_cast<void>(check_failed_continuation());  // Failure on a final page must not erase it.
+  auto const final_cursor = check_failed_continuation();  // Failure on a final page must not erase it.
   for (std::size_t index = 0; index < kSessionListPageSize; ++index)
     if (!ava::tests::require(append_listing_record(workspace, "1900-01-01T00:00:00Z", "{}"), "middle-page fixture appends an older session"))
       return;
-  auto protected_cursor = check_failed_continuation();  // Failure with more pages must not advance it.
-  if (!ava::tests::require(append_listing_record(workspace, "2030-01-01T00:00:00Z", "{\"original_cwd\":\"" + oversized_cwd + "\"}"),
-                           "first-page failure fixture is persisted"))
+  auto const protected_cursor = check_failed_continuation();  // Failure with more pages must not advance it.
+  if (final_cursor.empty() || protected_cursor.empty())
     return;
-  for (std::size_t index = 0; index <= kMaxSessionListSnapshots; ++index)
+  if (!ava::tests::require(append_listing_record(workspace, "2030-01-01T00:00:00Z", oversized_metadata), "first-page failure fixture is persisted"))
+    return;
+
+  // The count test consumed two final pages. The two failed continuations
+  // above refill those slots on the same service. At capacity, even one
+  // premature eviction would lose the oldest still-readable cursor.
+  for (int attempt = 0; attempt < 2; ++attempt)
   {
     auto rejected = service.handle_request(Request{.id = std::int64_t(301), .method = "session/list", .params_json = "{}"}, {});
     expect(!rejected && rejected.error().message.find("page exceeds bounded result size") != std::string::npos,
            "an oversized first page is rejected before publishing a cursor");
   }
-  auto still_retained = read_cursor(service, protected_cursor);
-  expect(!still_retained && still_retained.error().message.find("page exceeds bounded result size") != std::string::npos,
-         "rejected first pages do not evict already published snapshots");
+  for (auto const& token : retained_cursors)
+    expect(read_cursor(service, token).has_value(), "rejected first pages at capacity preserve every count-test snapshot, including the oldest");
+  for (auto const* token : {&final_cursor, &protected_cursor})
+  {
+    auto still_retained = read_cursor(service, *token);
+    expect(!still_retained && still_retained.error().message.find("page exceeds bounded result size") != std::string::npos,
+           "rejected first pages leave both the final and middle continuation retryable");
+  }
 
   auto const invalid_utf8_root = root / (std::string("invalid-utf8-") + static_cast<char>(0xff));
   std::filesystem::create_directories(invalid_utf8_root);
   for (std::size_t index = 0; index < kSessionListPageSize; ++index)
-    if (!ava::tests::require(
-            append_listing_record(invalid_utf8_root, "2026-01-01T00:00:00Z", "{\"original_cwd\":\"" + ava::core::json::escape(workspace.string()) + "\"}"),
-            "UTF-8 continuation fixture persists a safe first page"))
+    if (!ava::tests::require(append_listing_record(invalid_utf8_root, "2026-01-01T00:00:00Z", workspace_metadata),
+                             "UTF-8 continuation fixture persists a safe first page"))
       return;
   if (!ava::tests::require(append_listing_record(invalid_utf8_root, "2000-01-01T00:00:00Z", "{}"), "UTF-8 continuation uses legacy cwd fallback"))
     return;
