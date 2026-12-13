@@ -79,15 +79,13 @@ def scenario_theme_persisted(ctx: SmokeContext) -> None:
         persisted_theme_env_prefix,
     )
     wait_for(tmux_exe, persisted_theme_session, r"Type a message|live session", "persisted-theme restart TUI frame")
-    persisted_theme_modal = open_settings_section(
+    open_settings_section(
         tmux_exe,
         persisted_theme_session,
         "Theme",
-        r"Settings › Theme|Dark|Light|Plain|ocean",
-        "persisted-theme display settings after restart",
+        r"\bLight\b[^\n]*\bcurrent\b",
+        "persisted display.json light current theme row after restart",
     )
-    if "Light" not in persisted_theme_modal or "current" not in persisted_theme_modal:
-        raise RuntimeError(f"settings modal did not report persisted display.json light theme\nscreen:\n{persisted_theme_modal}")
     close_settings(tmux_exe, persisted_theme_session, "persisted-theme settings modal canceled")
     send_keys(tmux_exe, persisted_theme_session, "C-u")
     open_settings_section(
@@ -120,15 +118,13 @@ def scenario_theme_persisted(ctx: SmokeContext) -> None:
     if "display theme reloaded: plain" not in reloaded_theme:
         raise RuntimeError(f"/reload theme did not report the externally edited plain theme\nscreen:\n{reloaded_theme}")
     send_keys(tmux_exe, persisted_theme_session, "C-u")
-    reloaded_theme_modal = open_settings_section(
+    open_settings_section(
         tmux_exe,
         persisted_theme_session,
         "Theme",
-        r"Settings › Theme|Dark|Light|Plain|ocean",
-        "settings modal after display theme reload",
+        r"\bPlain\b[^\n]*\bcurrent\b",
+        "reloaded display.json plain current theme row",
     )
-    if "Plain" not in reloaded_theme_modal or "current" not in reloaded_theme_modal:
-        raise RuntimeError(f"settings modal did not report reloaded display.json plain theme\nscreen:\n{reloaded_theme_modal}")
     # There is no automatic reload of hand edits to display.json: /reload theme above is the only way.
     close_settings(tmux_exe, persisted_theme_session, "closed settings before backend reload")
     for command, expected in (

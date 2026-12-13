@@ -12,11 +12,11 @@ from tui_smoke_helpers import (
     SmokeContext,
     capture,
     save_evidence,
+    exit_session,
     send_keys,
     send_literal,
     wait_for,
     wait_for_absent,
-    wait_for_session_exit,
 )
 
 
@@ -358,5 +358,4 @@ def scenario_plugin_ui(ctx: SmokeContext) -> None:
 
     send_keys(ctx.tmux, session, "Escape")
     wait_for_absent(ctx.tmux, session, r"Command /plugins", "plugin inspect command output closed")
-    send_keys(ctx.tmux, session, "C-d")
-    wait_for_session_exit(ctx.tmux, session)
+    exit_session(ctx.tmux, session)

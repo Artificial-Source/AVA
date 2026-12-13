@@ -42,15 +42,13 @@ def scenario_theme_env(ctx: SmokeContext) -> None:
         light_env_prefix,
     )
     wait_for(tmux_exe, theme_session, r"Type a message|live session", "light-theme initial TUI frame")
-    light_settings_modal = open_settings_section(
+    open_settings_section(
         tmux_exe,
         theme_session,
         "Theme",
-        r"Settings › Theme|Light",
-        "light-theme display settings",
+        r"\bLight\b[^\n]*\bcurrent\b",
+        "AVA_TUI_THEME=light current theme row",
     )
-    if "Light" not in light_settings_modal or "current" not in light_settings_modal:
-        raise RuntimeError(f"settings modal did not report AVA_TUI_THEME=light\nscreen:\n{light_settings_modal}")
     tmux(tmux_exe, "kill-session", "-t", theme_session, check=False)
 
     display_config = ava_config / "display.json"
@@ -76,15 +74,11 @@ def scenario_theme_env(ctx: SmokeContext) -> None:
         r"Type a message|live session",
         "terminal-background theme initial TUI frame",
     )
-    background_theme_modal = open_settings_section(
+    open_settings_section(
         tmux_exe,
         background_theme_session,
         "Theme",
-        r"Settings › Theme|Light",
-        "terminal-background display settings",
+        r"\bLight\b[^\n]*\bcurrent\b",
+        "COLORFGBG-derived light current theme row",
     )
-    if "Light" not in background_theme_modal or "current" not in background_theme_modal:
-        raise RuntimeError(
-            f"settings modal did not report COLORFGBG-derived light theme\nscreen:\n{background_theme_modal}"
-        )
     tmux(tmux_exe, "kill-session", "-t", background_theme_session, check=False)

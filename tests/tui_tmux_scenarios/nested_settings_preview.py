@@ -201,11 +201,9 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Theme",
-        r"Settings › Theme|Dark|Light|Plain|sunrise",
-        "display section after restart",
+        r"\bLight\b[^\n]*\bcurrent\b",
+        "confirmed light current theme row after restart",
     )
-    if "Light" not in restarted or "current" not in restarted:
-        raise RuntimeError(f"restart did not keep confirmed light theme\nscreen:\n{restarted}")
     save_evidence(root, "nested-settings-theme-restart", restarted)
 
     # External edit during an active preview rebases authority then keeps the staged highlight.

@@ -99,14 +99,37 @@ class TmuxClient:
         self.executable = executable
         self.socket_path = socket_path
         self.environment = environment
+        self._server: subprocess.Popen[bytes] | None = None
+
+    def start(self) -> None:
+        # -D keeps the server as our direct child, even between sessions.
+        # Never use a PID read from a socket or pane as a signal target.
+        self._server = subprocess.Popen(
+            [self.executable, "-D", "-f", "/dev/null", "-S", str(self.socket_path)],
+            env=self.environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        for _ in _poll_until(time.monotonic() + 5.0):
+            if self._server.poll() is not None:
+                raise RuntimeError(f"private tmux server exited during startup ({self._server.returncode})")
+            ready = self.run(["display-message", "-p", "#{pid}"], check=False)
+            if ready.returncode == 0:
+                if ready.stdout.strip() != str(self._server.pid):
+                    raise RuntimeError(f"unexpected tmux server on {self.socket_path}")
+                return
+        raise RuntimeError(f"timed out starting private tmux server on {self.socket_path}")
 
     def run(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(
-            [self.executable, "-f", "/dev/null", "-S", str(self.socket_path), *args],
+            # -N prevents a client from starting an unowned replacement daemon.
+            [self.executable, "-N", "-f", "/dev/null", "-S", str(self.socket_path), *args],
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=self.environment,
+            timeout=5.0,
         )
         if check and result.returncode != 0:
             # A failed capture can still return partial, styled pane contents.
@@ -120,7 +143,19 @@ class TmuxClient:
 
     @timed_operation("cleanup", label_argument=None, default_label="tmux server cleanup")
     def close(self) -> None:
-        self.run(["kill-server"], check=False)
+        server = self._server
+        if server is None:
+            return
+        # This is the only waiter for our child. Shut it down directly even
+        # when the client socket is unresponsive, and reap before unlinking.
+        server.terminate()
+        try:
+            server.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait(timeout=2.0)
+        self._server = None
+        self.socket_path.unlink(missing_ok=True)
 
 
 def tmux(tmux_client: TmuxClient, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -389,14 +424,33 @@ def wait_for_selected_modal_change(
 
 
 @timed_operation("wait", label_argument=None, default_label="tmux session exit")
-def wait_for_session_exit(tmux_client: TmuxClient, session: str, timeout: float = 8.0) -> None:
+def exit_session(tmux_client: TmuxClient, session: str, *, key: str = "C-d", timeout: float = 8.0) -> None:
+    """Send the final key and require a normal, successful pane process exit."""
+    # Retain only the pane about to exit. Until then, a successful capture
+    # must still prove liveness, including in scenarios that kill the session.
+    target = f"={session}:"
+    tmux(
+        tmux_client,
+        "set-option", "-p", "-t", target, "remain-on-exit", "on",
+        ";", "send-keys", "-t", target, key,
+    )
     deadline = time.monotonic() + timeout
+    state = ""
     for _ in _poll_until(deadline):
         timing_poll()
-        if tmux(tmux_client, "has-session", "-t", session, check=False).returncode != 0:
+        state = tmux(
+            tmux_client, "list-panes", "-t", target, "-F", "#{pane_dead}:#{pane_dead_status}:#{pane_dead_signal}"
+        ).stdout.rstrip("\n")
+        # The PTY may close before tmux has reaped its child. Neither an
+        # unavailable status nor a missing session is evidence of success.
+        if state.startswith("0:") or state == "1::":
+            continue
+        if state == "1:0:":
+            tmux(tmux_client, "kill-session", "-t", f"={session}")
             return
+        raise RuntimeError(f"AVA did not exit cleanly in {session}: dead:status:signal={state!r}")
     screen = capture(tmux_client, session)
-    raise RuntimeError(f"tmux session did not exit\nscreen:\n{screen}")
+    raise RuntimeError(f"timed out waiting for AVA exit in {session}: dead:status:signal={state!r}\nscreen:\n{screen}")
 
 
 @timed_operation("wait", label_argument="label")
@@ -464,9 +518,7 @@ class SmokeContext:
             self._environment = _compatibility_environment(home=tmux_home, tmpdir=tmpdir)
             self.tmux = TmuxClient(self.tmux_exe, self.root / "tmux.sock", self._environment)
             self._prepare_fixture()
-            # The first new-session command starts the private server atomically.
-            # A separate start-server races tmux's default exit-empty teardown
-            # because no session exists yet.
+            self.tmux.start()
         except BaseException:
             self.close()
             raise
@@ -786,12 +838,7 @@ class SmokeContext:
         tmux_client = getattr(self, "tmux", None)
         try:
             if tmux_client is not None:
-                try:
-                    tmux_client.close()
-                finally:
-                    # tmux may leave a dead custom socket pathname after kill-server. It is
-                    # inside this scenario's guarded leaf; never touch the shared parent.
-                    tmux_client.socket_path.unlink(missing_ok=True)
+                tmux_client.close()
         finally:
             state_directory = self._state_directory
             if state_directory is not None:

@@ -16,6 +16,7 @@ from tui_smoke_helpers import (
     capture_styled,
     pane_cursor_position,
     save_evidence,
+    exit_session,
     send_keys,
     send_literal,
     tmux,
@@ -23,7 +24,6 @@ from tui_smoke_helpers import (
     wait_for_absent,
     wait_for_cursor_change,
     wait_for_screen_change,
-    wait_for_session_exit,
 )
 from .common import _finish_main, _main_session, _wait_for_normal_turn_request_count
 
@@ -223,8 +223,7 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     help_closed = wait_for_absent(tmux_exe, session, r"Command /help|Show commands and ef", "help command output closed")
     if ordinary_seed not in help_closed or "│  /help" in help_closed:
         raise RuntimeError(f"/help invocation or output remained after closing the modal\nscreen:\n{help_closed}")
-    send_keys(tmux_exe, session, "C-d")
-    wait_for_session_exit(tmux_exe, session)
+    exit_session(tmux_exe, session)
     session = main_session
 
     send_literal(tmux_exe, session, "/share", before="C-u")

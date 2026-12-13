@@ -353,11 +353,9 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Theme",
-        r"Settings › Theme|Plain",
-        "settings theme section for NO_COLOR",
+        r"\bPlain\b[^\n]*\bcurrent\b",
+        "NO_COLOR plain current theme row",
     )
-    if "Plain" not in settings_modal or "current" not in settings_modal:
-        raise RuntimeError(f"settings modal did not report the active NO_COLOR plain mode\nscreen:\n{settings_modal}")
     save_evidence(root, "settings-plain-no-color", settings_modal)
     styled_settings = capture_styled(tmux_exe, session)
     if "\x1b[" in styled_settings:

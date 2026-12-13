@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from tui_smoke_helpers import (
     SmokeContext,
+    exit_session,
     send_keys,
     send_literal,
     tmux,
     wait_for,
     wait_for_absent,
     wait_for_pane_command,
-    wait_for_session_exit,
 )
 
 
@@ -40,7 +40,7 @@ def scenario_suspend_resume(ctx: SmokeContext) -> None:
         "24",
         "-c",
         str(workspace),
-        "/bin/sh",
+        "exec /bin/sh",
     )
     wait_for_pane_command(tmux_exe, suspend_session, r"(?:zsh|bash|sh|fish)$", "interactive shell before suspend smoke")
     send_literal(tmux_exe, suspend_session, suspend_env_prefix)
@@ -76,6 +76,6 @@ def scenario_suspend_resume(ctx: SmokeContext) -> None:
     wait_for_absent(tmux_exe, suspend_session, r"suspend draft|post-resume paste", "suspend draft cleared before exit")
     send_keys(tmux_exe, suspend_session, "C-d")
     wait_for_pane_command(tmux_exe, suspend_session, r"(?:zsh|bash|sh|fish)$", "interactive shell after resumed AVA exits")
-    send_literal(tmux_exe, suspend_session, "exit")
-    send_keys(tmux_exe, suspend_session, "Enter")
-    wait_for_session_exit(tmux_exe, suspend_session)
+    # The pane runs an interactive shell; propagate the resumed job's exit status.
+    send_literal(tmux_exe, suspend_session, 'exit "$?"')
+    exit_session(tmux_exe, suspend_session, key="Enter")

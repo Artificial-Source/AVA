@@ -12,13 +12,13 @@ from tui_smoke_helpers import (
     capture,
     capture_styled,
     save_evidence,
+    exit_session,
     send_keys,
     send_literal,
     tmux,
     wait_for,
     wait_for_absent,
     wait_for_screen_state,
-    wait_for_session_exit,
 )
 from .common import _wait_for_normal_turn_request_count
 
@@ -615,8 +615,7 @@ def scenario_streaming_scroll(ctx: SmokeContext) -> None:
 
     send_keys(tmux_exe, session, "C-c")
     wait_for_absent(tmux_exe, session, re.escape(final_draft), "streaming-scroll draft clear")
-    send_keys(tmux_exe, session, "C-d")
-    wait_for_session_exit(tmux_exe, session)
+    exit_session(tmux_exe, session)
     provider.stop()
     if provider.process.poll() is None:
         raise RuntimeError("streaming-scroll fake provider remained alive after established cleanup")

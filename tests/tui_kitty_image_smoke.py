@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import errno
 import fcntl
 import os
 import pathlib
@@ -100,6 +101,15 @@ def strip_csi(text: bytes) -> bytes:
     return bytes(out)
 
 
+def _read_pty(master_fd: int) -> bytes:
+    try:
+        return os.read(master_fd, 8192)
+    except OSError as exc:
+        if exc.errno == errno.EIO:  # Linux PTY EOF after the last slave closes.
+            return b""
+        raise
+
+
 def read_until(master_fd: int, process: subprocess.Popen[bytes], predicate, label: str, timeout: float = 10.0) -> bytes:
     deadline = time.monotonic() + timeout
     captured = bytearray()
@@ -108,10 +118,7 @@ def read_until(master_fd: int, process: subprocess.Popen[bytes], predicate, labe
             return bytes(captured)
         ready, _, _ = select.select([master_fd], [], [], 0.1)
         if ready:
-            try:
-                chunk = os.read(master_fd, 8192)
-            except OSError:
-                chunk = b""
+            chunk = _read_pty(master_fd)
             if chunk:
                 captured.extend(chunk)
                 if len(captured) > MAX_CAPTURE_BYTES:
@@ -131,32 +138,18 @@ def read_until(master_fd: int, process: subprocess.Popen[bytes], predicate, labe
 def drain_exit(master_fd: int, process: subprocess.Popen[bytes], timeout: float = 5.0) -> tuple[int, bytes]:
     deadline = time.monotonic() + timeout
     captured = bytearray()
-    saw_eof = False
-    while time.monotonic() < deadline:
-        ready, _, _ = select.select([master_fd], [], [], 0.1)
-        if ready:
-            try:
-                chunk = os.read(master_fd, 8192)
-            except OSError:
-                chunk = b""
-            if chunk:
-                captured.extend(chunk)
-                if len(captured) > MAX_CAPTURE_BYTES:
-                    raise RuntimeError(f"terminal teardown exceeded {MAX_CAPTURE_BYTES} bytes")
-            else:
-                saw_eof = True
-        returncode = process.poll()
-        if returncode is not None and saw_eof:
-            return returncode, bytes(captured)
-        if returncode is not None and not ready:
-            try:
-                chunk = os.read(master_fd, 8192)
-            except OSError:
-                chunk = b""
-            if chunk:
-                captured.extend(chunk)
-            else:
-                return returncode, bytes(captured)
+    # A process exit alone does not imply EOF: a descendant can hold the
+    # slave open. Never issue a blocking read without first seeing readiness.
+    while (remaining := deadline - time.monotonic()) > 0:
+        ready, _, _ = select.select([master_fd], [], [], remaining)
+        if not ready:
+            break
+        chunk = _read_pty(master_fd)
+        if not chunk:
+            return process.wait(timeout=max(0.0, deadline - time.monotonic())), bytes(captured)
+        captured.extend(chunk)
+        if len(captured) > MAX_CAPTURE_BYTES:
+            raise RuntimeError(f"terminal teardown exceeded {MAX_CAPTURE_BYTES} bytes")
     raise RuntimeError(f"timed out draining AVA exit; captured {len(captured)} terminal bytes")
 
 
@@ -240,7 +233,8 @@ def main() -> int:
         path.mkdir(parents=True, exist_ok=True)
     runtime.chmod(0o700)
     (workspace / "AGENTS.md").write_text(f"{args.protocol} image smoke context\n", encoding="utf-8")
-    (workspace / "screen.png").write_bytes(b"\x89PNG\r\n\x1a\nava-kitty-image")
+    for name in ("screen.png", "disabled.png"):
+        (workspace / name).write_bytes(b"\x89PNG\r\n\x1a\nava-kitty-image")
 
     env = allowlisted_environment()
     env.update(
@@ -319,42 +313,31 @@ def main() -> int:
         if not display_config.exists() or '"show_images": false' not in display_config.read_text(encoding="utf-8"):
             raise RuntimeError(f"/images off did not persist show_images=false\npath:\n{display_config}")
 
-        # Drain any post-command paint, then attach while disabled. Capture only this window so
-        # earlier enabled-preview graphics do not false-positive the suppression check.
-        time.sleep(0.3)
-        try:
-            while True:
-                ready, _, _ = select.select([master_fd], [], [], 0.05)
-                if not ready:
-                    break
-                chunk = os.read(master_fd, 8192)
-                if not chunk:
-                    break
-        except OSError:
-            pass
-
-        os.write(master_fd, b"/attach screen.png\r")
+        # A distinct label cannot match a repaint of the first attachment.
+        # Keep every byte from this attach through EOF: the metadata, graphics
+        # header and payload may all land in different PTY reads.
+        os.write(master_fd, b"/attach disabled.png\r")
         disabled_attach = read_until(
             master_fd,
             process,
-            lambda data: b"attached image" in strip_csi(data) and b"screen.png" in strip_csi(data),
+            lambda data: b"attached image disabled.png" in strip_csi(data),
             "attached image metadata while images disabled",
             timeout=8.0,
         )
-        if expected_payload in disabled_attach:
-            raise RuntimeError(
-                f"graphics payload was emitted while show_images=false\n"
-                f"captured:\n{strip_csi(disabled_attach).decode(errors='replace')}"
-            )
-        if args.protocol == "kitty" and b"\x1b_Ga=T" in disabled_attach:
-            raise RuntimeError("Kitty transmit sequence was emitted while show_images=false")
-        if args.protocol == "iterm2" and b"\x1b]1337;File=inline=1" in disabled_attach:
-            raise RuntimeError("iTerm2 inline image sequence was emitted while show_images=false")
-
         os.write(master_fd, b"\x04")
         returncode, teardown = drain_exit(master_fd, process)
         if returncode != 0:
             raise RuntimeError(f"AVA clean exit returned {returncode}")
+        disabled_output = disabled_attach + teardown
+        if expected_payload in disabled_output:
+            raise RuntimeError(
+                f"graphics payload was emitted while show_images=false\n"
+                f"captured:\n{strip_csi(disabled_output).decode(errors='replace')}"
+            )
+        if b"\x1b_Ga=T" in disabled_output:
+            raise RuntimeError("Kitty transmit sequence was emitted while show_images=false")
+        if b"\x1b]1337;File=inline=1" in disabled_output:
+            raise RuntimeError("iTerm2 inline image sequence was emitted while show_images=false")
         if args.protocol == "kitty":
             # Best-effort overlay cleanup may happen on disable and/or exit.
             delete = f"\x1b_Ga=d,d=I,i={image_id},q=2\x1b\\".encode()

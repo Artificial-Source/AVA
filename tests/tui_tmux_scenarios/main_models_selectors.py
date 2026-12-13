@@ -12,6 +12,7 @@ from tui_smoke_helpers import (
     save_evidence,
     selected_modal_identity,
     selected_modal_row,
+    exit_session,
     send_keys,
     send_literal,
     tmux,
@@ -21,7 +22,6 @@ from tui_smoke_helpers import (
     wait_for_screen_change,
     wait_for_screen_state,
     wait_for_selected_modal_change,
-    wait_for_session_exit,
 )
 from .common import _finish_main, _main_session, _wait_for_normal_turn_request_count
 
@@ -493,8 +493,7 @@ def scenario_main_models_selectors(ctx: SmokeContext) -> None:
             "A fresh TUI did not load the persisted empty scoped model cycle\n"
             f"screen:\n{scoped_model_cycle_restart_empty}"
         )
-    send_keys(tmux_exe, scoped_persist_session, "C-d")
-    wait_for_session_exit(tmux_exe, scoped_persist_session)
+    exit_session(tmux_exe, scoped_persist_session)
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Scoped model cycle|Search models", "scoped model selector canceled")
     send_keys(tmux_exe, session, "C-p")
@@ -593,8 +592,6 @@ def scenario_main_models_selectors(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, active_session, "Escape")
     wait_for(tmux_exe, active_session, r"stop requested|stopped|submit a new prompt", "thinking active-run stop")
     active_provider.release_request(0)
-    send_keys(tmux_exe, active_session, "C-d")
-    wait_for_session_exit(tmux_exe, active_session)
-    tmux(tmux_exe, "kill-session", "-t", active_session, check=False)
+    exit_session(tmux_exe, active_session)
 
     _finish_main(tmux_exe, session)

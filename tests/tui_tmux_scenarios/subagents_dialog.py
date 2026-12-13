@@ -9,12 +9,11 @@ import time
 from tui_smoke_helpers import (
     SmokeContext,
     save_evidence,
+    exit_session,
     send_keys,
     send_literal,
-    tmux,
     wait_for,
     wait_for_absent,
-    wait_for_session_exit,
 )
 
 
@@ -168,6 +167,4 @@ def scenario_subagents_dialog(ctx: SmokeContext) -> None:
     if re.search(r"[~+]\s+job\s+·\s+(?:list|status|wait|running)|job\s+·\s+(?:list|status|wait|running)", restored, re.IGNORECASE):
         raise RuntimeError(f"restored parent view exposed routine job polling plumbing\nscreen:\n{restored}")
     _assert_workspace_safe(restored, "restored parent view", parent_card=True)
-    send_keys(tmux_exe, session, "C-d")
-    wait_for_session_exit(tmux_exe, session)
-    tmux(tmux_exe, "kill-session", "-t", session, check=False)
+    exit_session(tmux_exe, session)

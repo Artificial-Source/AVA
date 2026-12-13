@@ -13,12 +13,12 @@ from tui_smoke_helpers import (
     capture,
     capture_styled,
     save_evidence,
+    exit_session,
     send_keys,
     send_literal,
     tmux,
     wait_for,
     wait_for_screen_state,
-    wait_for_session_exit,
 )
 from .common import _wait_for_normal_turn_request_count
 
@@ -271,5 +271,4 @@ def scenario_transcript_selection(ctx: SmokeContext) -> None:
     )
     save_evidence(ctx.root, "transcript-selection-multiclick-copied", triple_copied)
 
-    send_keys(ctx.tmux, session, "C-d")
-    wait_for_session_exit(ctx.tmux, session)
+    exit_session(ctx.tmux, session)

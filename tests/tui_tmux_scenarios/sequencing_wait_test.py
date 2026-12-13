@@ -224,6 +224,31 @@ class CaptureFailureTests(unittest.TestCase):
             tui_smoke_helpers.assert_screen_absent_for(CLIENT, SESSION, "Command /plugin", "plugin closed")
 
 
+class SessionExitTests(unittest.TestCase):
+    def test_waits_for_status_and_rejects_crashes_and_lost_server(self) -> None:
+        client = tui_smoke_helpers.TmuxClient("tmux", pathlib.Path("tmux.sock"), {})
+        for result, expected in (
+            (subprocess.CompletedProcess([], 0, "1:17:\n", ""), "1:17:"),
+            (subprocess.CompletedProcess([], 0, "1::11\n", ""), "1::11"),
+            (subprocess.CompletedProcess([], 1, "", "lost server"), "lost server"),
+        ):
+            with self.subTest(expected=expected):
+                # An open pane, then EOF without a wait status, then the
+                # definitive result. Neither intermediate state proves exit.
+                replies = [
+                    subprocess.CompletedProcess([], 0, "", ""),
+                    subprocess.CompletedProcess([], 0, "0::\n", ""),
+                    subprocess.CompletedProcess([], 0, "1::\n", ""),
+                    result,
+                ]
+                with (
+                    mock.patch.object(tui_smoke_helpers, "time", FakeTime()),
+                    mock.patch.object(subprocess, "run", side_effect=replies),
+                    self.assertRaisesRegex(RuntimeError, expected),
+                ):
+                    tui_smoke_helpers.exit_session(client, SESSION)
+
+
 class PluginCommandSettlementTests(unittest.TestCase):
     def test_dismiss_waits_for_delayed_overlay_and_close_before_next_invoke(self) -> None:
         pane = PluginSettlementScript(CTRLC_OVERLAY)

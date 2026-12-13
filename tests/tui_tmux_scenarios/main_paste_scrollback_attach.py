@@ -5,12 +5,12 @@ from __future__ import annotations
 from tui_smoke_helpers import (
     SmokeContext,
     save_evidence,
+    exit_session,
     send_keys,
     send_literal,
     tmux,
     wait_for,
     wait_for_absent,
-    wait_for_session_exit,
     wait_for_screen_state,
 )
 from .common import _main_session
@@ -295,5 +295,4 @@ def scenario_main_paste_scrollback_attach(ctx: SmokeContext) -> None:
     ):
         raise RuntimeError(f"Ctrl+V did not import and queue the clipboard image visibly\nscreen:\n{clipboard_image}")
 
-    send_keys(tmux_exe, session, "C-d")
-    wait_for_session_exit(tmux_exe, session)
+    exit_session(tmux_exe, session)

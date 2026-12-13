@@ -8,12 +8,12 @@ from tui_smoke_helpers import (
     SmokeContext,
     capture,
     save_evidence,
+    exit_session,
     send_keys,
     send_literal,
     tmux,
     wait_for,
     wait_for_screen_state,
-    wait_for_session_exit,
 )
 from .common import _wait_for_normal_turn_request_count
 
@@ -169,8 +169,7 @@ def scenario_transcript_search(ctx: SmokeContext) -> None:
     )
     save_evidence(ctx.root, "transcript-search-idle-jump", jumped_old)
 
-    send_keys(ctx.tmux, session, "C-d")
-    wait_for_session_exit(ctx.tmux, session)
+    exit_session(ctx.tmux, session)
     provider.stop()
     provider_error = provider.stderr_path.read_text(encoding="utf-8", errors="replace")
     if provider_error:

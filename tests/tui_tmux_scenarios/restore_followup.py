@@ -5,11 +5,11 @@ from __future__ import annotations
 from tui_smoke_helpers import (
     SmokeContext,
     save_evidence,
+    exit_session,
     send_keys,
     send_literal,
     tmux,
     wait_for,
-    wait_for_session_exit,
 )
 from .common import _assert_normal_turn_request_count_stays
 
@@ -99,6 +99,4 @@ def scenario_restore_followup(ctx: SmokeContext) -> None:
     if "tmux restore follow-up" in restore_log:
         raise RuntimeError(f"restored follow-up leaked to the fake provider\nrequest log:\n{restore_log}")
     send_keys(tmux_exe, restore_active_session, "C-u")
-    send_keys(tmux_exe, restore_active_session, "C-d")
-    wait_for_session_exit(tmux_exe, restore_active_session)
-    tmux(tmux_exe, "kill-session", "-t", restore_active_session, check=False)
+    exit_session(tmux_exe, restore_active_session)

@@ -14,12 +14,12 @@ from tui_smoke_helpers import (
     POLL_INTERVAL,
     SmokeContext,
     capture,
+    exit_session,
     send_keys,
     send_literal,
     wait_for,
     wait_for_absent,
     wait_for_screen_change,
-    wait_for_session_exit,
 )
 
 
@@ -136,8 +136,7 @@ def _finish_main(tmux_exe: object, session: str) -> None:
     if re.search(r"Command /|Command !", capture(tmux_exe, session)):
         send_keys(tmux_exe, session, "Escape")
         wait_for_absent(tmux_exe, session, r"Command /|Command !", "final local command output closed")
-    send_keys(tmux_exe, session, "C-d")
-    wait_for_session_exit(tmux_exe, session)
+    exit_session(tmux_exe, session)
 
 
 # Match settings while open with either empty or active compact search chrome.

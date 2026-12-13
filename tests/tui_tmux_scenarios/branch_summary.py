@@ -8,7 +8,7 @@ import re
 import shlex
 import time
 
-from tui_smoke_helpers import CSI_U_ESCAPE, SmokeContext, send_keys, send_literal, wait_for, wait_for_absent, wait_for_session_exit
+from tui_smoke_helpers import CSI_U_ESCAPE, SmokeContext, exit_session, send_keys, send_literal, wait_for, wait_for_absent
 
 
 _SYSTEM_PROMPT = (
@@ -275,8 +275,7 @@ def scenario_branch_summary(ctx: SmokeContext) -> None:
     failure_child_before = failure_child_path.read_bytes()
     failure_child_id = failure_child_path.stem
 
-    send_keys(tmux, session, "C-d")
-    wait_for_session_exit(tmux, session)
+    exit_session(tmux, session)
 
     failing_provider = ctx.start_fake_provider("branch-summary-failure", delay_ms=0, scenario="http-error")
     failing_command = ctx.fake_provider_command(
@@ -305,8 +304,7 @@ def scenario_branch_summary(ctx: SmokeContext) -> None:
 
     send_keys(tmux, failing_session, "Escape")
     wait_for_absent(tmux, failing_session, r"Select session|Session tree", "provider-failure selector closed")
-    send_keys(tmux, failing_session, "C-d")
-    wait_for_session_exit(tmux, failing_session)
+    exit_session(tmux, failing_session)
 
     # Persist only the fixed terminal evidence, never generated summary text.
     root.joinpath("evidence").mkdir(exist_ok=True)

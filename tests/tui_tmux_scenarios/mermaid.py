@@ -8,11 +8,11 @@ from tui_smoke_helpers import (
     SmokeContext,
     capture,
     save_evidence,
+    exit_session,
     send_keys,
     send_literal,
     wait_for,
     wait_for_absent,
-    wait_for_session_exit,
 )
 from .common import _wait_for_normal_turn_request_count
 
@@ -103,8 +103,7 @@ def scenario_mermaid(ctx: SmokeContext) -> None:
         raise RuntimeError(f"disable reload unexpectedly launched the Mermaid helper again\nscreen:\n{fallback}")
     save_evidence(ctx.root, "mermaid-disabled-fallback", fallback)
 
-    send_keys(ctx.tmux, session, "C-d")
-    wait_for_session_exit(ctx.tmux, session)
+    exit_session(ctx.tmux, session)
     provider.stop()
     provider_error = provider.stderr_path.read_text(encoding="utf-8", errors="replace")
     if provider_error:

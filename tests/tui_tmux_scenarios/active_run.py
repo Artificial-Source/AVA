@@ -12,13 +12,13 @@ from tui_smoke_helpers import (
     SmokeContext,
     capture,
     save_evidence,
+    exit_session,
     send_keys,
     send_literal,
     tmux,
     wait_for,
     wait_for_absent,
     wait_for_count,
-    wait_for_session_exit,
     wait_for_screen_state,
 )
 from .common import (
@@ -226,9 +226,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
                 f"failed compact request gained chat projection authority ({forbidden!r})\nscreen:\n{failed_compact_closed}"
             )
     save_evidence(root, "active-run-compact-queued-failure-transcript", failed_compact_closed)
-    send_keys(tmux_exe, compact_session, "C-d")
-    wait_for_session_exit(tmux_exe, compact_session)
-    tmux(tmux_exe, "kill-session", "-t", compact_session, check=False)
+    exit_session(tmux_exe, compact_session)
 
     active_workspace.joinpath("active-card.txt").write_text(
         "".join(f"ACTIVE-OLD-LINE-{line:02d}\n" for line in range(1, 31)), encoding="utf-8"
@@ -605,6 +603,4 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     ):
         raise RuntimeError(f"active-run follow-up did not reach the fake provider intact\nrequest log:\n{active_log}")
     wait_for(tmux_exe, active_session, r"follow-up started|headless active prompt complete", "active-run follow-up delivery")
-    send_keys(tmux_exe, active_session, "C-d")
-    wait_for_session_exit(tmux_exe, active_session)
-    tmux(tmux_exe, "kill-session", "-t", active_session, check=False)
+    exit_session(tmux_exe, active_session)
