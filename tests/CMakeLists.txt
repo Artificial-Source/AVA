@@ -478,6 +478,7 @@ set(AVA_TEST_SUITES
 
 # Each named group runs in a fresh process. The unsuffixed CTest covers
 # the main group; the native `ava_tests <suite>` command runs all groups.
+set(AVA_GROUPS_acp protocol sessions history pagination permissions client peer delivery fail_stop)
 set(AVA_GROUPS_curl_transport_process transport progress deadline_eof deadline_sink_error)
 set(AVA_GROUPS_clipboard_image_process helpers list_deadline image_deadline)
 set(AVA_GROUPS_lsp protocol requests startup)
@@ -495,6 +496,15 @@ foreach(AVA_TEST_SUITE IN LISTS AVA_TEST_SUITES)
     endforeach()
   else()
     add_test(NAME ava_tests.${AVA_TEST_SUITE} COMMAND ava_tests ${AVA_TEST_SUITE})
+  endif()
+  if(AVA_TEST_SUITE STREQUAL "acp")
+    # SDK and TSan select the exact name. Cleanup tests are also selected
+    # and can run in parallel even if the protocol group fails. Setup tests
+    # would suppress the protocol checks on any failure.
+    set(_acp_checks ${AVA_SUITE_CASES})
+    list(POP_FRONT _acp_checks _acp_protocol)
+    set_tests_properties(${_acp_protocol} PROPERTIES FIXTURES_REQUIRED ava_acp_checks)
+    set_tests_properties(${_acp_checks} PROPERTIES FIXTURES_CLEANUP ava_acp_checks)
   endif()
   # Keep pre-main libcwd diagnostics quiet without replacing the caller's
   # rcfile policy. ava_tests itself routes all output produced from main.
@@ -1690,7 +1700,7 @@ foreach(_ava_test IN LISTS AVA_REGISTERED_TESTS)
     # short source checks and leave cores idle at the end of the run.
     set_tests_properties(${_ava_test} PROPERTIES COST 6)
   endif()
-  if(_ava_test MATCHES "^ava_tests\\.(process_|(curl_transport_process|clipboard_image_process|mcp|lsp)($|\\.)|plugin_runner_process$|tools$|plugin$|app_rpc$|acp$)"
+  if(_ava_test MATCHES "^ava_tests\\.(process_|(acp|curl_transport_process|clipboard_image_process|mcp|lsp)($|\\.)|plugin_runner_process$|tools$|plugin$|app_rpc$)"
       OR _ava_test STREQUAL "ava_cli.headless_rpc_bash_process_cleanup")
     set_tests_properties(${_ava_test} PROPERTIES COST 10)
     set_property(TEST ${_ava_test} APPEND PROPERTY LABELS "process;process-heavy;load-sensitive")

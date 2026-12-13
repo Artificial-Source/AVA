@@ -28,6 +28,8 @@ The test suite is built as `build/tests/ava_tests` and registered as focused `av
 
 `curl_transport_process`, `clipboard_image_process`, `lsp`, `mcp`, and `process_deadline` each have a main CTest and separate groups that can run alongside it. Use `-R '^ava_tests\.lsp(\.|$)'` to include all LSP groups, or `build/tests/ava_tests lsp` to run them in order. An exact CTest name such as `^ava_tests\.lsp$` runs only the main group.
 
+Selecting `-R '^ava_tests\.acp$'` includes all ACP groups. After the protocol checks, CTest can run the session, client, permission and peer checks in parallel, even if a protocol check failed. Use `-R '^ava_tests\.acp\.history$'` to isolate one group, or `build/tests/ava_tests acp` to run them all in order. Use CTest's total elapsed time for the complete selection, not the time of the protocol check alone.
+
 Every `ava_tests.*` CTest registers `SKIP_RETURN_CODE 77`. The C++ runner returns 77 only when every case skipped and no assertions ran; a successful suite with assertions and skipped cases instead prints `passed with N skipped case(s)` and passes. `request_skip(case, reason)` prints each case and reason immediately.
 
 Linux CI requires `ava_tests.containment`, `ava_tests.tools`, `ava_tests.session`, `ava_tests.process_monitor`, `ava_tests.process_adoption_posix`, `ava_tests.process_capability_posix`, `ava_tests.process_deadline`, `ava_tests.process_deadline.launch`, `ava_tests.process_launch_protocol_posix`, `ava_tests.process_readiness`, `ava_tests.process_supervisor_posix`, and `ava_release.provenance` to execute and pass. `.github/workflows/ci.yml` supplies these `--require` gates to `scripts/summarize-test-results.py`: required-suite skips and any tests unable to run fail the summary.

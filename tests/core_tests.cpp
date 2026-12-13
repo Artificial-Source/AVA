@@ -33,7 +33,7 @@ void run_core_utf8_tests();
 void run_core_fd_helpers_tests();
 void run_test_harness_tests();
 void run_diagnostics_tests();
-void run_acp_tests();
+void run_acp_tests(std::string_view group);
 void run_session_tests();
 void run_session_run_controller_tests();
 void run_session_title_coordinator_tests();
@@ -131,6 +131,7 @@ struct TestSuite
 
 // These groups inspect process-wide state (environment, descriptor limits
 // or waitpid(-1)). Let CTest overlap them in separate processes, not threads.
+constexpr std::array<std::string_view, 9> kAcpGroups{"protocol", "sessions", "history", "pagination", "permissions", "client", "peer", "delivery", "fail_stop"};
 constexpr std::array<std::string_view, 4> kCurlGroups{"transport", "progress", "deadline_eof", "deadline_sink_error"};
 constexpr std::array<std::string_view, 3> kClipboardGroups{"helpers", "list_deadline", "image_deadline"};
 constexpr std::array<std::string_view, 3> kLspGroups{"protocol", "requests", "startup"};
@@ -143,7 +144,7 @@ constexpr std::array kTestSuites{
     TestSuite{"core_fd_helpers", run_core_fd_helpers_tests},
     TestSuite{"test_harness", run_test_harness_tests},
     TestSuite{"diagnostics", run_diagnostics_tests},
-    TestSuite{"acp", run_acp_tests},
+    TestSuite{.name = "acp", .run = nullptr, .run_group = run_acp_tests, .groups = kAcpGroups},
     TestSuite{"session", run_session_tests},
     TestSuite{"session_run_controller", run_session_run_controller_tests},
     TestSuite{"session_title_coordinator", run_session_title_coordinator_tests},

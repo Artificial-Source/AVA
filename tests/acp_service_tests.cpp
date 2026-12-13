@@ -856,7 +856,8 @@ void test_acp_cross_process_lease_and_bounded_streaming()
   environment.push_back(nullptr);
   char executable[] = "/proc/self/exe";
   char suite[] = "acp";
-  char* arguments[] = {executable, suite, nullptr};
+  char group[] = "history";
+  char* arguments[] = {executable, suite, group, nullptr};
   pid_t child = -1;
   int const spawned = posix_spawn(&child, executable, nullptr, nullptr, arguments, environment.data());
   if (!ava::tests::require(spawned == 0, "lease fixture executes an independent test process: spawn errno=" + std::to_string(spawned)))
