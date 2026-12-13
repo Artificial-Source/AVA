@@ -213,6 +213,20 @@ def _clone_comparison_seed(source: pathlib.Path, seed: pathlib.Path) -> None:
     run_fixture_git(source, "clone", "--no-local", *args)
 
 
+def _checkout_comparison_tree(path: pathlib.Path, revision: str, commit_time: int) -> None:
+    run_fixture_git(path, "checkout", "--detach", revision)
+    # Use the commit's timestamp, as git archive does. With second-resolution
+    # Git stat checks, freshly checked-out files otherwise look racy and every
+    # read-only status/diff hashes the entire tree again. Refresh from the real
+    # bytes once; subsequent edits must still be visible to all live checks.
+    times = (commit_time, commit_time)
+    for directory, _, files in os.walk(path):
+        for name in files:
+            if name != ".git":
+                os.utime(os.path.join(directory, name), times, follow_symlinks=False)
+    run_fixture_git(path, "update-index", "--refresh")
+
+
 class BenchmarkHarnessTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -656,7 +670,15 @@ class BenchmarkHarnessTests(unittest.TestCase):
         # checks cannot affect another test or the read-only source checkout.
         # The private class-owned seed copies objects without linking to the source;
         # per-test clones may safely borrow objects from that seed until class cleanup.
-        harness_commit = run_fixture_git(source_repository, "rev-parse", "HEAD^{commit}")
+        revisions = run_fixture_git(
+            source_repository, "rev-list", "--timestamp", "--no-walk=unsorted",
+            "HEAD", before_commit, after_commit, "--",
+        )
+        commit_times = {
+            revision: int(timestamp)
+            for timestamp, revision in (line.split() for line in revisions.splitlines())
+        }
+        harness_commit = next(iter(commit_times))  # --no-walk=unsorted preserves argument order.
         seed = self.comparison_fixture_seed(source_repository)
         with benchmark_temporary_directory() as temporary:
             root = pathlib.Path(temporary)
@@ -685,7 +707,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 # including when a sibling checkout failed.
                 with concurrent.futures.ThreadPoolExecutor(max_workers=len(worktrees)) as pool:
                     checkouts = [
-                        pool.submit(run_fixture_git, path, "checkout", "--detach", revision)
+                        pool.submit(_checkout_comparison_tree, path, revision, commit_times[revision])
                         for path, revision in worktrees
                     ]
                     before, after = self.comparison_documents()
@@ -1223,8 +1245,6 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 return run_fixture_git(repository, *arguments)
 
             git("init")
-            git("config", "user.name", "Benchmark Self Test")
-            git("config", "user.email", "benchmark@example.invalid")
             production_files = (
                 "src/ava/http/curl_transport.cpp",
                 "src/ava/http/curl_transport.h",
@@ -1246,13 +1266,11 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 path.write_text(f"before:{relative}\n", encoding="utf-8")
             git("add", ".")
             git("commit", "-m", "before")
-            before_commit = git("rev-parse", "HEAD")
-            before_tree = git("rev-parse", "HEAD^{tree}")
+            before_commit, before_tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
             (repository / "src/ava/plugin/runner_io.cpp").write_text("new plugin process seam\n", encoding="utf-8")
             git("add", "src/ava/plugin/runner_io.cpp")
             git("commit", "-m", "after")
-            after_commit = git("rev-parse", "HEAD")
-            after_tree = git("rev-parse", "HEAD^{tree}")
+            after_commit, after_tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
 
             before_root = root / "before"
             after_root = root / "after"
@@ -1325,8 +1343,6 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 return run_fixture_git(repository, *arguments)
 
             git("init")
-            git("config", "user.name", "Benchmark Self Test")
-            git("config", "user.email", "benchmark@example.invalid")
             initial_paths = (
                 "src/ava/http/curl_transport.cpp",
                 "src/ava/tools/bash_tool.cpp",
@@ -1429,8 +1445,6 @@ class BenchmarkHarnessTests(unittest.TestCase):
 
             for directory in (submodule, repository):
                 run_git(directory, "init")
-                run_git(directory, "config", "user.name", "Benchmark Self Test")
-                run_git(directory, "config", "user.email", "benchmark@example.invalid")
             (submodule / "fixture.txt").write_text("fixture\n", encoding="utf-8")
             run_git(submodule, "add", "fixture.txt")
             run_git(submodule, "commit", "-m", "fixture")
