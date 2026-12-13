@@ -8,6 +8,7 @@
 #include "tests/support/test_env.h"
 #include "tests/support/test_harness.h"
 #include "tests/support/tui_test_support.h"
+#include "ava/process/supervisor_test_support.h"
 #include "ava/app/command_plugins.h"
 #include "ava/app/headless_policy.h"
 #include "ava/app/plugin_ui_capability.h"
@@ -51,6 +52,22 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <unistd.h>
+
+namespace ava::plugin {
+
+struct PluginProcessTestAccess
+{
+  static void advance_command_time(PluginProcess& process, std::chrono::milliseconds elapsed) { process.command_time_advance_ += elapsed; }
+
+  static ava::process::testing::ProcessMonitorSnapshot monitor_snapshot(PluginProcess const& process)
+  {
+    return ava::process::testing::SupervisorTestAccess::monitor_snapshot(process.operation_scope_.supervisor());
+  }
+
+  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+};
+
+}  // namespace ava::plugin
 
 namespace {
 
@@ -586,6 +603,11 @@ void test_plugin_runner_ui_handler_failure_cancel_and_child_exit_cleanup()
   }
 }
 
+bool has_timeout_ms(ava::core::Error const& error, std::string_view milliseconds)
+{
+  return std::ranges::any_of(error.context(), [milliseconds](auto const& item) { return item.key == "timeout_ms" && item.value == milliseconds; });
+}
+
 // With UI authority the short request timeout is replaced by the inactivity limit, so a plugin that takes longer than
 // the request timeout still finishes; without UI authority the same plugin times out.
 void test_plugin_runner_ui_authority_alone_can_raise_command_timeout()
@@ -607,7 +629,11 @@ void test_plugin_runner_ui_authority_alone_can_raise_command_timeout()
     if (with_authority)
     {
       handler = ava::plugin::PluginUiHandler{
-          .callback = [](ava::plugin::PluginUiRequest const&, ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
+          .callback = [&process](ava::plugin::PluginUiRequest const&, ava::plugin::CancelCallback const&) -> ava::core::Result<ava::plugin::PluginUiAction> {
+            auto const monitor = ava::plugin::PluginProcessTestAccess::monitor_snapshot(**process);
+            expect(monitor.records.size() == 1 && monitor.records.front().execution_deadline &&
+                       *monitor.records.front().execution_deadline != ava::process::ProcessDeadline::max(),
+                   "the bounded plugin has a finite Supervisor execution deadline during the UI exchange");
             return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
           }};
     }
@@ -616,21 +642,21 @@ void test_plugin_runner_ui_authority_alone_can_raise_command_timeout()
 
   auto capable = run_case("capable", true);
   auto ordinary = run_case("ordinary", false);
-  bool const correct = capable && capable->ok && !ordinary && ordinary.error().message().find("timed out") != std::string::npos;
+  bool const correct = capable && capable->ok && !ordinary && ordinary.error().code() == ava::core::ErrorCode::TimedOut &&
+                       ordinary.error().message().find("timed out") != std::string::npos && has_timeout_ms(ordinary.error(), "60");
   expect(correct, "only an explicit UI authority replaces the request timeout by the inactivity limit; ordinary command timeout remains unchanged" +
                       std::string(correct ? ""
                                           : " (capable=" + (capable ? std::string("ok") : capable.error().format()) +
                                                 ", ordinary=" + (ordinary ? std::string("ok") : ordinary.error().format()) + ")"));
 }
 
-// Start a plugin with UI authority for ui.status whose script continues with body after it read the command request,
-// call its "run" command (whose result id is ava_command_inactivity) with handler, and return the result together
-// with how long the call took.
-//
-// Like the application does for a command with UI authority, the plugin process gets no Supervisor lifetime limit:
-// only the runner's inactivity limit (kPluginUiCommandInactivityTimeout) and cancellation bound the call.
-std::pair<ava::core::Result<ava::plugin::PluginCommandCallResult>, std::chrono::steady_clock::duration> run_ui_command_script(
-    std::string_view suffix, std::string const& body, ava::plugin::PluginUiHandler handler)
+ // Keep part of each timeout on the real clock so the child and the runner exercise a genuine silent wait.
+constexpr std::chrono::milliseconds kRealInactivityWait{350};
+static_assert(ava::plugin::kPluginUiCommandInactivityTimeout == std::chrono::seconds(10));
+
+ // Like the application, give the UI command no Supervisor lifetime limit. Its script continues with body
+ // after receiving the command; only the runner's inactivity limit and cancellation bound the call.
+ava::core::Result<std::unique_ptr<ava::plugin::PluginProcess>> start_ui_command_script(std::string_view suffix, std::string const& body)
 {
   auto const root = create_empty_root("plugin-ui-inactivity-" + std::string(suffix));
   auto const workspace = root / "workspace";
@@ -638,78 +664,114 @@ std::pair<ava::core::Result<ava::plugin::PluginCommandCallResult>, std::chrono::
   auto const plugin_dir = root / "plugins" / id;
   std::filesystem::create_directories(workspace);
   auto manifest = load_ui_manifest(plugin_dir, id, "[\"commands\",\"ui.status\"]");
-  write_text(plugin_dir / "plugin.sh", "IFS= read -r initialize\nprintf '%s\\n' '" + initialized_record() + "'\nIFS= read -r command\n" + body);
+  write_text(plugin_dir / "plugin.sh", "IFS= read -r initialize\nprintf '%s\\n' '" + initialized_record() + "'\nIFS= read -r command || exit 1\n" + body);
   auto options = ui_runner_options(workspace);
   options.bounded_lifetime = false;
-  auto process = ava::plugin::PluginProcess::start(std::move(manifest), std::move(options));
-  if (!process)
-    return {ava::core::Result<ava::plugin::PluginCommandCallResult>(std::unexpected(std::move(process.error()))), {}};
-  auto const started = std::chrono::steady_clock::now();
-  auto result = (*process)->call_command("run", "{}", "inactivity", nullptr, nullptr, std::move(handler));
-  return {std::move(result), std::chrono::steady_clock::now() - started};
+  return ava::plugin::PluginProcess::start(std::move(manifest), std::move(options));
 }
 
-// A command with UI authority has no limit on its total duration, but a plugin that sends nothing for
-// kPluginUiCommandInactivityTimeout, while AVA is not waiting for the user, is stopped with a timeout.
-//
-// Takes kPluginUiCommandInactivityTimeout (10 s) to run.
+void expect_ui_inactivity_timeout(ava::core::Result<ava::plugin::PluginCommandCallResult> const& result, std::chrono::steady_clock::duration elapsed)
+{
+  using namespace std::chrono_literals;
+  ava::tests::expect_all("a UI command whose plugin sends nothing for 10 seconds fails with a timeout",
+                         {{"failed", !result},
+                          {"timed out", !result && result.error().code() == ava::core::ErrorCode::TimedOut},
+                          {"fixed message", !result && result.error().message() == "plugin stopped responding: it sent nothing for 10 seconds"},
+                          {"full timeout", !result && has_timeout_ms(result.error(), "10000")},
+                          {"not before the limit", elapsed >= kRealInactivityWait},
+                          {"soon after the limit", elapsed < kRealInactivityWait + 5s}});
+}
+
 void test_plugin_runner_ui_inactivity_timeout_stops_a_silent_plugin()
 {
   using namespace std::chrono_literals;
+  auto process = start_ui_command_script("silent", "printf '%s\\n' \"$command\" > command.txt\nwhile IFS= read -r line; do :; done\n");
+  if (!ava::tests::require(process.has_value(), process ? "silent plugin starts" : process.error().format()))
+    return;
+  auto& plugin = **process;
   bool handler_called = false;
   ava::plugin::PluginUiHandler handler{
       .callback = [&handler_called](ava::plugin::PluginUiRequest const&, ava::plugin::CancelCallback) -> ava::core::Result<ava::plugin::PluginUiAction> {
         handler_called = true;
         return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
       }};
-  // After the command request the plugin sends nothing, and only waits until AVA ends it.
-  auto const [result, elapsed] = run_ui_command_script("silent", "while IFS= read -r line; do :; done\n", std::move(handler));
-  ava::tests::expect_all(
-      "a UI command whose plugin sends nothing for 10 seconds fails with a timeout",
-      {{"failed", !result},
-       {"timed out", !result && result.error().code() == ava::core::ErrorCode::TimedOut},
-       {"fixed message", !result && result.error().message().find("plugin stopped responding: it sent nothing for 10 seconds") != std::string::npos},
-       {"not before the limit", elapsed >= ava::plugin::kPluginUiCommandInactivityTimeout - 100ms},
-       {"soon after the limit", elapsed < ava::plugin::kPluginUiCommandInactivityTimeout + 5s},
-       {"no UI request", !handler_called}});
+  ava::plugin::PluginProcessTestAccess::advance_command_time(plugin, 10s - kRealInactivityWait);
+  auto const started = std::chrono::steady_clock::now();
+  auto const result = plugin.call_command("run", "{}", "inactivity", nullptr, nullptr, std::move(handler));
+  expect_ui_inactivity_timeout(result, std::chrono::steady_clock::now() - started);
+  expect(read_text(plugin.manifest().directory / "command.txt").find(R"("id":"ava_command_inactivity")") != std::string::npos,
+         "the silent plugin received the command");
+  expect(!handler_called, "the silent plugin sent no UI request");
+  expect(plugin.shutdown().has_value(), "the silent plugin settled");
 }
 
-// The time AVA waits for the user does not count toward the inactivity limit, and answering a UI request starts
-// a new period: here more than kPluginUiCommandInactivityTimeout passes between the plugin's status record and its
-// command result, yet the command succeeds.
-//
-// Takes 12 s to run: the handler takes 6 s to answer (a user), then the plugin is silent for another 6 s.
 void test_plugin_runner_ui_answer_restarts_the_inactivity_period()
 {
   using namespace std::chrono_literals;
-  static constexpr auto kUserTime = 6s;
-  std::size_t answers = 0;
-  ava::plugin::PluginUiHandler handler{.callback = [&answers](ava::plugin::PluginUiRequest const&,
-                                                              ava::plugin::CancelCallback cancel_requested) -> ava::core::Result<ava::plugin::PluginUiAction> {
-    // Take as long as a user would, unless the command is canceled in the meantime.
-    auto const answer_at = std::chrono::steady_clock::now() + kUserTime;
-    while (std::chrono::steady_clock::now() < answer_at)
-    {
-      if (cancel_requested && cancel_requested())
-        return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "canceled"));
-      std::this_thread::sleep_for(10ms);
-    }
-    ++answers;
-    return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
-  }};
-  auto const [result, elapsed] =
-      run_ui_command_script("answer",
-                            "printf '%s\\n' '" + status_record("status", "waiting for the user") +
-                                "'\n"
-                                "IFS= read -r action\n"
-                                "/bin/sleep 6\n"
-                                "printf '%s\\n' '{\"id\":\"ava_command_inactivity\",\"type\":\"command.result\",\"ok\":true,\"content\":\"done\"}'\n"
-                                "while IFS= read -r line; do :; done\n",
-                            std::move(handler));
-  ava::tests::expect_all("waiting for the user does not count, and an answered UI request restarts the inactivity period",
-                         {{"succeeded", result && result->ok && result->content == "done"},
-                          {"one answer", answers == 1},
-                          {"longer than the limit", elapsed > ava::plugin::kPluginUiCommandInactivityTimeout}});
+  using Clock = std::chrono::steady_clock;
+  using ava::plugin::PluginProcessTestAccess;
+  struct Exchange
+  {
+    std::chrono::milliseconds user_time;
+    std::chrono::milliseconds after_answer;
+    bool sends_result;
+
+    AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+  };
+  auto run_case = [](std::string_view suffix, Exchange exchange) {
+    std::string body =
+        "printf '%s\\n' '" + status_record("status", "waiting for the user") + "'\nIFS= read -r action || exit 1\nprintf '%s\\n' \"$action\" > action.txt\n";
+    if (exchange.sends_result)
+      body += "printf '%s\\n' '{\"id\":\"ava_command_inactivity\",\"type\":\"command.result\",\"ok\":true,\"content\":\"done\"}'\n";
+    body += "while IFS= read -r line; do :; done\n";
+    auto process = start_ui_command_script(suffix, body);
+    if (!ava::tests::require(process.has_value(), process ? "answer fixture starts" : process.error().format()))
+      return;
+    auto& plugin = **process;
+    std::size_t answers = 0;
+    Clock::time_point answered_at;
+    ava::plugin::PluginUiHandler handler{
+        .callback = [&](ava::plugin::PluginUiRequest const&,
+                        ava::plugin::CancelCallback const& cancel_requested) -> ava::core::Result<ava::plugin::PluginUiAction> {
+          // The command clock cannot advance the Supervisor. Inspect its live record while the child waits.
+          auto const monitor = PluginProcessTestAccess::monitor_snapshot(plugin);
+          expect(monitor.records.size() == 1 && !monitor.records.front().execution_deadline, "the UI command has no Supervisor execution deadline");
+          PluginProcessTestAccess::advance_command_time(plugin, exchange.user_time);
+          if (!cancel_requested || cancel_requested())
+            return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "canceled"));
+          ++answers;
+          answered_at = Clock::now();
+          return ava::plugin::PluginUiAction{.action = ava::plugin::PluginUiActionKind::Ack, .option_id = {}};
+        }};
+     // The first cancellation check after the handler returns is in the new inactivity period. Charge
+     // the second interval only then, never as part of the user wait or on a subsequent poll.
+    bool advanced = false;
+    auto cancel_requested = [&] {
+      if (answers != 0 && !advanced)
+      {
+        PluginProcessTestAccess::advance_command_time(plugin, exchange.after_answer);
+        advanced = true;
+      }
+      return false;
+    };
+    auto const result = plugin.call_command("run", "{}", "inactivity", cancel_requested, nullptr, std::move(handler));
+    auto const elapsed = Clock::now() - answered_at;
+    ava::tests::expect_all(
+        "the plugin receives the answer after waiting for the user",
+        {{"one answer", answers == 1},
+         {"advanced after answering", advanced},
+         {"received ack", read_text(plugin.manifest().directory / "action.txt") == "{\"id\":\"status\",\"type\":\"ui.action\",\"action\":\"ack\"}\n"},
+         {"settled", plugin.shutdown().has_value()}});
+    if (exchange.sends_result)
+      expect(result && result->ok && result->content == "done", "the command succeeds after two six-second intervals separated by an answer");
+    else
+      expect_ui_inactivity_timeout(result, elapsed);
+  };
+
+   // The first exchange outlasts the limit in total. The second outlasts it in the handler alone, then
+   // exercises the full fresh period right up to expiry while the plugin waits silently for shutdown.
+  run_case("answer", {.user_time = 6s, .after_answer = 6s, .sends_result = true});
+  run_case("silentafteranswer", {.user_time = 11s, .after_answer = 10s - kRealInactivityWait, .sends_result = false});
 }
 
 struct CapabilityFixture

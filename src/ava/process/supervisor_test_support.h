@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace ava::process::testing {
@@ -67,6 +68,7 @@ struct ProcessMonitorRecordRow
   std::uint64_t current_delay_milliseconds = 0;
   std::uint64_t probe_count = 0;
   std::uint64_t reset_count = 0;
+  std::optional<ProcessDeadline> execution_deadline;
 
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };

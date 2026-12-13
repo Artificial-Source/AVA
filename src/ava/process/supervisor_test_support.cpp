@@ -209,6 +209,7 @@ ProcessMonitorSnapshot SupervisorTestAccess::monitor_snapshot(Supervisor const& 
         .current_delay_milliseconds = current_record_delay(*record),
         .probe_count = record->leader_monitor.probe_count + record->sentinel_monitor.probe_count,
         .reset_count = record->leader_monitor.reset_count + record->sentinel_monitor.reset_count,
+        .execution_deadline = record->policy.execution_deadline,
     });
   }
 #else

@@ -189,27 +189,29 @@ ava::core::Result<PluginCommandCallResult> PluginProcess::call_command(std::stri
   // With UI authority the timeout is an inactivity limit: the deadline is pushed back after every record from the
   // plugin and after every UI request that AVA answered, so the time spent waiting for the user does not count.
   std::chrono::milliseconds const timeout = ui_handler ? std::chrono::milliseconds(kPluginUiCommandInactivityTimeout) : options_.request_timeout;
-  auto deadline = std::chrono::steady_clock::now() + timeout;
+  auto command_deadline = std::chrono::steady_clock::now() + timeout;
+   // Project command time back onto the steady clock at each I/O boundary. An advance before the last activity
+   // cancels out; an advance since then consumes the current period. Neither the timeout nor Supervisor time changes.
+  auto deadline = [&] { return command_deadline - command_time_advance_; };
   auto note_activity = [&] {
     if (ui_handler)
-      deadline = std::chrono::steady_clock::now() + timeout;
+      command_deadline = std::chrono::steady_clock::now() + command_time_advance_ + timeout;
   };
-  std::string const no_response_message = ui_handler ? "plugin stopped responding: it sent nothing for " +
-                                                            std::to_string(kPluginUiCommandInactivityTimeout.count()) + " seconds"
-                                                      : "timed out waiting for plugin command result";
+  std::string const no_response_message =
+      ui_handler ? "plugin stopped responding: it sent nothing for " + std::to_string(kPluginUiCommandInactivityTimeout.count()) + " seconds"
+                 : "timed out waiting for plugin command result";
 
   std::string const request_id = call_id.empty() ? "ava_" + std::to_string(next_request_id_++) : "ava_command_" + std::string(call_id);
   std::string request = "{\"id\":" + json_string(request_id) + ",\"type\":\"command.call\",\"command\":" + json_string(command_name) +
                         ",\"arguments\":" + std::string(arguments_json) + ",\"context\":{\"call_id\":" + json_string(call_id) +
                         ",\"workspace\":" + json_string(options_.workspace_dir.string()) + "}}";
-  if (auto written = write_record(request, deadline, timeout, "timed out writing plugin command request", cancel_requested); !written)
+  if (auto written = write_record(request, deadline(), timeout, "timed out writing plugin command request", cancel_requested); !written)
     return std::unexpected(std::move(written.error()));
 
   PluginUiProtocolState ui_state;
   while (true)
   {
-    auto record = read_record(deadline, timeout, no_response_message, "plugin process closed stdout before plugin command result",
-                              cancel_requested);
+    auto record = read_record(deadline(), timeout, no_response_message, "plugin process closed stdout before plugin command result", cancel_requested);
     if (!record)
       return std::unexpected(std::move(record.error()));
     note_activity();
@@ -258,7 +260,7 @@ ava::core::Result<PluginCommandCallResult> PluginProcess::call_command(std::stri
         auto error = protocol_error("plugin UI action serialization failed", manifest_);
         return std::unexpected(fail_process(ava::process::TerminationReasonV1::ProtocolFailure, std::move(error)));
       }
-      if (auto written = write_record(*response, deadline, timeout, "timed out writing plugin UI action", cancel_requested); !written)
+      if (auto written = write_record(*response, deadline(), timeout, "timed out writing plugin UI action", cancel_requested); !written)
         return std::unexpected(std::move(written.error()));
       continue;
     }
@@ -268,7 +270,7 @@ ava::core::Result<PluginCommandCallResult> PluginProcess::call_command(std::stri
       return std::unexpected(fail_process(ava::process::TerminationReasonV1::ProtocolFailure, std::move(error)));
     }
 
-    auto proxy_handled = handle_proxy_record(*record, deadline, timeout, proxy_handler, cancel_requested);
+    auto proxy_handled = handle_proxy_record(*record, deadline(), timeout, proxy_handler, cancel_requested);
     if (!proxy_handled)
       return std::unexpected(std::move(proxy_handled.error()));
     if (*proxy_handled)

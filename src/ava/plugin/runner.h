@@ -209,6 +209,8 @@ class PluginProcess final
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 
  private:
+  friend struct PluginProcessTestAccess;
+
   [[nodiscard]] ava::core::VoidResult launch(CancelCallback const& cancel_requested);
   [[nodiscard]] ava::core::VoidResult initialize(CancelCallback cancel_requested = nullptr);
   [[nodiscard]] ava::core::VoidResult write_record(std::string_view record, std::chrono::steady_clock::time_point deadline, std::chrono::milliseconds timeout,
@@ -244,6 +246,8 @@ class PluginProcess final
   PluginRunnerOptions options_;
   PluginInitialization initialization_;
   std::chrono::steady_clock::time_point startup_deadline_{};
+  // Additional elapsed time since command start. Only the synchronous command tests advance it.
+  std::chrono::steady_clock::duration command_time_advance_{};
   ava::process::ProcessScopeV1 operation_scope_;
   ava::process::ProcessHandle process_handle_;
   ava::process::PipeEndpoint standard_input_;
