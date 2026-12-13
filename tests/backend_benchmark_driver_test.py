@@ -21,6 +21,8 @@ import unittest
 from unittest import mock
 
 TESTS_DIR = pathlib.Path(__file__).resolve().parent
+CTEST = os.environ.get("AVA_TEST_CTEST", "ctest")
+CMAKE = os.environ.get("AVA_TEST_CMAKE", "cmake")
 REPO_ROOT = TESTS_DIR.parent
 HARNESS_PATH = TESTS_DIR / "backend_benchmark_test.py"
 SCRIPT_PATH = REPO_ROOT / "scripts" / "benchmark-backend.py"
@@ -393,7 +395,7 @@ class BenchmarkDriverTests(unittest.TestCase):
         if build is None:
             self.skipTest("effective registration checks require AVA_TEST_BUILD_DIR")
         completed = subprocess.run(
-            ["ctest", "--test-dir", build, "--show-only=json-v1"],
+            [CTEST, "--test-dir", build, "--show-only=json-v1"],
             check=True, capture_output=True, text=True, timeout=test_timeout(15),
         )
         tests = {
@@ -408,6 +410,10 @@ class BenchmarkDriverTests(unittest.TestCase):
         for name, properties in tests.items():
             self.assertNotIn("ava_process_load", properties.get("RESOURCE_LOCK", []), name)
             self.assertNotIn("RUN_SERIAL", properties, name)
+            # Even a small explicit priority can override a faster measured time.
+            self.assertNotIn("COST", properties, name)
+            if name.startswith("ava_tests."):
+                self.assertEqual(properties["SKIP_RETURN_CODE"], 77, name)
 
         for name in ("ava_benchmark.harness_self_test", "ava_benchmark.process_harness_self_test", "ava_tests.benchmark_driver"):
             properties = tests[name]
@@ -418,14 +424,9 @@ class BenchmarkDriverTests(unittest.TestCase):
                 assert_default_processors(name)
         live = tests["ava_benchmark.live_git_self_test"]
         self.assertGreaterEqual(live["TIMEOUT"], 120)
-        self.assertNotIn("RUN_SERIAL", live)
-        assert_default_processors("ava_benchmark.live_git_self_test")
-        for name in ("ava_benchmark.smoke", "ava_benchmark.process_smoke"):
-            properties = tests[name]
-            self.assertNotIn("RUN_SERIAL", properties, name)
-            assert_default_processors(name)
-            self.assertEqual(properties["COST"], 20, name)
-            self.assertNotIn("RESOURCE_LOCK", properties, name)
+        for name in ("ava_benchmark.smoke", "ava_benchmark.process_smoke", "ava_benchmark.live_git_self_test",
+                     "ava_benchmark.process_harness_self_test"):
+            self.assertNotIn("RESOURCE_LOCK", tests[name], name)
 
         independent_process_suites = (
             "ava_tests.process_gate",
@@ -441,35 +442,61 @@ class BenchmarkDriverTests(unittest.TestCase):
             "ava_tests.acp",
             "ava_cli.headless_rpc_bash_process_cleanup",
         )
-        for name in independent_process_suites:
-            properties = tests[name]
-            assert_default_processors(name)
-            self.assertEqual(properties["COST"], 10, name)
-            self.assertNotIn("RESOURCE_LOCK", properties, name)
-            self.assertNotIn("RUN_SERIAL", properties, name)
-
-        parallel_runner = tests["ava_build.parallel_test_runner"]
-        assert_default_processors("ava_build.parallel_test_runner")
-        self.assertEqual(parallel_runner["COST"], 8)
-        self.assertNotIn("RESOURCE_LOCK", parallel_runner)
-
-        headless = tests["ava_cli.headless_parallel_read_search_tools"]
-        assert_default_processors("ava_cli.headless_parallel_read_search_tools")
-        self.assertEqual(headless["COST"], 5)
-
-        for name in ("ava_release.package_linux", "ava_release.package_timeout_cleanup"):
-            if name in tests:
-                properties = tests[name]
-                assert_default_processors(name)
-                self.assertNotIn("RESOURCE_LOCK", properties, name)
-                self.assertNotIn("RUN_SERIAL", properties, name)
-
-        for name in ("ava_tests.benchmark_driver", "ava_benchmark.process_harness_self_test", "ava_benchmark.live_git_self_test"):
+        for name in (*independent_process_suites, "ava_build.parallel_test_runner", "ava_tests.benchmark_driver"):
             assert_default_processors(name)
             self.assertNotIn("RESOURCE_LOCK", tests[name], name)
-        for name, properties in tests.items():
-            if name.startswith("ava_tests."):
-                self.assertEqual(properties["SKIP_RETURN_CODE"], 77, name)
+
+        assert_default_processors("ava_cli.headless_parallel_read_search_tools")
+        for name in ("ava_release.package_linux", "ava_release.package_timeout_cleanup"):
+            if name in tests:
+                assert_default_processors(name)
+                self.assertNotIn("RESOURCE_LOCK", tests[name], name)
+
+    def test_parallel_order_uses_latest_success_across_filtered_runs(self) -> None:
+        # Seed old measurements instead of sleeping or depending on filesystem speed.
+        # Only "changed" should get a new duration in the filtered run.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            history = root / "Testing/Temporary/CTestCostData.txt"
+            history.parent.mkdir(parents=True)
+            previous = (
+                "ava_tests.changed 100 99\nava_tests.held 4 20\nava_tests.skipped 1 40\n"
+                "ava_tests.failed 2 3\n---\nava_tests.failed\n"
+            )
+            history.write_text(previous, encoding="utf-8")
+            hook = root / "CTestCustom.cmake"
+            template = (TESTS_DIR / "test_cost_history.cmake").read_text(encoding="utf-8")
+            hook.write_text(template.replace("@CMAKE_COMMAND@", CMAKE), encoding="utf-8")
+            (root / "CTestTestfile.cmake").write_text(
+                'add_test(ava_tests.new /bin/true)\n'
+                'add_test(ava_tests.failed /bin/false)\n'
+                'add_test(ava_tests.changed /bin/true)\n'
+                'add_test(ava_tests.held /bin/true)\n'
+                'add_test(ava_tests.skipped /bin/sh -c "exit 77")\n'
+                'set_tests_properties(ava_tests.skipped PROPERTIES SKIP_RETURN_CODE 77)\n',
+                encoding="utf-8",
+            )
+
+            def starts(*args: str, failure: bool = False) -> list[str]:
+                result = subprocess.run(
+                    [CTEST, "--test-dir", temporary, "-j", "2", "--no-tests=error", *args],
+                    capture_output=True, text=True, timeout=test_timeout(15),
+                )
+                self.assertEqual(result.returncode != 0, failure, result.stdout + result.stderr)
+                return re.findall(r"Start\s+\d+: ava_tests\.(\w+)", result.stdout)
+
+            for listing in ("-N", "--show-only=json-v1"):
+                self.assertEqual(starts(listing), [])
+                self.assertEqual(history.read_text(encoding="utf-8"), previous)
+
+            # Configure an existing tree, then let plain CTest maintain its own file.
+            subprocess.run([CMAKE, "-P", str(hook)], check=True, timeout=test_timeout(15))
+            self.assertEqual(starts("-R", "failed|changed|skipped", failure=True), ["failed", "changed", "skipped"])
+            updated = history.read_text(encoding="utf-8")
+            self.assertIn("ava_tests.failed 0 3\n", updated)
+            # A configure-only reset would let successful runs accumulate again.
+            self.assertIn("ava_tests.changed 0 ", updated)
+            self.assertEqual(starts(failure=True), ["failed", "skipped", "held", "changed", "new"])
 
     def test_loader_groups_are_disjoint_and_complete(self) -> None:
         names = frozenset(discovered_method_names())

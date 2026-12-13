@@ -1,6 +1,8 @@
 option(AVA_REQUIRE_ACP_SDK_INTEROP "Require installed official ACP SDK interoperability dependencies" OFF)
 option(AVA_ENABLE_ACPX_INTEROP "Enable the opt-in acpx interoperability smoke" OFF)
 include(${CMAKE_CURRENT_SOURCE_DIR}/test_timeout_policy.cmake)
+configure_file(test_cost_history.cmake "${CMAKE_BINARY_DIR}/CTestCustom.cmake" @ONLY)
+include("${CMAKE_BINARY_DIR}/CTestCustom.cmake")
 find_program(AVA_NODE_EXECUTABLE NAMES node DOC "Node.js executable used only by ACP interoperability tests")
 find_package(Python3 COMPONENTS Interpreter QUIET)
 
@@ -1021,15 +1023,12 @@ if(Python3_Interpreter_FOUND)
             ${CMAKE_CURRENT_SOURCE_DIR}/backend_benchmark_driver_test.py)
   set_tests_properties(ava_tests.benchmark_driver PROPERTIES TIMEOUT 30
     LABELS "benchmark;offline;self-test;python"
-    ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1;AVA_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
-  # Synthetic cases have private temporary repositories; only the live
-  # suite checks out the historical commits, also under its own private seed.
-  set_tests_properties(ava_tests.benchmark_driver ava_benchmark.process_harness_self_test PROPERTIES COST 3)
+    ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1;AVA_TEST_BUILD_DIR=${CMAKE_BINARY_DIR};AVA_TEST_CTEST=${CMAKE_CTEST_COMMAND};AVA_TEST_CMAKE=${CMAKE_COMMAND}")
 
   add_test(NAME ava_benchmark.live_git_self_test
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/backend_benchmark_driver_test.py --live-git-tests)
   set_tests_properties(ava_benchmark.live_git_self_test PROPERTIES
-    TIMEOUT 180 COST 30
+    TIMEOUT 180
     LABELS "benchmark;offline;self-test;git-heavy;python"
     ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 
@@ -1644,20 +1643,13 @@ if(AVA_AVA_LAUNCHING_TESTS)
   set_property(TEST ${AVA_AVA_LAUNCHING_TESTS} APPEND PROPERTY ENVIRONMENT "LIBCWD_NO_STARTUP_MSGS=1;AVA_NO_DEBUG_OUTPUT=1")
 endif()
 
-# Keep scheduling priorities and workload labels descriptive without reserving
-# a fixed share of every host. Resource locks are reserved for genuinely shared
-# fixtures; ordinary smoke and lifecycle suites remain eligible for parallel work.
+# Leave COST unset: an explicit value overrides CTest's own measured durations.
+# Workload labels do not reserve slots or serialize otherwise independent tests.
 foreach(_ava_test IN LISTS AVA_REGISTERED_TESTS)
   if(_ava_test MATCHES "^ava_tests\\.")
     set_property(TEST ${_ava_test} PROPERTY SKIP_RETURN_CODE 77)
   endif()
   if(_ava_test MATCHES "^(ava_tui\\.|ava_tests\\.(tui_|terminal_))")
-    # Schedule the longest terminal scenarios early on fresh build trees.
-    if(_ava_test MATCHES "^ava_tui\\.tmux_smoke_(main_startup_trust_keybinds|main_session_mgmt|main_permission_flow|active_run)$")
-      set_tests_properties(${_ava_test} PROPERTIES COST 12)
-    elseif(_ava_test MATCHES "^ava_tui\\.tmux_smoke_")
-      set_tests_properties(${_ava_test} PROPERTIES COST 4)
-    endif()
     get_property(_ava_terminal_timeout_set TEST ${_ava_test} PROPERTY TIMEOUT SET)
     if(NOT _ava_terminal_timeout_set)
       set_property(TEST ${_ava_test} PROPERTY TIMEOUT 120)
@@ -1683,35 +1675,18 @@ foreach(_ava_test IN LISTS AVA_REGISTERED_TESTS)
     set_property(TEST ${_ava_test} APPEND PROPERTY LABELS python)
   endif()
   if(_ava_test STREQUAL "ava_build.parallel_test_runner")
-    set_tests_properties(${_ava_test} PROPERTIES SKIP_RETURN_CODE 77 COST 8)
+    set_tests_properties(${_ava_test} PROPERTIES SKIP_RETURN_CODE 77)
     set_property(TEST ${_ava_test} APPEND PROPERTY LABELS "process;self-test")
-  endif()
-  if(_ava_test MATCHES "^ava_cli\\.headless_")
-    set_tests_properties(${_ava_test} PROPERTIES COST 5)
-  endif()
-  # Use explicit priorities even on an existing tree: CTest's recorded
-  # averages can lag after a suite is split or its waits change. COST does
-  # not reserve extra job slots.
-  if(_ava_test MATCHES "^ava_release\\.package_linux($|\\.)" OR _ava_test STREQUAL "ava_tests.session")
-    set_tests_properties(${_ava_test} PROPERTIES COST 12)
-  elseif(_ava_test MATCHES "^ava_tests\\.(mermaid_render|agent_loop|app_runtime|subagent_coordinator|branch_summary_coordinator|plugin_ui)$"
-      OR _ava_test MATCHES "^ava_release\\.(candidate_contract|publication_dry_run|package_timeout_cleanup)$"
-      OR _ava_test STREQUAL "ava_debug.libcwd_output_routing")
-    # These multi-second integration tests otherwise start behind the
-    # short source checks and leave cores idle at the end of the run.
-    set_tests_properties(${_ava_test} PROPERTIES COST 6)
   endif()
   if(_ava_test MATCHES "^ava_tests\\.(process_|(acp|curl_transport_process|clipboard_image_process|mcp|lsp)($|\\.)|plugin_runner_process$|tools$|plugin$|app_rpc$)"
       OR _ava_test STREQUAL "ava_cli.headless_rpc_bash_process_cleanup")
-    set_tests_properties(${_ava_test} PROPERTIES COST 10)
     set_property(TEST ${_ava_test} APPEND PROPERTY LABELS "process;process-heavy;load-sensitive")
   endif()
   if(_ava_test MATCHES "^ava_benchmark\\.")
     set_tests_properties(${_ava_test} PROPERTIES SKIP_RETURN_CODE 77)
   endif()
   if(_ava_test MATCHES "^ava_benchmark\\.(process_smoke|smoke)$")
-    set_tests_properties(${_ava_test} PROPERTIES COST 20
-      TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 10)
+    set_tests_properties(${_ava_test} PROPERTIES TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 10)
     set_property(TEST ${_ava_test} APPEND PROPERTY LABELS "process-heavy;load-sensitive")
   endif()
 endforeach()
