@@ -18,12 +18,14 @@
 #include "ava/permissions/permission_rules.h"
 #include "ava/provider/provider.h"
 #include "ava/core/AnchorSet.h"
+#include "ava/core/UniqueFd.h"
 #include "ava/core/error.h"
 #include "ava/core/ids.h"
 #include "ava/core/path.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -320,7 +322,7 @@ void test_bash_tool()
   std::error_code remove_error;
   std::filesystem::remove(timeout_group_file, remove_error);
   int timeout_tree_prompts = 0;
-  ava::tools::ToolContext const timeout_tree_context{
+  ava::tools::ToolContext timeout_tree_context{
       .workspace_dir = root,
       .mode = ava::agent::Mode::Build,
       .permission_resolver =
@@ -329,12 +331,42 @@ void test_bash_tool()
         expect(prompt.operation == ava::permissions::Operation::RunCommand, "bash process-tree timeout resolver receives run operation");
         return ava::permissions::PermissionResolution::Allow;
       }};
-  auto timeout_tree = run_bash_for_test(timeout_tree_context, "/bin/sh -c \"sleep 30 & printf $$ > " + timeout_group_file.generic_string() + "; wait\"",
-                                        ava::tools::BashOptions{.timeout = std::chrono::milliseconds(4000), .max_bytes = 1024});
-  auto const timeout_pgid = read_pid_file_for_test(timeout_group_file);
-  expect(timeout_tree && timeout_tree->timed_out && timeout_tree_prompts == 1 && timeout_pgid &&
-             ava::test::wait_for_process_group_exit(*timeout_pgid, ava::tests::now_plus_seconds(5)),
-         "run_bash timeout terminates child processes in the command process group");
+  // A slow launch must not let the timeout fire before the shell forks its child.
+  // Gate the first running-state poll on the shell's receipt, never on a guessed delay.
+  auto const ready_file = root / "bash-timeout-ready";
+  if (ava::tests::require(::mkfifo(ready_file.c_str(), 0600) == 0, "create Bash timeout readiness FIFO"))
+  {
+    ava::core::UniqueFd ready(::open(ready_file.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
+    if (ava::tests::require(static_cast<bool>(ready), "open Bash timeout readiness FIFO"))
+    {
+      bool running = false;
+      bool acknowledged = false;
+      timeout_tree_context.announce_execution_after_permission = true;
+      timeout_tree_context.execution_started = std::make_shared<std::atomic_bool>(false);
+      timeout_tree_context.progress_sink = [&](ava::tools::ToolProgressEvent const& event) -> ava::core::VoidResult {
+        if (event.status == "in_progress")
+          running = true;
+        return {};
+      };
+      timeout_tree_context.cancel_requested = [&] {
+        if (running && !acknowledged)
+        {
+          std::string receipt;
+          acknowledged = ava::tests::read_until(ready.get(), receipt, "R", ava::tests::now_plus_seconds(5));
+          return !acknowledged;
+        }
+        return false;
+      };
+      auto timeout_tree = run_bash_for_test(
+          timeout_tree_context,
+          "/bin/sh -c \"sleep 30 & printf $$ > " + timeout_group_file.generic_string() + "; printf R > " + ready_file.generic_string() + "; wait\"",
+          ava::tools::BashOptions{.timeout = std::chrono::milliseconds(50), .max_bytes = 1024});
+      auto const timeout_pgid = read_pid_file_for_test(timeout_group_file);
+      expect(acknowledged && timeout_tree && timeout_tree->timed_out && !timeout_tree->canceled && timeout_tree_prompts == 1 && timeout_pgid &&
+                 ava::test::wait_for_process_group_exit(*timeout_pgid, ava::tests::now_plus_seconds(5)),
+             "run_bash timeout terminates child processes in the command process group");
+    }
+  }
 
   int cancel_checks = 0;
   ava::tools::ToolContext const cancel_context{
