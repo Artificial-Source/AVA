@@ -18,7 +18,7 @@ CANDIDATE = ROOT / "scripts/release-candidate.py"
 INSPECT = ROOT / "scripts/inspect-linux-artifact.py"
 
 
-class CandidateTests(unittest.TestCase):
+class CandidateFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="ava-candidate-test-")
         self.addCleanup(self.temp.cleanup)
@@ -63,6 +63,14 @@ class CandidateTests(unittest.TestCase):
         archive.with_name(archive.name + ".sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n")
         self.run_candidate("record")
         return hashlib.sha256((self.directory / "candidate.json").read_bytes()).hexdigest()
+
+
+class CandidateTests(CandidateFixture):
+    def test_supplied_binary_cannot_claim_reused_build(self):
+        result = subprocess.run([str(ROOT / "scripts/package-linux.sh"), "--build-dir", str(self.build),
+                                 "--binary", str(self.build / "ava")], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot be combined", result.stderr)
 
     def test_unchanged_build_and_download_are_accepted(self):
         self.run_candidate("seal")
@@ -110,6 +118,8 @@ class CandidateTests(unittest.TestCase):
         self.run_candidate("verify", "--manifest-sha256", "0" * 64, "--revision", self.revision, success=False)
         self.run_candidate("verify", "--manifest-sha256", manifest, "--revision", "0" * 40, success=False)
 
+
+class DraftTests(CandidateFixture):
     def draft_arguments(self):
         (self.build / "ava").write_text(f"#!/bin/sh\nprintf 'ava {self.version}\\n'\n")
         self.run_candidate("seal")
@@ -213,12 +223,6 @@ class CandidateTests(unittest.TestCase):
         body = self.root / "release-body.md"
         body.write_text(body.read_text().replace("@AVA_VERSION@", self.version))
         self.assertIn("missing @AVA_VERSION@", self.run_candidate(*arguments, success=False).stderr)
-
-    def test_supplied_binary_cannot_claim_reused_build(self):
-        result = subprocess.run([str(ROOT / "scripts/package-linux.sh"), "--build-dir", str(self.build),
-                                 "--binary", str(self.build / "ava")], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("cannot be combined", result.stderr)
 
 
 class InspectionTests(unittest.TestCase):

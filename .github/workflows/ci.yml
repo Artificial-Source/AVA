@@ -186,7 +186,10 @@ jobs:
             --output-junit "${{ runner.temp }}/candidate-evidence/deterministic.xml"
           python3 scripts/summarize-test-results.py "${{ runner.temp }}/candidate-evidence/deterministic.xml" \
             --require ava_release.provenance --require ava_release.install_component \
-            --require ava_release.package_linux --require ava_release.candidate_contract \
+            --require ava_release.package_linux --require ava_release.package_linux.archive \
+            --require ava_release.package_linux.paths --require ava_release.package_linux.snapshots \
+            --require ava_release.package_linux.cleanup --require ava_release.package_linux.inputs \
+            --require ava_release.candidate_contract --require ava_release.publication_dry_run \
             --require ava_release.artifact_inspection
       - name: All 23 tmux gates on final build
         env:

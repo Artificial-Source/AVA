@@ -2015,24 +2015,19 @@ def run_workspace_safety_regressions(repo: pathlib.Path, build_dir: pathlib.Path
             cleanup_workspace_after_regression(link_workspace, "symlink workspace cleanup after failure")
 
 
-def run_package_tests(
+def check_archive(
     args: argparse.Namespace,
     workspace: PackageTestWorkspace,
-    repo: pathlib.Path,
-) -> int:
+    env: dict[str, str],
+    version: str,
+    package_name: str,
+) -> None:
     root = workspace.root
     script = args.script.absolute()
-    publisher = script.parent / "publish-linux-artifacts.py"
-    version = project_version(repo)
-    package_name = f"ava-{version}-linux-{package_architecture()}"
     archive_name = f"{package_name}.tar.gz"
     checksum_name = f"{archive_name}.sha256"
-    temp = root / "tmp"
-    temp.mkdir(mode=0o700)
+    temp = pathlib.Path(env["TMPDIR"])
     temp_identity = private_workspace_directory_identity(workspace, temp, "package-test TMPDIR")
-    env = os.environ.copy()
-    env["TMPDIR"] = str(temp)
-    run_process_cleanup_regressions(root, env)
 
     # Exercise the real built CLI and fake provider once for the complete model smoke.
     output = root / "accepted-output"
@@ -2047,9 +2042,12 @@ def run_package_tests(
         raise RuntimeError(f"package did not use deterministic artifact names: {artifact}, {checksum}")
     if not artifact.is_file() or not checksum.is_file():
         raise RuntimeError("accepted-binary package did not publish the expected archive pair")
-    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with artifact.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
     checksum_parts = checksum.read_text(encoding="utf-8").split()
-    if checksum_parts != [digest, artifact.name]:
+    if checksum_parts != [digest.hexdigest(), artifact.name]:
         raise RuntimeError(f"checksum file does not describe the adjacent archive: {checksum_parts}")
     with tarfile.open(artifact, "r:gz") as archive:
         members = archive.getmembers()
@@ -2061,13 +2059,13 @@ def run_package_tests(
                 f"archive allowlist mismatch\nactual={sorted(regular_files)}\n"
                 f"expected={sorted(expected_files(package_name))}"
             )
-        notices = archive.extractfile(f"{package_name}/share/doc/ava/THIRD_PARTY_NOTICES.md")
-        provenance = archive.extractfile(f"{package_name}/share/doc/ava/PROVENANCE.json")
-        if notices is None or "MIT_LICENSE_ONLY" not in notices.read().decode("utf-8"):
+        extract = root / "independent-extract"
+        extract.mkdir(mode=0o700)
+        archive.extractall(extract, filter="data")
+        docs = extract / package_name / "share/doc/ava"
+        if "MIT_LICENSE_ONLY" not in (docs / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"):
             raise RuntimeError("package third-party notices are missing the guarded-utils boundary")
-        if provenance is None:
-            raise RuntimeError("package provenance is missing")
-        provenance_data = json.loads(provenance.read().decode("utf-8"))
+        provenance_data = json.loads((docs / "PROVENANCE.json").read_text(encoding="utf-8"))
         if provenance_data.get("schema_version") != 3 or provenance_data.get("build_mode") != "supplied-binary":
             raise RuntimeError("package provenance has unexpected accepted-binary content")
         expected_architecture = {"x64": "x86_64", "arm64": "aarch64"}.get(package_architecture())
@@ -2079,9 +2077,6 @@ def run_package_tests(
             raise RuntimeError("package provenance does not record native host/ELF architecture agreement")
         if provenance_data.get("release_qualified") is not False:
             raise RuntimeError("accepted-binary package must remain unqualified")
-        extract = root / "independent-extract"
-        extract.mkdir(mode=0o700)
-        archive.extractall(extract, filter="data")
     extracted_ava = extract / package_name / "bin" / "ava"
     extracted_version = run([str(extracted_ava), "--version"], env=env).stdout.strip()
     if extracted_version != f"ava {version}":
@@ -2091,8 +2086,6 @@ def run_package_tests(
 
     fixture = root / "fixture-ava"
     write_ava_fixture(fixture, version)
-    in_repo_parent = in_repository_probe_parent(repo, args.build_dir)
-
     default_result = run(package_command(script, fixture), env=env)
     default_artifact = parse_path(default_result.stdout, "artifact")
     default_checksum = parse_path(default_result.stdout, "checksum")
@@ -2109,6 +2102,16 @@ def run_package_tests(
         raise RuntimeError(f"default output was not distinct from the requested output: {default_output}")
     # The descriptor-anchored workspace cleanup owns this directory.  Never
     # recursively delete a pathname whose spelling arrived via child stdout.
+
+
+def check_paths(
+    args: argparse.Namespace, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str], version: str
+) -> None:
+    script = args.script.absolute()
+    publisher = script.parent / "publish-linux-artifacts.py"
+    fixture = root / "path-fixture-ava"
+    write_ava_fixture(fixture, version)
+    in_repo_parent = in_repository_probe_parent(repo, args.build_dir)
 
     insecure = root / "insecure-output"
     insecure.mkdir(mode=0o700)
@@ -2180,6 +2183,13 @@ def run_package_tests(
     symlink_directory_result = run(package_command(script, fixture, symlink_directory), env=env, check=False)
     require_failure(symlink_directory_result, "must not be a symlink", "symlink output directory was not rejected")
 
+
+def check_inputs(
+    script: pathlib.Path, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str], version: str
+) -> None:
+    publisher = script.parent / "publish-linux-artifacts.py"
+    fixture = root / "input-fixture-ava"
+    write_ava_fixture(fixture, version)
     mismatch = root / "ava-mismatched-version"
     write_ava_fixture(mismatch, "9.9.9")
     mismatch_output = root / "mismatch-output"
@@ -2337,6 +2347,11 @@ def run_package_tests(
         "accepted --fake-provider final symlink was not rejected",
     )
 
+
+def check_snapshots(
+    script: pathlib.Path, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str], version: str, package_name: str
+) -> None:
+    publisher = script.parent / "publish-linux-artifacts.py"
     # Block the snapshotted CLI after both accepted inputs have been copied, replace
     # both original pathnames, and prove packaging/model smoke still use old bytes.
     snapshot_ava = root / "snapshot-ava"
@@ -2466,6 +2481,12 @@ pathlib.Path(os.environ["AVA_PACKAGE_TEST_FAKE_SMOKE_MARKER"]).write_text("smoke
         if packaged_build_ava is None or packaged_build_ava.read() != build_ava_bytes:
             raise RuntimeError("build-mode archive did not contain the exact private AVA snapshot")
 
+
+def check_publication(
+    script: pathlib.Path, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str], version: str, package_name: str
+) -> None:
+    publisher = script.parent / "publish-linux-artifacts.py"
+    archive_name = f"{package_name}.tar.gz"
     # Replace the approved output pathname while packaging is blocked. A fresh,
     # owner-owned 0700 directory at the same path must not inherit approval.
     identity_ava = root / "identity-ava"
@@ -2638,14 +2659,46 @@ raise SystemExit(91)
     sentinel = root / "sentinel"
     sentinel.write_text("do not modify\n", encoding="utf-8")
     (symlink_output / archive_name).symlink_to(sentinel)
-    symlink_result = run(package_command(script, fixture, symlink_output), env=env, check=False)
+    symlink_result = run(package_command(script, identity_ava, symlink_output), env=env, check=False)
     require_failure(symlink_result, "must be empty", "nonempty output with a symlink was not rejected")
     if sentinel.read_text(encoding="utf-8") != "do not modify\n":
         raise RuntimeError("publication followed and modified an existing symlink target")
     if not (symlink_output / archive_name).is_symlink():
         raise RuntimeError("publication removed an existing destination symlink")
 
-    print("Linux package snapshot, identity, rollback, allowlist, checksum, and smoke tests passed")
+
+PACKAGE_SECTIONS = ("cleanup", "archive", "paths", "inputs", "snapshots", "publication")
+
+
+def run_package_tests(
+    args: argparse.Namespace, workspace: PackageTestWorkspace, repo: pathlib.Path
+) -> int:
+    # Keep the direct invocation comprehensive. CTest gives each section a
+    # separate process, signal handlers, child registry, TMPDIR and workspace.
+    root = workspace.root
+    temp = root / "tmp"
+    temp.mkdir(mode=0o700)
+    env = dict(os.environ, TMPDIR=str(temp))
+    script = args.script.absolute()
+    version = project_version(repo)
+    package_name = f"ava-{version}-linux-{package_architecture()}"
+    sections = (args.section,) if args.section else PACKAGE_SECTIONS
+    for section in sections:
+        if section == "cleanup":
+            run_process_cleanup_regressions(root, env)
+        elif section == "archive":
+            check_archive(args, workspace, env, version, package_name)
+        elif section == "paths":
+            check_paths(args, root, repo, env, version)
+        elif section == "inputs":
+            check_inputs(script, root, repo, env, version)
+        elif section == "snapshots":
+            check_snapshots(script, root, repo, env, version, package_name)
+        elif section == "publication":
+            check_publication(script, root, repo, env, version, package_name)
+        else:
+            raise ValueError(f"unknown package test section: {section}")
+        print(f"Linux package {section} checks passed")
     return 0
 
 
@@ -2691,9 +2744,10 @@ def run_main_package_tests(args: argparse.Namespace) -> int:
             # Every safety regression creates and then immediately cleans a private
             # workspace. Defer terminal delivery across the complete sequence so a
             # signal cannot land between creation and that local cleanup.
-            with PackageTestTerminationDeferral():
-                run_workspace_safety_regressions(repo, args.build_dir)
-            raise_deferred_package_test_termination()
+            if args.section in (None, "cleanup"):
+                with PackageTestTerminationDeferral():
+                    run_workspace_safety_regressions(repo, args.build_dir)
+                raise_deferred_package_test_termination()
             # Keep a terminal signal from landing after prepare_private_workspace()
             # creates its private child but before this finally block can own it.
             with PackageTestTerminationDeferral():
@@ -2714,6 +2768,7 @@ def main() -> int:
     parser.add_argument("--fake-provider", type=pathlib.Path, required=True)
     parser.add_argument("--repo", type=pathlib.Path, required=True)
     parser.add_argument("--build-dir", type=pathlib.Path, required=True)
+    parser.add_argument("--section", choices=PACKAGE_SECTIONS, help="run one isolated section (default: all)")
     parser.add_argument("--signal-cleanup-regression-child", action="store_true")
     parser.add_argument("--signal-cleanup-fixture", type=pathlib.Path)
     parser.add_argument("--signal-cleanup-descendant-ready", type=pathlib.Path)

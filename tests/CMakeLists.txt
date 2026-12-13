@@ -1405,14 +1405,16 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(ava_release.install_component PROPERTIES TIMEOUT 75 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Keep the exact candidate selector comprehensive without running every
+    # publication check a second time in the full suite.
     add_test(NAME ava_release.candidate_contract
-      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/release_candidate_tests.py)
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/release_candidate_tests.py CandidateTests InspectionTests)
     set_tests_properties(ava_release.candidate_contract PROPERTIES TIMEOUT 120
-      ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+      FIXTURES_REQUIRED ava_draft_checks ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
     add_test(NAME ava_release.publication_dry_run
-      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/release_candidate_tests.py -k draft)
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/release_candidate_tests.py DraftTests)
     set_tests_properties(ava_release.publication_dry_run PROPERTIES TIMEOUT 30
-      ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+      FIXTURES_SETUP ava_draft_checks ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
     if(AVA_RELEASE_ARTIFACT)
       set_property(TEST ava_release.candidate_contract APPEND PROPERTY
         ENVIRONMENT "AVA_RELEASE_TEST_BINARY=$<TARGET_FILE:ava>")
@@ -1420,19 +1422,29 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/inspect-linux-artifact.py $<TARGET_FILE:ava>)
       set_tests_properties(ava_release.artifact_inspection PROPERTIES TIMEOUT 60)
     endif()
-    add_test(
-      NAME ava_release.package_linux
-      COMMAND ${Python3_EXECUTABLE}
-              ${CMAKE_CURRENT_SOURCE_DIR}/package_linux_tests.py
-              --script ${CMAKE_SOURCE_DIR}/scripts/package-linux.sh
-              --ava $<TARGET_FILE:ava>
-              --fake-provider $<TARGET_FILE:ava_fake_provider_server>
-              --repo ${CMAKE_SOURCE_DIR}
-              --build-dir ${CMAKE_BINARY_DIR})
-    # Let the harness unwind its owned processes and workspace before CTest escalates.
-    set_tests_properties(ava_release.package_linux PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240
-      TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 10
-      LABELS "release;package;process-heavy;offline;python" ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+    # The exact package_linux selector must still run every check. CTest
+    # schedules the independent prerequisites together before publication.
+    foreach(_section IN ITEMS cleanup archive paths inputs snapshots publication)
+      if(_section STREQUAL "publication")
+        set(_package_test ava_release.package_linux)
+      else()
+        set(_package_test ava_release.package_linux.${_section})
+      endif()
+      add_test(NAME ${_package_test}
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/package_linux_tests.py
+          --script ${CMAKE_SOURCE_DIR}/scripts/package-linux.sh
+          --ava $<TARGET_FILE:ava> --fake-provider $<TARGET_FILE:ava_fake_provider_server>
+          --repo ${CMAKE_SOURCE_DIR} --build-dir ${CMAKE_BINARY_DIR} --section ${_section})
+      # Let each harness unwind its owned processes and workspace before CTest escalates.
+      set_tests_properties(${_package_test} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240
+        TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 10
+        LABELS "release;package;process-heavy;offline;python" ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+      if(_section STREQUAL "publication")
+        set_property(TEST ${_package_test} PROPERTY FIXTURES_REQUIRED ava_package_checks)
+      else()
+        set_property(TEST ${_package_test} PROPERTY FIXTURES_SETUP ava_package_checks)
+      endif()
+    endforeach()
     add_test(NAME ava_release.package_timeout_cleanup
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/package_linux_tests.py
         --script ${CMAKE_SOURCE_DIR}/scripts/package-linux.sh
@@ -1670,7 +1682,7 @@ foreach(_ava_test IN LISTS AVA_REGISTERED_TESTS)
   # Use explicit priorities even on an existing tree: CTest's recorded
   # averages can lag after a suite is split or its waits change. COST does
   # not reserve extra job slots.
-  if(_ava_test STREQUAL "ava_release.package_linux" OR _ava_test STREQUAL "ava_tests.session")
+  if(_ava_test MATCHES "^ava_release\\.package_linux($|\\.)" OR _ava_test STREQUAL "ava_tests.session")
     set_tests_properties(${_ava_test} PROPERTIES COST 12)
   elseif(_ava_test MATCHES "^ava_tests\\.(mermaid_render|agent_loop|app_runtime|subagent_coordinator|branch_summary_coordinator|plugin_ui)$"
       OR _ava_test MATCHES "^ava_release\\.(candidate_contract|publication_dry_run|package_timeout_cleanup)$"
