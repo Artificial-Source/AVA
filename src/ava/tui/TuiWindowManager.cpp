@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 #include "debug.h"
-#if CWDEBUG
+#if CW_DEBUG
 #include "TuiWindowPad.h"
 #endif
 
