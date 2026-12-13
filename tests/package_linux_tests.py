@@ -2016,18 +2016,11 @@ def run_workspace_safety_regressions(repo: pathlib.Path, build_dir: pathlib.Path
 
 
 def check_archive(
-    args: argparse.Namespace,
-    workspace: PackageTestWorkspace,
-    env: dict[str, str],
-    version: str,
-    package_name: str,
+    args: argparse.Namespace, root: pathlib.Path, env: dict[str, str], version: str, package_name: str
 ) -> None:
-    root = workspace.root
     script = args.script.absolute()
     archive_name = f"{package_name}.tar.gz"
     checksum_name = f"{archive_name}.sha256"
-    temp = pathlib.Path(env["TMPDIR"])
-    temp_identity = private_workspace_directory_identity(workspace, temp, "package-test TMPDIR")
 
     # Exercise the real built CLI and fake provider once for the complete model smoke.
     output = root / "accepted-output"
@@ -2084,31 +2077,17 @@ def check_archive(
     if "Usage" not in run([str(extracted_ava), "--help"], env=env).stdout:
         raise RuntimeError("independently extracted CLI help smoke failed")
 
-    fixture = root / "fixture-ava"
-    write_ava_fixture(fixture, version)
-    default_result = run(package_command(script, fixture), env=env)
-    default_artifact = parse_path(default_result.stdout, "artifact")
-    default_checksum = parse_path(default_result.stdout, "checksum")
-    default_output = validate_default_package_output(
-        workspace,
-        temp,
-        temp_identity,
-        default_artifact,
-        default_checksum,
-        archive_name,
-        checksum_name,
-    )
-    if default_output == output:
-        raise RuntimeError(f"default output was not distinct from the requested output: {default_output}")
-    # The descriptor-anchored workspace cleanup owns this directory.  Never
-    # recursively delete a pathname whose spelling arrived via child stdout.
-
 
 def check_paths(
-    args: argparse.Namespace, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str], version: str
+    args: argparse.Namespace, workspace: PackageTestWorkspace, repo: pathlib.Path,
+    env: dict[str, str], version: str, package_name: str,
 ) -> None:
+    root = workspace.root
     script = args.script.absolute()
     publisher = script.parent / "publish-linux-artifacts.py"
+    archive_name = f"{package_name}.tar.gz"
+    temp = pathlib.Path(env["TMPDIR"])
+    temp_identity = private_workspace_directory_identity(workspace, temp, "package-test TMPDIR")
     fixture = root / "path-fixture-ava"
     write_ava_fixture(fixture, version)
     in_repo_parent = in_repository_probe_parent(repo, args.build_dir)
@@ -2176,12 +2155,39 @@ def check_paths(
     if in_repo_temp_entries_after != in_repo_temp_entries_before:
         raise RuntimeError("symlinked checkout used a physically in-repository TMPDIR")
 
+    # Compare the default destination with the explicit output just published.
+    # Only the descriptor-anchored workspace cleanup may remove either one.
+    default_result = run(package_command(script, fixture), env=env)
+    default_output = validate_default_package_output(
+        workspace,
+        temp,
+        temp_identity,
+        parse_path(default_result.stdout, "artifact"),
+        parse_path(default_result.stdout, "checksum"),
+        archive_name,
+        f"{archive_name}.sha256",
+    )
+    if default_output == symlinked_external_output:
+        raise RuntimeError(f"default output was not distinct from the requested output: {default_output}")
+
     symlink_directory_target = root / "symlink-directory-target"
     symlink_directory_target.mkdir(mode=0o700)
     symlink_directory = root / "symlink-directory"
     symlink_directory.symlink_to(symlink_directory_target, target_is_directory=True)
     symlink_directory_result = run(package_command(script, fixture, symlink_directory), env=env, check=False)
     require_failure(symlink_directory_result, "must not be a symlink", "symlink output directory was not rejected")
+
+    symlink_output = root / "symlink-output"
+    symlink_output.mkdir(mode=0o700)
+    sentinel = root / "sentinel"
+    sentinel.write_text("do not modify\n", encoding="utf-8")
+    (symlink_output / archive_name).symlink_to(sentinel)
+    symlink_result = run(package_command(script, fixture, symlink_output), env=env, check=False)
+    require_failure(symlink_result, "must be empty", "nonempty output with a symlink was not rejected")
+    if sentinel.read_text(encoding="utf-8") != "do not modify\n":
+        raise RuntimeError("publication followed and modified an existing symlink target")
+    if not (symlink_output / archive_name).is_symlink():
+        raise RuntimeError("publication removed an existing destination symlink")
 
 
 def check_inputs(
@@ -2482,11 +2488,7 @@ pathlib.Path(os.environ["AVA_PACKAGE_TEST_FAKE_SMOKE_MARKER"]).write_text("smoke
             raise RuntimeError("build-mode archive did not contain the exact private AVA snapshot")
 
 
-def check_publication(
-    script: pathlib.Path, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str], version: str, package_name: str
-) -> None:
-    publisher = script.parent / "publish-linux-artifacts.py"
-    archive_name = f"{package_name}.tar.gz"
+def check_output_identity(script: pathlib.Path, root: pathlib.Path, env: dict[str, str], version: str) -> None:
     # Replace the approved output pathname while packaging is blocked. A fresh,
     # owner-owned 0700 directory at the same path must not inherit approval.
     identity_ava = root / "identity-ava"
@@ -2513,6 +2515,9 @@ def check_publication(
     assert_output_empty(identity_output, "replacement output directory received publication files")
     assert_output_empty(detached_approved_output, "detached approved output directory received publication files")
 
+
+def check_publication(script: pathlib.Path, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str]) -> None:
+    publisher = script.parent / "publish-linux-artifacts.py"
     first_source = root / "pair-first"
     second_source = root / "pair-second"
     first_source.write_bytes(b"first\n")
@@ -2627,7 +2632,7 @@ raise SystemExit(91)
     require_failure(pair_result, "refusing to overwrite", "duplicate second publication did not fail")
     assert_output_empty(pair_output, "transactional pair rollback left an orphan or temporary")
 
-    # Existing regular files and symlinks are never removed or overwritten.
+    # An existing regular file must never be removed or overwritten.
     existing_output = root / "existing-output"
     existing_output.mkdir(mode=0o700)
     existing_identity = run([sys.executable, str(publisher), "--check", str(existing_output)], env=env).stdout.strip()
@@ -2654,18 +2659,6 @@ raise SystemExit(91)
     if existing.read_bytes() != b"preexisting\n":
         raise RuntimeError("publication modified or removed an existing regular destination")
 
-    symlink_output = root / "symlink-output"
-    symlink_output.mkdir(mode=0o700)
-    sentinel = root / "sentinel"
-    sentinel.write_text("do not modify\n", encoding="utf-8")
-    (symlink_output / archive_name).symlink_to(sentinel)
-    symlink_result = run(package_command(script, identity_ava, symlink_output), env=env, check=False)
-    require_failure(symlink_result, "must be empty", "nonempty output with a symlink was not rejected")
-    if sentinel.read_text(encoding="utf-8") != "do not modify\n":
-        raise RuntimeError("publication followed and modified an existing symlink target")
-    if not (symlink_output / archive_name).is_symlink():
-        raise RuntimeError("publication removed an existing destination symlink")
-
 
 PACKAGE_SECTIONS = ("cleanup", "archive", "paths", "inputs", "snapshots", "publication")
 
@@ -2687,15 +2680,20 @@ def run_package_tests(
         if section == "cleanup":
             run_process_cleanup_regressions(root, env)
         elif section == "archive":
-            check_archive(args, workspace, env, version, package_name)
+            # The real package smoke must preserve TMPDIR even when the
+            # default-output checks run in a separate CTest workspace.
+            identity = private_workspace_directory_identity(workspace, temp, "package-test TMPDIR")
+            check_archive(args, root, env, version, package_name)
+            private_workspace_directory_identity(workspace, temp, "package-test TMPDIR", expected_identity=identity)
         elif section == "paths":
-            check_paths(args, root, repo, env, version)
+            check_paths(args, workspace, repo, env, version, package_name)
         elif section == "inputs":
             check_inputs(script, root, repo, env, version)
         elif section == "snapshots":
             check_snapshots(script, root, repo, env, version, package_name)
+            check_output_identity(script, root, env, version)
         elif section == "publication":
-            check_publication(script, root, repo, env, version, package_name)
+            check_publication(script, root, repo, env)
         else:
             raise ValueError(f"unknown package test section: {section}")
         print(f"Linux package {section} checks passed")
