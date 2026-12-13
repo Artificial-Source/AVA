@@ -15,6 +15,7 @@ from tui_smoke_helpers import (
     save_evidence,
     send_keys,
     send_literal,
+    tmux,
     wait_for,
     wait_for_absent,
     wait_for_screen_change,
@@ -35,6 +36,44 @@ _NAME_DRAFT = "│  /name TUI smoke"
 _NAME_OR_MODAL = re.compile(r"Command /name|session name set|Enter(?:/Esc)? close")
 _SELECTED_AGENT_NAME = "tmux-selected-primary"
 _SELECTED_AGENT_INSTRUCTION = "SELECTED_PRIMARY_TMUX_INSTRUCTION_05_03"
+
+
+def _check_local_command_output(ctx: SmokeContext, session: str, ordinary_seed: str) -> None:
+    tmux_exe = ctx.tmux
+    # Retain the command-output pane geometry without launching another pane
+    # or submitting another provider turn just to seed its transcript.
+    tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "36")
+    send_literal(tmux_exe, session, "/images")
+    send_keys(tmux_exe, session, "Enter")
+    wait_for(tmux_exe, session, r"│  /images(?:\s|$)", "provider-pane images command selected")
+    send_keys(tmux_exe, session, "Enter")
+    images_output = wait_for(
+        tmux_exe,
+        session,
+        r"(?s)Command /images.*TUI images:.*usage: /images \[on\|off\|reset\]",
+        "images command-output modal",
+    )
+    if ordinary_seed not in images_output or "│  /images" in images_output:
+        raise RuntimeError(f"/images command output lost the provider seed or rendered its invocation as chat\nscreen:\n{images_output}")
+    save_evidence(ctx.root, "local-command-output-images", images_output)
+    send_keys(tmux_exe, session, "Escape")
+    wait_for_screen_state(
+        tmux_exe, session,
+        lambda frame: ordinary_seed in frame and not re.search(r"TUI images:|Command /images|[│›]\s+/images", frame),
+        "images command output closed without leaving a transcript receipt",
+    )
+
+    send_literal(tmux_exe, session, "/help", after="Enter")
+    help_output = wait_for(tmux_exe, session, r"(?s)Command /help.*Commands:", "help command-output modal")
+    if ordinary_seed not in help_output or "│  /help" in help_output:
+        raise RuntimeError(f"/help command output lost the provider seed or rendered its invocation as chat\nscreen:\n{help_output}")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
+    wait_for_screen_state(
+        tmux_exe, session,
+        lambda frame: ordinary_seed in frame and not re.search(r"Command /help|Show commands and ef|[│›]\s+/help", frame),
+        "help command output closed without leaving a transcript receipt",
+    )
+    tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "32")
 
 
 def _normal_request_payload_for_user_text(request_log: str, user_text: str) -> dict[str, object]:
@@ -653,18 +692,20 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     ctx.launch_ava(picker_session, workspace=workspace, command=picker_command, width=120, height=32)
     wait_for(tmux_exe, picker_session, r"Type a message|live session", "user-turn picker initial frame")
 
+    ordinary_seed = "alpha earlier unique user turn"
     send_keys(tmux_exe, picker_session, "C-u")
-    send_literal(tmux_exe, picker_session, "alpha earlier unique user turn")
-    wait_for(tmux_exe, picker_session, r"alpha earlier unique user turn", "user-turn picker first draft")
+    send_literal(tmux_exe, picker_session, ordinary_seed)
+    wait_for(tmux_exe, picker_session, re.escape(ordinary_seed), "user-turn picker first draft")
     send_keys(tmux_exe, picker_session, "Enter")
     _wait_for_normal_turn_request_count(provider, 1, "user-turn picker first provider request")
     wait_for(
         tmux_exe,
         picker_session,
-        r"(?s)alpha earlier unique user turn.*headless active prompt complete",
+        rf"(?s){re.escape(ordinary_seed)}.*headless active prompt complete",
         "user-turn picker first completed turn",
     )
     wait_for_absent(tmux_exe, picker_session, r"Esc stop|processing", "user-turn picker idle after first turn")
+    _check_local_command_output(ctx, picker_session, ordinary_seed)
 
     send_keys(tmux_exe, picker_session, "C-u")
     send_literal(tmux_exe, picker_session, "beta later unique user turn")

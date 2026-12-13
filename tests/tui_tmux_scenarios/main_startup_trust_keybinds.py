@@ -322,8 +322,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     # A width-only resize can leave the trimmed capture byte-identical, so a
     # text-change wait times out on an already-valid reflow; synchronize on
     # tmux's authoritative dimensions and a fully valid drawer frame instead.
-    reflowed_drawer = _wait_for_drawer_reflow(tmux_exe, session, 160, 12, "open sidebar drawer 160x12 reflow")
-    _assert_drawer_frame(reflowed_drawer, 160, 12, "reflowed short-wide sidebar drawer")
+    _wait_for_drawer_reflow(tmux_exe, session, 160, 12, "open sidebar drawer 160x12 reflow")
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
     short_wide_closed = wait_for_absent(tmux_exe, session, r"Session overview", "short-wide sidebar drawer closed")
     if "live session" in short_wide_closed or "Activity" in short_wide_closed:

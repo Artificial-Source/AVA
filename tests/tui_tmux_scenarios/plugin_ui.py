@@ -17,6 +17,7 @@ from tui_smoke_helpers import (
     send_literal,
     wait_for,
     wait_for_absent,
+    wait_for_screen_state,
 )
 
 
@@ -278,15 +279,16 @@ def scenario_plugin_ui(ctx: SmokeContext) -> None:
     )
     save_evidence(ctx.root, "plugin-ui-confirm-and-cancel", cancel_screen)
     send_keys(ctx.tmux, session, "Escape")
-    completed = wait_for(ctx.tmux, session, r"PLUGIN_UI_FIXED_RESULT", "fixed plugin command result")
-    cleaned = wait_for_absent(
+    wait_for(ctx.tmux, session, r"PLUGIN_UI_FIXED_RESULT", "fixed plugin command result")
+    plugin_presentation = re.compile(
+        r"Choose a channel|Apply selection|Dismiss this step|TMUX plugin UI working|First bounded widget|Second bounded widget"
+    )
+    wait_for_screen_state(
         ctx.tmux,
         session,
-        r"Choose a channel|Apply selection|Dismiss this step|TMUX plugin UI working|First bounded widget|Second bounded widget",
-        "normal plugin presentation cleanup",
+        lambda frame: "PLUGIN_UI_FIXED_RESULT" in frame and plugin_presentation.search(frame) is None,
+        "normal plugin presentation cleanup with the fixed result retained",
     )
-    if "PLUGIN_UI_FIXED_RESULT" not in completed + cleaned:
-        raise RuntimeError(f"fixed command result disappeared during cleanup\nscreen:\n{cleaned}")
 
     actions = _wait_for_action_lines(paths["action_log"], 6, "complete normal-invocation action sequence")
     decoded = [json.loads(line) for line in actions]

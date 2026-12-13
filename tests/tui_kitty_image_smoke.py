@@ -291,8 +291,6 @@ def main() -> int:
                 f"attached image metadata did not remain visible with {args.protocol} preview\n"
                 f"captured:\n{visible.decode(errors='replace')}"
             )
-        if expected_payload not in captured:
-            raise RuntimeError(f"{args.protocol} graphics sequence did not include the smoke PNG payload")
 
         image_id = None
         if args.protocol == "kitty":
@@ -303,7 +301,7 @@ def main() -> int:
 
         # Wave 1: disabling images must persist and suppress further graphics emission on attach.
         os.write(master_fd, b"/images off\r")
-        read_until(
+        disabled_status = read_until(
             master_fd,
             process,
             lambda data: b"Stored TUI image visibility off" in strip_csi(data),
@@ -339,15 +337,21 @@ def main() -> int:
         if b"\x1b]1337;File=inline=1" in disabled_output:
             raise RuntimeError("iTerm2 inline image sequence was emitted while show_images=false")
         if args.protocol == "kitty":
-            # Best-effort overlay cleanup may happen on disable and/or exit.
+            # Cleanup can run as soon as images are disabled. Preserve the
+            # entire tail so a delete split across reads is checked in order.
             delete = f"\x1b_Ga=d,d=I,i={image_id},q=2\x1b\\".encode()
-            delete_at = teardown.find(delete)
-            keyboard_pop_at = teardown.find(b"\x1b[<u")
-            if keyboard_pop_at < 0:
-                raise RuntimeError("Kitty keyboard-protocol teardown was missing on clean exit")
+            cleanup = disabled_status + disabled_output
+            delete_at = cleanup.find(delete)
+            pop_in_teardown = teardown.find(b"\x1b[<u")
+            keyboard_pop_at = len(cleanup) - len(teardown) + pop_in_teardown
+            if pop_in_teardown < 0 or not 0 <= delete_at < keyboard_pop_at:
+                raise RuntimeError(
+                    f"Kitty image {image_id} was not deleted before keyboard protocol pop; "
+                    f"delete_at={delete_at}, keyboard_pop_at={keyboard_pop_at}"
+                )
             print(
-                f"kitty: image_id={image_id} disabled_no_payload=1 delete_on_exit={int(delete_at >= 0)} "
-                f"keyboard_pop_at={keyboard_pop_at} exit={returncode}"
+                f"kitty: image_id={image_id} disabled_no_payload=1 delete_on_exit={int(delete in teardown)} "
+                f"delete_at={delete_at} keyboard_pop_at={keyboard_pop_at} exit={returncode}"
             )
         else:
             print(

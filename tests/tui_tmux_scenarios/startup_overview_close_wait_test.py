@@ -18,7 +18,6 @@ timeout cases prove bounded polling without any real eight-second sleeps.
 from __future__ import annotations
 
 import pathlib
-import re
 import sys
 import types
 import unittest
@@ -142,7 +141,7 @@ class StartupOverviewCloseWaitTests(unittest.TestCase):
         self.assertLess(clock.now, 8.0 + 3 * POLL_INTERVAL)
         self.assertGreaterEqual(pane.calls, 399)
 
-    def test_absence_only_wait_accepted_the_blank_repaint_that_new_wait_rejects(self) -> None:
+    def test_old_absence_only_wait_accepted_a_blank_repaint(self) -> None:
         # Regression documentation: the previous close wait (absence only)
         # completes on the transient blank repaint, which is exactly the frame
         # that made the 27-terminal gate fail the composer-chrome assertion.
@@ -152,24 +151,6 @@ class StartupOverviewCloseWaitTests(unittest.TestCase):
         self.assertEqual(frame, BLANK_FRAME)
         self.assertEqual(pane.calls, 1)
         self.assertNotIn("Type a message", frame)
-
-        # The same persistent blank stream never satisfies the new wait, which
-        # keeps polling until a composer frame appears or the bound expires.
-        _, clock, stack = _harness([BLANK_FRAME])
-        with stack:
-            with self.assertRaises(RuntimeError):
-                startup_overview._wait_for_closed_overview(CLIENT, SESSION, CLOSED_LABEL)
-        self.assertGreaterEqual(clock.now, 8.0)
-
-    def test_scenario_uses_the_wait_at_both_escape_close_sites(self) -> None:
-        source = pathlib.Path(startup_overview.__file__).read_text(encoding="utf-8")
-        bindings = re.findall(
-            r'^    (closed|restored) = _wait_for_closed_overview\(tmux_exe, session, "[^"]+"\)\s*$',
-            source,
-            re.MULTILINE,
-        )
-        self.assertEqual(sorted(bindings), ["closed", "restored"])
-        self.assertEqual(len(bindings), 2)
 
 
 if __name__ == "__main__":

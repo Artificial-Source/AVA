@@ -28,6 +28,9 @@ def scenario_theme_persisted(ctx: SmokeContext) -> None:
     (ava_config / "keybinds.json").write_text(
         '{"tui.editor.cursorLineStart":["Home","Ctrl+A"]}\n', encoding="utf-8"
     )
+    # Nested settings exercises selecting, persisting and restarting with Light.
+    # Start from that stored state for the custom and explicit reload checks.
+    display_config.write_text('{\n  "theme": "light"\n}\n', encoding="utf-8")
     tmux(
         tmux_exe,
         "new-session",
@@ -47,53 +50,8 @@ def scenario_theme_persisted(ctx: SmokeContext) -> None:
         tmux_exe,
         persisted_theme_session,
         "Theme",
-        r"Settings › Theme|Dark|Light|Plain|ocean",
-        "persisted-theme display settings",
-    )
-    send_literal(tmux_exe, persisted_theme_session, "light")
-    wait_for(tmux_exe, persisted_theme_session, r"Search\s{2}light", "persisted-theme filtered theme row")
-    send_keys(tmux_exe, persisted_theme_session, "Enter")
-    # Successful settings actions add no chat receipts; synchronize on the refreshed
-    # current-row state inside the still-open Theme section.
-    applied_theme = wait_for(
-        tmux_exe, persisted_theme_session, r"Light[^\n]*current", "settings theme selection applied"
-    )
-    if "Stored TUI theme" in applied_theme:
-        raise RuntimeError(f"settings modal leaked a theme receipt\nscreen:\n{applied_theme}")
-    if not display_config.exists() or '"theme": "light"' not in display_config.read_text(encoding="utf-8"):
-        raise RuntimeError(f"settings theme selection did not write display.json\npath:\n{display_config}")
-    tmux(tmux_exe, "kill-session", "-t", persisted_theme_session, check=False)
-
-    tmux(
-        tmux_exe,
-        "new-session",
-        "-d",
-        "-s",
-        persisted_theme_session,
-        "-x",
-        "100",
-        "-y",
-        "24",
-        "-c",
-        str(workspace),
-        persisted_theme_env_prefix,
-    )
-    wait_for(tmux_exe, persisted_theme_session, r"Type a message|live session", "persisted-theme restart TUI frame")
-    open_settings_section(
-        tmux_exe,
-        persisted_theme_session,
-        "Theme",
         r"\bLight\b[^\n]*\bcurrent\b",
-        "persisted display.json light current theme row after restart",
-    )
-    close_settings(tmux_exe, persisted_theme_session, "persisted-theme settings modal canceled")
-    send_keys(tmux_exe, persisted_theme_session, "C-u")
-    open_settings_section(
-        tmux_exe,
-        persisted_theme_session,
-        "Theme",
-        r"Settings › Theme|Dark|Light|Plain|ocean",
-        "custom-theme display settings",
+        "custom-theme display settings starts from stored Light",
     )
     send_literal(tmux_exe, persisted_theme_session, "ocean")
     wait_for(tmux_exe, persisted_theme_session, r"Search\s{2}ocean", "custom-theme filtered theme row")

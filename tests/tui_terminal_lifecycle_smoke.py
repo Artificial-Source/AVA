@@ -2,9 +2,11 @@
 import argparse
 import errno
 import fcntl
+import json
 import os
 import pathlib
 import pty
+import re
 import select
 import shutil
 import signal
@@ -13,6 +15,7 @@ import subprocess
 import sys
 import termios
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
 SKIP = 77
@@ -280,13 +283,97 @@ def require_cursor_restored(before_teardown: bytes, teardown: bytes, label: str)
         )
 
 
+ALACRITTY_LINK = "https://e.test/alacritty"
+ALACRITTY_PROMPT = "Show the terminal documentation link."
+ALACRITTY_MODEL_ID = "ava-alacritty-smoke"
+ALACRITTY_MODEL_NAME = "AVA Alacritty Fake"
+
+
+class AlacrittyLinkHandler(BaseHTTPRequestHandler):
+    """One bounded loopback response; no provider executable or credentials."""
+
+    def setup(self) -> None:
+        self.request.settimeout(5)
+        super().setup()
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path != "/v1/chat/completions" or not 0 < length <= 128 * 1024:
+            self.send_error(400, "unexpected lifecycle provider request")
+            return
+        request = json.loads(self.rfile.read(length))
+        if request.get("model") != ALACRITTY_MODEL_ID or not any(
+            msg.get("role") == "user" and msg.get("content") == ALACRITTY_PROMPT for msg in request["messages"]
+        ):
+            self.send_error(400, "unexpected lifecycle model or prompt")
+            return
+        response = json.dumps({
+            "choices": [{"message": {"content": f"[Terminal documentation]({ALACRITTY_LINK})"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }).encode()
+        self.send_response_only(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+
+def check_alacritty_presentation(
+    workspace: pathlib.Path, master_fd: int, process: subprocess.Popen[bytes], provider: HTTPServer
+) -> bytes:
+    (workspace / "screen.png").write_bytes(b"\x89PNG\r\n\x1a\nava-alacritty-fallback")
+
+    def submit_draft(text: bytes, label: str) -> bytes:
+        # A paste carries only text; Enter is its own unmodified key event,
+        # after the composer has painted the full draft.
+        os.write(master_fd, b"\x1b[200~" + text + b"\x1b[201~")
+        draft = read_until(master_fd, process, lambda output: text in output, label)
+        os.write(master_fd, b"\r")
+        return draft
+
+    prompt = submit_draft(ALACRITTY_PROMPT.encode(), "Alacritty provider prompt draft")
+    active = read_until(master_fd, process, lambda output: b"type a follow-up" in output, "Alacritty active provider turn")
+    provider.handle_request()
+
+    link_start = b"\x1b]8;;" + ALACRITTY_LINK.encode() + b"\x1b\\"
+    link_end = b"\x1b]8;;\x1b\\"
+    complete_link = re.compile(
+        re.escape(link_start) + rb"(?:(?!\x1b\]8;).)*" + re.escape(link_end), re.DOTALL
+    )
+    completed_turn = re.compile(re.escape(ALACRITTY_MODEL_NAME.encode()) + rb"[^\r\n]*\d+ms")
+    # Elapsed time and the OSC overlay can appear while the run still owns
+    # input. On this 100x28 xterm PTY, idle redraw erases the active hint on
+    # row 25 and the meter at the right edge of row 28. Require that paint.
+    idle_redraw = re.compile(
+        rb"(?:\r\x1b\[25d|\x1b\[25(?:;1)?H|\x1b\[28;95H)(?:\x1b\[[0-9;]*m)*\x1b\[0?K"
+    )
+    linked = read_until(
+        master_fd,
+        process,
+        lambda output: (
+            complete_link.search(output) is not None
+            and completed_turn.search(output) is not None
+            and idle_redraw.search(output) is not None
+        ),
+        "Alacritty complete OSC 8 link and idle composer redraw",
+    )
+    attach_draft = submit_draft(b"/attach screen.png", "Alacritty attachment command draft")
+    attachment = read_until(
+        master_fd,
+        process,
+        lambda output: all(marker in output for marker in (b"attached image", b"screen.png", b"preview text-only")),
+        "Alacritty textual image preview",
+    )
+    return prompt + active + linked + attach_draft + attachment
+
+
 def run_case(
     ava_exe: pathlib.Path,
     case_root: pathlib.Path,
     case: str,
     teardown_method: str,
     *,
-    direct_alacritty: bool = False,
+    alacritty_provider: HTTPServer | None = None,
     forced_cursor: bool = False,
 ) -> None:
     workspace = case_root / "workspace"
@@ -318,7 +405,7 @@ def run_case(
             "XDG_CACHE_HOME": str(cache),
             "XDG_RUNTIME_DIR": str(runtime),
             "TERM": "xterm-256color",
-            "TERM_PROGRAM": "Alacritty" if direct_alacritty else "xterm",
+            "TERM_PROGRAM": "Alacritty" if alacritty_provider is not None else "xterm",
             "COLORTERM": "truecolor",
         }
     )
@@ -327,6 +414,23 @@ def run_case(
         "WEZTERM_PANE", "WARP_SESSION_ID", "WARP_TERMINAL_SESSION_UUID", "ITERM_SESSION_ID", "WT_SESSION",
     ):
         env.pop(key, None)
+    if alacritty_provider is not None:
+        ava_config = config / "ava"
+        ava_config.mkdir(exist_ok=True)
+        (ava_config / "models.json").write_text(json.dumps({
+            "default_provider": "moonshot",
+            "default_model": ALACRITTY_MODEL_ID,
+            "models": [{
+                "provider": "moonshot", "id": ALACRITTY_MODEL_ID, "name": ALACRITTY_MODEL_NAME,
+                "context_window_tokens": 8192, "max_output_tokens": 1024, "supports_tools": False,
+                "supports_streaming": False, "supports_reasoning": False, "reports_usage": True,
+            }],
+        }), encoding="utf-8")
+        env.update(
+            MOONSHOT_API_KEY="test-key",
+            MOONSHOT_BASE_URL=f"http://127.0.0.1:{alacritty_provider.server_port}",
+            AVA_SESSION_TITLES="off",
+        )
 
     master_fd, slave_fd = pty.openpty()
     set_winsize(slave_fd, 28, 100)
@@ -384,6 +488,9 @@ def run_case(
         os.write(master_fd, b"\x1b[?1;2c")
 
         cursor_setup = b""
+        presentation = b""
+        if alacritty_provider is not None:
+            presentation = check_alacritty_presentation(workspace, master_fd, process, alacritty_provider)
         if teardown_method == "ctrl_d":
             # The idle composer already shows the cursor. Cleanup may be a no-op.
             os.write(master_fd, b"\x04")
@@ -399,6 +506,10 @@ def run_case(
         expected_returncode = 0 if teardown_method == "ctrl_d" else 130
         if returncode != expected_returncode:
             raise RuntimeError(f"{case} exited with {returncode}, expected {expected_returncode}; teardown={teardown!r}")
+        if alacritty_provider is not None:
+            output = presentation + teardown
+            if b"\x1b_Ga=T" in output or b"\x1b]1337;File=" in output:
+                raise RuntimeError(f"{case} emitted inline graphics instead of textual fallback")
 
         teardown_protocols = []
         teardown_protocols.append(("modifyOtherKeys disable", MODIFY_OTHER_KEYS_DISABLE))
@@ -415,12 +526,14 @@ def run_case(
         if ALT_SCREEN_ENTER in startup and ALT_SCREEN_EXIT not in teardown:
             raise RuntimeError(f"xterm alternate-screen entry was not paired with exit; teardown={teardown!r}")
         cursor_show_at = teardown.find(CURSOR_SHOW)
-        require_cursor_restored(startup + negotiation + cursor_setup, teardown, case)
+        require_cursor_restored(startup + negotiation + presentation + cursor_setup, teardown, case)
         if forced_cursor:
             if teardown.count(CURSOR_STYLE_RESET) != 1:
                 raise RuntimeError(f"{case} did not reset the forced cursor exactly once during teardown; teardown={teardown!r}")
         else:
-            for phase, captured in (("negotiation", negotiation), ("cursor setup", cursor_setup), ("teardown", teardown)):
+            for phase, captured in (
+                ("negotiation", negotiation), ("presentation", presentation), ("cursor setup", cursor_setup), ("teardown", teardown)
+            ):
                 for sequence in CURSOR_STYLE_SEQUENCES:
                     if sequence in captured:
                         raise RuntimeError(
@@ -468,7 +581,9 @@ def main() -> int:
 
     run_case(ava_exe, root / "default-ctrl-d", "default_ctrl_d", "ctrl_d")
     run_case(ava_exe, root / "default-sigterm", "default_sigterm", "sigterm")
-    run_case(ava_exe, root / "alacritty-ctrl-d", "alacritty_ctrl_d", "ctrl_d", direct_alacritty=True)
+    with HTTPServer(("127.0.0.1", 0), AlacrittyLinkHandler) as provider:
+        provider.timeout = 5
+        run_case(ava_exe, root / "alacritty-ctrl-d", "alacritty_ctrl_d", "ctrl_d", alacritty_provider=provider)
     run_case(ava_exe, root / "forced-cursor-ctrl-d", "forced_cursor_ctrl_d", "ctrl_d", forced_cursor=True)
     run_case(ava_exe, root / "forced-cursor-sigterm", "forced_cursor_sigterm", "sigterm", forced_cursor=True)
     return 0
