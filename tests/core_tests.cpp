@@ -231,10 +231,10 @@ struct IsolatedTerminalSuite
   TerminalCaseVerify verify;
 };
 
-constexpr std::array<std::string_view, 15> kKeyboardCases{
-    "escape_delay_default",   "escape_delay_configured", "kitty_reply",         "fallback_reply", "modify_other_keys_reply", "unrelated_input",
-    "startup_input_replay",   "split_utf8_replay",       "invalid_utf8",        "handoff_input",  "idempotent_stop",         "destructor_stop",
-    "scoped_timeout_nesting", "split_paste_replay",      "handoff_queue_order",
+constexpr std::array<std::string_view, 14> kKeyboardCases{
+    "escape_delay_default", "escape_delay_configured", "kitty_reply",        "fallback_reply",      "modify_other_keys_reply",
+    "unrelated_input",      "startup_input_replay",    "split_utf8_replay",  "invalid_utf8",        "handoff_input",
+    "destructor_stop",      "scoped_timeout_nesting",  "split_paste_replay", "handoff_queue_order",
 };
 constexpr std::array<std::string_view, 2> kMouseCases{"context_lifecycle", "handoff_lifecycle"};
 constexpr std::array<std::string_view, 5> kColorCases{"srgb_round_trip", "osc4_protocol", "mutable_palette", "xterm_indexed", "portable_pairs"};
@@ -623,7 +623,8 @@ int main(int argc, char** argv)
 
   OwnedTestFixtureGuard owned_fixtures;
   bool const initialize_direct_terminal = argc == 2 && ordinary_suite != nullptr && is_direct_terminal_suite(ordinary_suite->name);
-  bool const initialize_isolated_terminal = argc == 3 && !unknown_case && isolated_suite != nullptr;
+  bool const pure_color_case = requested_suite == "terminal_color" && (requested_case == "srgb_round_trip" || requested_case == "osc4_protocol");
+  bool const initialize_isolated_terminal = argc == 3 && !unknown_case && isolated_suite != nullptr && !pure_color_case;
   try
   {
     if (initialize_direct_terminal)

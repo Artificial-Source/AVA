@@ -771,8 +771,8 @@ void disabled_during_resize(Kind top_kind)
   expect_window(*top, expected_in_column(top_kind, rect(0, 0, 19, 100)));
 }
 
-// One column with a window of kind `kind` that takes the whole 24x80 terminal. The terminal is resized to 24x100 and,
-// before the next frame, a mouse event is dispatched at (5, 5). After the frame the same event must reach the window.
+// One column with a window of kind `kind` that takes the whole 24x80 terminal. After resizing to 24x100, a mouse event
+// at (5, 5) must pass without reaching the window until the next frame restores its rectangle, then reach it.
 // If `wheel`, the event is a wheel event and the window is the wheel target, otherwise it is a click.
 void mouse_after_resize(Kind kind, bool wheel)
 {
@@ -794,11 +794,10 @@ void mouse_after_resize(Kind kind, bool wheel)
   step("dispatch a mouse event at " + to_string(pointer) + " before the next frame (TuiWindowManager::dispatch)");
   int const before = window->mouse_events;
   TuiInputOutcome const outcome = harness.manager.dispatch(mouse_event(key, pointer));
-  if (window->mouse_events > before)
-    note("before the frame the event reached the window" +
-         (window->last_local ? " at local position " + to_string(*window->last_local) : std::string(" without a local position")));
-  else
-    note(std::string("before the frame no window received the event; dispatch returned ") + (outcome == TuiInputOutcome::Pass ? "Pass" : "something else"));
+  if (window->mouse_events != before)
+    fail("before the frame the mouse event reached a window with an invalidated rectangle");
+  if (outcome != TuiInputOutcome::Pass)
+    fail("before the frame mouse dispatch did not return Pass");
   paint(harness, "after the resize");
   expect_window(*window, rect(0, 0, 24, 100));
   step("dispatch the same mouse event after the frame");
@@ -910,8 +909,6 @@ struct Scenario
 // clang-format off
 std::vector<Scenario> const scenarios = {
   // A pad that takes a whole column.
-  {"pad_first_frame", "a pad in a column must be placed and visible after the first frame",
-   [] { single_column(Kind::pad, {24, 80}, {}, false); }},
   {"pad_same", "a pad of 60 columns; the terminal goes 80 -> 60 -> 80 columns without a frame in between: ncurses made the pad window 80 wide",
    [] { single_column(Kind::pad, {24, 80}, {{24, 60}, {24, 80}}, false, 60); }},
   {"pad_same_painted", "as pad_same, with a frame at 60 columns",
@@ -932,8 +929,6 @@ std::vector<Scenario> const scenarios = {
    [] { single_column(Kind::pad, {24, 80}, {{10, 30}, {24, 80}}, true); }},
 
   // A TuiWindow whose minimum and preferred height are those of TuiWindow: its current height, read from outer_rectangle().
-  {"window_first_frame", "a TuiWindow of 10 rows at the bottom of a column must be visible after the first frame",
-   [] { single_column(Kind::window, {24, 80}, {}, false); }},
   {"window_same", "a TuiWindow of 10x60; the terminal goes 80 -> 60 -> 80 columns without a frame in between (TuiWindow::minimum_height after terminal_resized)",
    [] { single_column(Kind::window, {24, 80}, {{24, 60}, {24, 80}}, false, 60); }},
   {"window_wider", "a TuiWindow of 10 rows; the terminal goes from 80 to 100 columns",

@@ -131,7 +131,7 @@ void test_kitty_reply_selects_kitty()
   expect(emitted.find(kDisableModifyOtherKeys) == std::string::npos, "Kitty-only cleanup must not disable modifyOtherKeys");
 }
 
-// Verify that fenced unsupported replies select the fallback and cleanup reverses both possible activations.
+// Verify that fenced unsupported replies select the fallback and the first stop reverses both possible activations exactly once.
 void test_unsupported_replies_use_modify_other_keys_fallback()
 {
   FILE* input = process_terminal_test_input();
@@ -152,6 +152,9 @@ void test_unsupported_replies_use_modify_other_keys_fallback()
   expect(count_occurrences(emitted, kPopKittyKeyboard) == 1, "fallback cleanup must still pop a Kitty push that may have succeeded");
   expect(emitted.find(std::string(kDisableModifyOtherKeys) + std::string(kPopKittyKeyboard)) != std::string::npos,
          "cleanup must disable the later fallback before popping the earlier Kitty request");
+
+  mode.stop();
+  expect(read_output(output) == emitted, "a second stop must not emit any terminal bytes");
 }
 
 // Move out everything that the Context's own KeyboardInputMode preserved during negotiation, one byte per character.
@@ -212,6 +215,7 @@ bool read_character_matches(std::string_view text, bool bracketed_paste = false)
 void test_context_replays_preserved_startup_input_once()
 {
   terminal::Context& context = ava::core::Application::instance().terminal_context();
+  expect(!context.try_get_buffered_keyboard_input(nullptr), "a null Context output pointer consumes no buffered keyboard input");
   ava::tui::runtime_input::queue_buffered_keyboard_input();
   expect(ava::tui::runtime_input::startup_input_queue_size() == 6, "every preserved startup character is queued as one input");
   for (std::string_view const text : {"t", "y", "p", "e", "d", "\xc3\xa9"})
@@ -219,7 +223,6 @@ void test_context_replays_preserved_startup_input_once()
   expect(read_stdscr_input().kind == ava::tui::runtime_input::InputPollKind::Empty, "no events follow the preserved startup characters");
   wchar_t wch = 0;
   expect(!context.try_get_buffered_keyboard_input(&wch), "Context exposes each negotiation-preserved character exactly once");
-  expect(!context.try_get_buffered_keyboard_input(nullptr), "a null Context output pointer consumes no buffered keyboard input");
 }
 
 // Verify a UTF-8 sequence split exactly at Context's bounded raw-read boundary remains one runtime character.
@@ -295,25 +298,6 @@ void test_handoff_input_follows_queued_input()
   for (std::string_view const text : {"b", "c", "d", "e"})
     expect(read_character_matches(text), "each queued character from before the handoff precedes input typed during the handoff");
   expect(read_stdscr_input().kind == InputPollKind::Empty, "no events follow the handoff replay");
-}
-
-// Verify that explicit repeated shutdown emits each required restoration sequence only once.
-void test_stop_is_idempotent()
-{
-  FILE* input = process_terminal_test_input();
-  FILE* output = process_terminal_test_output();
-  terminal::Context& context = ava::core::Application::instance().terminal_context();
-  reset_output_file(output);
-
-  prepare_keyboard_test_input(input, SupportedMode::None);
-  terminal::KeyboardInputMode mode;
-  mode.start(context);
-  mode.stop();
-  mode.stop();
-
-  std::string const emitted = read_output(output);
-  expect(count_occurrences(emitted, kDisableModifyOtherKeys) == 1, "calling stop twice must emit the modifyOtherKeys cleanup only once");
-  expect(count_occurrences(emitted, kPopKittyKeyboard) == 1, "calling stop twice must emit the Kitty pop only once");
 }
 
 // Verify that destruction performs the same best-effort restoration when callers omit stop.
@@ -424,8 +408,6 @@ void run_terminal_keyboard_input_mode_test_case(std::string_view test_case)
     test_handoff_input_follows_queued_input();
   else if (test_case == "split_paste_replay")
     test_paste_split_between_negotiation_and_descriptor();
-  else if (test_case == "idempotent_stop")
-    test_stop_is_idempotent();
   else if (test_case == "destructor_stop")
     test_destructor_stops_active_mode();
   else if (test_case == "scoped_timeout_nesting")

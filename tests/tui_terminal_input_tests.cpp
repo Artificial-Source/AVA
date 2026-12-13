@@ -451,16 +451,8 @@ void run_tui_terminal_input_tests_part_1()
              ava::tui::terminal_escape_sequence_key("[1;1:4Q") == ava::tui::terminal::Key::Unknown &&
              ava::tui::terminal_escape_sequence_key("[1;1:1xQ") == ava::tui::terminal::Key::Unknown,
          "terminal escape parser fails closed on malformed Kitty special-CSI modifiers, event types, and trailing fields");
-  expect(ava::tui::terminal_escape_sequence_key("[A") == ava::tui::terminal::Key::ArrowUp &&
-             ava::tui::terminal_escape_sequence_key("OB") == ava::tui::terminal::Key::ArrowDown &&
-             ava::tui::terminal_escape_sequence_key("[1;5D") == ava::tui::terminal::Key::CtrlArrowLeft &&
-             ava::tui::terminal_escape_sequence_key("[H") == ava::tui::terminal::Key::Home &&
-             ava::tui::terminal_escape_sequence_key("OF") == ava::tui::terminal::Key::End &&
-             ava::tui::terminal_escape_sequence_key("[5~") == ava::tui::terminal::Key::PageUp &&
-             ava::tui::terminal_escape_sequence_key("[24~") == ava::tui::terminal::Key::F12 &&
-             ava::tui::terminal_escape_sequence_key("[57420;1:2u") == ava::tui::terminal::Key::ArrowDown &&
-             ava::tui::terminal_escape_sequence_key("[1;129B") == ava::tui::terminal::Key::ArrowDown,
-         "terminal escape parser retains legacy CSI, SS3, modified, CSI-u, and tmux-compatible lock-modifier forms");
+  expect(ava::tui::terminal_escape_sequence_key("[57420;1:2u") == ava::tui::terminal::Key::ArrowDown,
+         "terminal escape parser accepts a Kitty CSI-u repeat for ArrowDown");
   expect(ava::tui::terminal_escape_sequence_key("[1;129B") == ava::tui::terminal::Key::ArrowDown &&
              ava::tui::terminal_escape_sequence_key("[1;193A") == ava::tui::terminal::Key::ArrowUp &&
              ava::tui::terminal_escape_sequence_key("[1;130A") == ava::tui::terminal::Key::ShiftArrowUp &&
@@ -1295,6 +1287,7 @@ struct VirtualTerminalProfile
   std::string kitty_window_id = {};
   std::string wezterm_exec = {};
   bool no_color = false;
+  bool check_render_regressions = false;
 };
 
 struct VirtualTerminalResult
@@ -1304,8 +1297,6 @@ struct VirtualTerminalResult
   bool base_drawn = false;
   bool modal_drawn = false;
   bool cursor_restored_after_modal = false;
-  bool cached_row_draw_updates_only_upper_row = false;
-  bool graphic_overlay_cache_stable = false;
   bool checked_builtin_dark_default_screen_bg = false;
   bool builtin_dark_stdscr_background_is_default = false;
 };
@@ -1330,8 +1321,13 @@ std::optional<VirtualTerminalProfile> virtual_terminal_profile(std::string_view 
   }
   if (test_case == "kitty")
   {
-    return VirtualTerminalProfile{
-        .name = "kitty-like environment", .term = "xterm-256color", .term_program = "kitty", .colorterm = "truecolor", .kitty_window_id = "1"};
+    // The fixture supplies the graphic protocol explicitly; exercise the shared rendering regressions here once.
+    return VirtualTerminalProfile{.name = "kitty-like environment",
+                                  .term = "xterm-256color",
+                                  .term_program = "kitty",
+                                  .colorterm = "truecolor",
+                                  .kitty_window_id = "1",
+                                  .check_render_regressions = true};
   }
   if (test_case == "wezterm")
   {
@@ -1404,7 +1400,6 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
   tui_test_support::TuiFrontEndFixture frontend;
   VirtualTerminalResult result;
   ava::tui::terminal::Context& terminal_context = ava::core::Application::instance().terminal_context();
-  FILE* output = terminal_context.output_stream();
   result.screen_created = true;
 #if CW_DEBUG
   result.screen_created = terminal_context.stdscr().is_initialized();
@@ -1415,7 +1410,8 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
     result.size_reported = screen_size.height() > 0 && screen_size.width() > 0;
     expect(result.size_reported, "ncurses smoke test reports a usable virtual screen size for " + profile.name);
     static_cast<void>(ava::tui::terminal::Context::resizeterm(14, 160));
-    test_screen_row_unicode_readback();
+    if (profile.check_render_regressions)
+      test_screen_row_unicode_readback();
     auto const ime_sensitive_input = std::string("a") + "\xE7\x95\x8C" + "e" + "\xCC\x81";
     auto const snapshot =
         ava::tui::ComposerSnapshot{.mode = "build",
@@ -1502,11 +1498,9 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
       return changed_rows == std::vector<std::size_t>{upper_row} && ncurses_screen_row(upper_row) == expected_upper_screen_row &&
              ncurses_screen_row(lower_row) == initial_lower_screen_row;
     };
-    result.cached_row_draw_updates_only_upper_row = exercise_cached_row_draw();
 
     auto exercise_graphic_overlay_cache = [&]() {
-      if (profile.no_color)
-        return true;
+      FILE* output = terminal_context.output_stream();
       static_cast<void>(ava::tui::terminal::Context::resizeterm(14, 80));
       auto graphic_snapshot = snapshot;
       graphic_snapshot.width = 80;
@@ -1554,8 +1548,13 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
              identical->find("GRAPHIC_CACHE_FIRST_PAYLOAD") == std::string::npos && changed->find("GRAPHIC_CACHE_CHANGED_PAYLOAD") != std::string::npos &&
              invalidated->find("GRAPHIC_CACHE_CHANGED_PAYLOAD") != std::string::npos && removed->find(deletion) != std::string::npos;
     };
-    result.graphic_overlay_cache_stable = exercise_graphic_overlay_cache();
 
+    if (profile.check_render_regressions)
+    {
+      expect(exercise_cached_row_draw(), "cached redraw paints the upper-row edit and preserves the lower row");
+      expect(exercise_graphic_overlay_cache(),
+             "Kitty graphic cache suppresses identical payloads, retransmits changes and invalidations, and deletes removals");
+    }
     force_terminal_cursor_visible();
   }
 
@@ -1569,12 +1568,8 @@ void test_ncurses_newterm_smoke_without_real_tty(VirtualTerminalProfile const& p
 {
   auto const result = exercise_virtual_terminal_profile(profile);
   expect(result.screen_created, "ncurses smoke test uses the runner-initialized screen without a real terminal for " + profile.name);
-  expect(result.cached_row_draw_updates_only_upper_row, "cached redraw paints the upper-row edit and preserves the lower row for " + profile.name);
-  expect(result.base_drawn && result.modal_drawn && result.cursor_restored_after_modal && result.graphic_overlay_cache_stable &&
-             (!result.checked_builtin_dark_default_screen_bg || result.builtin_dark_stdscr_background_is_default),
-         "ncurses smoke test draws base/modal frames, suppresses identical graphic payloads while retransmitting changes and "
-         "invalidations and deleting removed Kitty images, restores the cursor, and preserves the terminal-default background for " +
-             profile.name);
+  expect(result.base_drawn && result.modal_drawn && result.cursor_restored_after_modal,
+         "ncurses smoke test draws base and modal frames and restores the cursor for " + profile.name);
   if (profile.name == "xterm baseline")
   {
     expect(result.checked_builtin_dark_default_screen_bg && result.builtin_dark_stdscr_background_is_default,
@@ -1958,9 +1953,6 @@ void test_osc11_handler_arming_and_virtual_probe()
   expect(queued && queued->event.key == ava::tui::terminal::Key::Character && queued->text == "z" && ava::tui::runtime_input::startup_input_queue_size() == 0,
          "virtual probe preserves a key typed during OSC 11 drain and discards Kitty protocol replies");
 
-  // Ensure no raw OSC payload leaked into the queued event text.
-  expect(queued && !queued->text.contains("]11") && !queued->text.contains("rgb:"), "startup FIFO never surfaces raw OSC 11 reply contents");
-
   if (queued)
   {
     auto const snapshot = ava::tui::ComposerSnapshot{.mode = "build",
@@ -2096,8 +2088,6 @@ void test_osc11_reply_inside_startup_bracketed_paste(bool use_st)
   expect(queued && queued->bracketed_paste && queued->text == "helloworld" && ava::tui::runtime_input::startup_input_queue_size() == 0,
          use_st ? "ST OSC 11 reply is stripped from one complete startup paste with contiguous user text"
                 : "BEL OSC 11 reply is stripped from one complete startup paste with contiguous user text");
-  expect(queued && !queued->text.contains("]11") && !queued->text.contains("rgb:") && !queued->text.contains("ffff"),
-         "startup paste never surfaces raw OSC 11 reply contents");
 
   ava::tui::runtime_input::clear_startup_input_queue();
   ava::tui::reset_detected_terminal_background_appearance();

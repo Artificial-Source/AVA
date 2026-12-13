@@ -533,7 +533,6 @@ set(AVA_TERMINAL_KEYBOARD_CASES
   invalid_utf8
   handoff_input
   handoff_queue_order
-  idempotent_stop
   destructor_stop
   scoped_timeout_nesting
 )
