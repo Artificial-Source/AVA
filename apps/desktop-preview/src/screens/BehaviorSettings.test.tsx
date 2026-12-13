@@ -124,10 +124,18 @@ describe('independent Settings bodies', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Move from New chat' })); expect(prefs().shortcuts!.overrides).toEqual({ newChat: null });
     fireEvent.click(screen.getByRole('button', { name: 'Reset all shortcuts' })); expect(prefs().shortcuts).toEqual(defaultPreferences.shortcuts);
   });
-  it('drops a recording when the page goes inactive instead of keeping a hidden writer', () => {
-    const view = render(<Host initial="shortcuts" />); fireEvent.click(keycap()); const recorder = keycap();
+  it('blocks an inactive recorder from writing and clears recording when focus leaves', () => {
+    const view = render(<Host initial="shortcuts" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Unassign Stop the run' }));
+    const recorder = keycap(); fireEvent.click(recorder);
+    expect(recorder).toHaveAccessibleName(/Press keys/);
     view.rerender(<Host initial="shortcuts" active={false} />);
-    press(recorder, { key: '9', code: 'Digit9', ctrlKey: true, shiftKey: true }); expect(prefs().shortcuts!.overrides).toEqual({});
+    press(recorder, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true });
+    expect(prefs().shortcuts!.overrides).toEqual({ stop: null });
+    // An overlay moves focus away from the recorder; jsdom needs the explicit blur.
+    fireEvent.blur(recorder);
+    view.rerender(<Host initial="shortcuts" />);
+    expect(keycap()).toHaveAccessibleName('New chat shortcut: Ctrl+Shift+9');
   });
   it('keeps every new page action and reset inert under an overlay, hidden parent or departed DOM', () => {
     const view = render(<Host />); change('New-chat mode', 'plan'); const reset = screen.getByRole('button', { name: 'Reset general' }); const mode = screen.getByLabelText('New-chat mode');

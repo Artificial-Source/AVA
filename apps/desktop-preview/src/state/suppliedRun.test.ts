@@ -84,12 +84,21 @@ describe('supplied-run core authority and bounded projection', () => {
     const selected = previewReducer(state, { type: 'viewChat', chatId: working.id });
     expect(previewReducer(selected, { type: 'startSuppliedRun', identity: { ...identity, chatId: working.id } })).toBe(selected);
   });
+  it.each([0, 2, NaN, 1.1])('rejects standalone event sequence %s', (sequence) => {
+    const state = frozen(start());
+    expect(receive(state, [event(sequence)])).toBe(state);
+  });
+  it('rejects a sequence gap without accepting the valid prefix', () => {
+    const state = frozen(start()); const before = JSON.stringify(state);
+    expect(receive(state, [event(1), event(3)])).toBe(state);
+    expect(JSON.stringify(state)).toBe(before);
+  });
   it.each([
-    { sequence: 0 }, { sequence: 2 }, { sequence: NaN }, { sequence: 1.1 }, { chatId: 'wrong' }, { runId: 'wrong' }, { generation: 2 }, { generation: NaN }, { kind: 'unknown' }, { delta: 12 }, { delta: 'a'.repeat(16385) }, { unexpected: true },
+    { chatId: 'wrong' }, { runId: 'wrong' }, { generation: 2 }, { generation: NaN }, { kind: 'unknown' }, { delta: 12 }, { delta: 'a'.repeat(16385) }, { unexpected: true },
   ])('rejects %j with no partial batch mutation', (fields) => {
     const state = frozen(start()); const before = JSON.stringify(state);
     expect(receive(state, [event(1, 'text', fields)])).toBe(state);
-    expect(receive(state, [event(1), event(2, 'text', { ...fields, sequence: 3 })])).toBe(state);
+    expect(receive(state, [event(1), event(2, 'text', fields)])).toBe(state);
     expect(JSON.stringify(state)).toBe(before);
   });
   it('rejects empty, inherited, accessor and missing-own payloads; accepts exact next sequence only', () => {
@@ -150,6 +159,9 @@ describe('supplied-run core authority and bounded projection', () => {
     const next = previewReducer(state, departure === 'stop' ? { type: 'stopSuppliedRun', identity } : departure === 'view' ? { type: 'viewChat', chatId: state.chats[1].id } : departure === 'new' ? { type: 'newChat' } : { type: 'inspectChild', childId: state.childAgents[0].id });
     expect(next.suppliedRun?.state).toBe('canceled'); expect(message(next)).toMatchObject({ markdown: 'a', lifecycle: 'canceled', activity: [tool] });
     expect(receive(next, [event(3)])).toBe(next);
+  });
+  it('keeps the active run when Stop names the wrong run or navigation names a missing chat', () => {
+    const state = receive(start(), [event(1), event(2, 'tool', { tool })]);
     expect(previewReducer(state, { type: 'stopSuppliedRun', identity: { ...identity, runId: 'other' } })).toBe(state);
     expect(previewReducer(state, { type: 'viewChat', chatId: 'missing' })).toBe(state);
   });

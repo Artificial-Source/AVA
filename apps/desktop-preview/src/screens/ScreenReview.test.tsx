@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { installDialogTestSupport } from './dialogTestSupport';
-import { familyIds, inspectionErrorSections, reviewFamilies } from './fixtures';
+import { familyIds, inspectionErrorSections, reviewFamilies, type ReviewFamily } from './fixtures';
 import ScreenReview from './ScreenReview';
 import { toolChangeCases } from '../catalog/examples';
 
@@ -18,6 +18,7 @@ describe('complete screen review host', () => {
   it('indexes the eleven settings pages, all 15 families and the expanded case matrix', () => {
     expect(familyIds).toHaveLength(15); expect(reviewFamilies.settings.cases).toHaveLength(23);
     expect(familyIds.reduce((count, id) => count + reviewFamilies[id].cases.length, 0)).toBe(128 + Object.keys(toolChangeCases).length);
+    expect(reviewFamilies.tool.cases).toEqual(expect.arrayContaining(Object.keys(toolChangeCases)));
     expect(reviewFamilies.settings.cases.slice(0, 11)).toEqual(['General', 'Appearance', 'Shortcuts', 'Notifications & sounds', 'Models & providers', 'Conversation behavior', 'Context management', 'Permissions & trust', 'Subagents', 'Extensions', 'About']);
   });
   it('routes each extension error to Extensions with a working Retry, and keeps every rules state', async () => {
@@ -59,47 +60,42 @@ describe('complete screen review host', () => {
     await user.click(sections().getByRole('button', { name: 'Subagents' }));
     expect(screen.getAllByRole('button', { name: /^Edit / })).toHaveLength(1);
   });
+  const copyFamilies: Partial<Record<ReviewFamily, true>> = {
+    rename: true, archive: true, branch: true, workspace: true, message: true, permission: true, question: true, run: true,
+  };
   for (const id of familyIds) {
     it(`exposes every ${id} scenario with live UI and a way back`, async () => {
       const user = userEvent.setup(); render(<ScreenReview />); await family(user, reviewFamilies[id].label.replace(/[&?]/g, '.'));
+      const checkCopy = copyFamilies[id] === true;
       for (const scenario of reviewFamilies[id].cases) {
         // The directory intentionally closes the dialog. Other cases remain selectable inside the native modal.
         await user.selectOptions(scenarioSelect(), scenario);
-        expect(scenarioSelect()).toHaveValue(scenario);
-        if (screen.queryByRole('dialog')) expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' })).toBeEnabled();
+        const picker = scenarioSelect();
+        expect(picker).toHaveValue(scenario);
+        const dialog = screen.queryByRole('dialog');
+        if (dialog) expect(within(dialog).getByRole('button', { name: 'Close' })).toBeEnabled();
         else expect(screen.getByRole('link', { name: 'Back to chat' })).toHaveAttribute('href', '?');
+
+        if (checkCopy) {
+          // The review toolbar (scenario picker and receipt) is harness chrome, not dialog copy.
+          const content = screen.getByRole('dialog');
+          const toolbar = picker.closest('label')!.parentElement!.parentElement!;
+          expect(content.textContent!.replace(toolbar.textContent!, '')).not.toMatch(/\bintent\b|RPC|\bexample\b|fixture|supplied|projection/i);
+        }
+        if (id === 'tool' && Object.hasOwn(toolChangeCases, scenario)) {
+          const details = within(screen.getByRole('dialog', { name: 'Tool details' }));
+          expect(await details.findByLabelText('Output: Update note')).toHaveTextContent('Updated notes/filters.md.');
+          if (scenario === 'diff-malformed' || scenario === 'diff-duplicate') expect(details.getAllByRole('status').some((status) => status.textContent?.includes('File changes unavailable'))).toBe(true);
+          else if (scenario === 'diff-missing') expect(details.queryByRole('region', { name: /^File change:/ })).not.toBeInTheDocument();
+          else expect(details.getByRole('region', { name: /^File change:/ })).toBeVisible();
+        }
+      }
+      if (checkCopy || id === 'tool') {
+        await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: id === 'tool' ? 'Done' : 'Close' }));
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       }
     });
   }
-  // A sweep of every case in eight families. It waits on no timers; cases switch synchronously
-  // and the budget covers a loaded machine, since only its length depends on load.
-  it('keeps contract-speak and fixture labels out of the chat action and request dialogs', async () => {
-    const user = userEvent.setup(); render(<ScreenReview />);
-    for (const id of ['rename', 'archive', 'branch', 'workspace', 'message', 'permission', 'question', 'run'] as const) {
-      await family(user, reviewFamilies[id].label.replace(/[&?]/g, '.'));
-      for (const scenario of reviewFamilies[id].cases) {
-        fireEvent.change(scenarioSelect(), { target: { value: scenario } });
-        const dialog = screen.getByRole('dialog');
-        // The review toolbar (scenario picker and receipt) is harness chrome, not dialog copy.
-        const toolbar = within(dialog).getByRole('combobox', { name: 'Review scenario' }).closest('label')!.parentElement!.parentElement!;
-        expect(toolbar.querySelector('select')).toHaveValue(scenario);
-        expect(dialog.textContent!.replace(toolbar.textContent!, '')).not.toMatch(/\bintent\b|RPC|\bexample\b|fixture|supplied|projection/i);
-      }
-      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
-    }
-  }, 20_000);
-  it('renders all inline tool-diff cases inside the tool details dialog', async () => {
-    const user = userEvent.setup(); render(<ScreenReview />); await family(user, 'Tool details');
-    for (const scenario of Object.keys(toolChangeCases)) {
-      await user.selectOptions(scenarioSelect(), scenario);
-      const dialog = screen.getByRole('dialog', { name: 'Tool details' });
-      expect(await within(dialog).findByLabelText('Output: Update note')).toHaveTextContent('Updated notes/filters.md.');
-      if (scenario === 'diff-malformed' || scenario === 'diff-duplicate') expect(within(dialog).getAllByRole('status').some((status) => status.textContent?.includes('File changes unavailable'))).toBe(true);
-      else if (scenario === 'diff-missing') expect(within(dialog).queryByRole('region', { name: /^File change:/ })).not.toBeInTheDocument();
-      else expect(within(dialog).getByRole('region', { name: /^File change:/ })).toBeVisible();
-    }
-    await user.click(screen.getByRole('button', { name: 'Done' })); expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  });
 
   it('resets a model draft and the finder scope without changing the chosen model', async () => {
     const user = userEvent.setup(); render(<ScreenReview />); await family(user, 'Model selector');
