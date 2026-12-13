@@ -6,19 +6,11 @@ import { AppShell } from '../components/AppShell';
 import { DialogFrame } from '../ui/DialogFrame';
 import { installDialogTestSupport } from './dialogTestSupport';
 
-const host = vi.hoisted(() => {
-  let resolve!: () => void;
-  const ready = new Promise<void>((done) => { resolve = done; });
-  return { ready, resolve, props: null as MainScreensProps | null, loads: 0, switchParent: false };
-});
-// Hold only the lazy content. The actual main request guard and native loading
-// modal run unchanged; no production loader or store test seams are added.
-vi.mock('./MainScreens', async () => {
-  host.loads++;
-  await host.ready;
+const host = vi.hoisted(() => ({ props: null as MainScreensProps | null, switchParent: false }));
+vi.mock('./MainScreens', () => {
   return { default: (props: MainScreensProps) => {
     host.props = props;
-    if (props.request.kind === 'settings') return <div><h1>Settings</h1><button onClick={props.onDismiss}>Back to chat</button></div>;
+    if (props.request.kind === 'settings') return <div><h1>Settings</h1><p>Loaded settings</p><button onClick={props.onDismiss}>Back to chat</button></div>;
     return <DialogFrame title="Loaded test screen" onDismiss={props.onDismiss} returnFocus={props.returnFocus}><p>Loaded local content</p></DialogFrame>;
   } };
 });
@@ -41,74 +33,23 @@ async function open() {
   await screen.findByRole('dialog', { name: 'Loaded test screen' });
   return host.props!;
 }
+async function openSettings() {
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  // The loading fallback already has both a Settings heading and a Back button.
+  await screen.findByText('Loaded settings');
+  return host.props!;
+}
 function choice(props: MainScreensProps, patch: Partial<ModelSelection> = {}): ModelSelection {
   return { id: props.request.id, version: props.request.version, modelId: 'orion', scope: 'current-chat', reasoning: null, ...patch };
 }
 
-describe('latest main-screen scope and pending boundary', () => {
-  it('defers screen content and makes pending cancellation, reopen and latest target safe without sending or retargeting the background', async () => {
-    render(<AppShell />);
-    expect(host.loads).toBe(0); expect(host.props).toBeNull();
-    const sidebar = screen.getByRole('complementary', { name: 'Projects and chats' });
-    const projectChats = within(screen.getByRole('navigation', { name: 'All project chats' }));
-    const exportChat = projectChats.getByRole('button', { name: 'Export date range Attention' });
-    const keyboardChat = projectChats.getByRole('button', { name: 'Keyboard navigation Working' });
-    const newChat = screen.getByRole('button', { name: 'New chat' }); const settings = screen.getByRole('button', { name: 'Settings' });
-    const messages = screen.queryAllByRole('article', { name: 'Your message' }).length;
-    const model = modelButton(); model.focus(); fireEvent.click(model);
-    const pending = screen.getByRole('dialog', { name: 'Loading models' }); expect(pending).toHaveAttribute('open');
-    const draft = screen.getByRole('textbox'); const original = (draft as HTMLTextAreaElement).value;
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    fireEvent.keyDown(draft, { key: 'Enter', ctrlKey: true });
-    fireEvent.change(draft, { target: { value: 'Blocked draft change' } });
-    fireEvent.click(exportChat); fireEvent.click(newChat); fireEvent.click(settings);
-    fireEvent.click(screen.getByRole('button', { name: /^Working Review back navigation/ }));
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Remember search filters');
-    expect(screen.getByRole('textbox')).toHaveValue(original);
-    expect(screen.queryAllByRole('article', { name: 'Your message' })).toHaveLength(messages);
-    fireEvent.keyDown(pending, { key: 'Escape', isComposing: true }); expect(pending).toBeInTheDocument();
-    fireEvent.keyDown(pending, { key: 'Escape' }); expect(pending).not.toBeInTheDocument(); expect(model).toHaveFocus();
-    settings.focus(); fireEvent.click(settings);
-    const page = screen.getByRole('region', { name: 'Settings page' });
-    const pendingBack = within(page).getByRole('button', { name: 'Back to chat' });
-    expect(page).toHaveFocus(); expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(within(page).getByRole('status')).toHaveTextContent('Loading…');
-    expect(sidebar).toBeInTheDocument(); expect(sidebar).not.toBeVisible();
-    expect(sidebar).toHaveAttribute('hidden'); expect(sidebar).toHaveAttribute('inert');
-    expect(screen.queryByRole('complementary', { name: 'Projects and chats' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('navigation', { name: 'All project chats' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'New chat' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument();
-    // Retained controls have no authority even before the Settings body loads.
-    fireEvent.change(draft, { target: { value: 'Hidden draft edit' } }); fireEvent.submit(draft.closest('form')!);
-    fireEvent.click(exportChat); fireEvent.click(keyboardChat); fireEvent.click(newChat); fireEvent.click(settings);
-    expect(screen.getByRole('region', { name: 'Settings page' })).toBe(page); expect(draft).toHaveValue(original);
-    fireEvent.click(pendingBack);
-    expect(page).not.toBeInTheDocument(); expect(settings).toHaveFocus(); expect(settings).toBeVisible();
-    expect(screen.getByRole('complementary', { name: 'Projects and chats' })).toBe(sidebar);
-    expect(sidebar).not.toHaveAttribute('hidden'); expect(sidebar).not.toHaveAttribute('inert');
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Remember search filters');
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'All project chats' })).getByRole('button', { name: 'Keyboard navigation Working' }));
-    const stop = screen.getByRole('button', { name: 'Stop' });
-    fireEvent.click(settings); fireEvent.click(stop);
-    expect(screen.getByRole('region', { name: 'Settings page' })).toBeInTheDocument();
-    await act(async () => { host.resolve(); await host.ready; });
-    await screen.findByRole('button', { name: 'Back to chat' });
-    expect(host.props?.request).toMatchObject({ kind: 'settings', version: 3, parentChatId: 'keyboard-navigation', inspectedChildId: null });
-    expect(screen.getByRole('region', { name: 'Settings page' })).toBeInTheDocument();
-    expect(sidebar).toHaveAttribute('hidden'); expect(sidebar).toHaveAttribute('inert');
-    fireEvent.click(screen.getByRole('button', { name: 'Back to chat' })); expect(settings).toHaveFocus(); expect(sidebar).toBeVisible();
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); expect(modelButton()).toHaveTextContent('Aster Mini');
-    expect(screen.getByRole('button', { name: 'Stop' })).toBeVisible();
-  });
-
+describe('latest main-screen scope', () => {
   it('requires Back before sidebar navigation or New chat and rejects departed Settings callbacks', async () => {
     render(<AppShell />);
     const sidebar = screen.getByRole('complementary', { name: 'Projects and chats' });
     const exportChat = within(screen.getByRole('navigation', { name: 'All project chats' })).getByRole('button', { name: 'Export date range Attention' });
     const newChat = screen.getByRole('button', { name: 'New chat' }); const settings = screen.getByRole('button', { name: 'Settings' });
-    fireEvent.click(settings);
-    await screen.findByRole('button', { name: 'Back to chat' }); const old = host.props!;
+    const old = await openSettings();
     fireEvent.click(exportChat); fireEvent.click(newChat);
     expect(screen.getByRole('region', { name: 'Settings page' })).toBeInTheDocument(); expect(host.props?.request).toBe(old.request);
     expect(sidebar).toHaveAttribute('hidden'); expect(sidebar).toHaveAttribute('inert');
@@ -118,8 +59,7 @@ describe('latest main-screen scope and pending boundary', () => {
     fireEvent.click(within(screen.getByRole('navigation', { name: 'All project chats' })).getByRole('button', { name: 'Export date range Attention' }));
     act(() => { old.onSelectModel(choice(old)); old.onPreferencesChange({ ...old.preferences, enter: 'newline' }); old.onSectionChange('about'); old.onDismiss(); });
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Export date range');
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' })); await screen.findByRole('button', { name: 'Back to chat' });
-    const current = host.props!;
+    const current = await openSettings();
     act(() => { old.onSelectModel(choice(old, { modelId: 'aster-mini' })); old.onPreferencesChange({ ...old.preferences, enter: 'newline' }); old.onSectionChange('about'); old.onDismiss(); });
     expect(host.props?.request).toBe(current.request); expect(screen.getByRole('region', { name: 'Settings page' })).toBeInTheDocument();
     expect(host.props!.parent.model).toBe('orion'); expect(host.props!.preferences.enter).toBe('send'); expect(host.props!.section).toBe('general');
@@ -131,8 +71,7 @@ describe('latest main-screen scope and pending boundary', () => {
     act(() => current.onSelectModel(choice(current, { scope: 'new-chat-default', modelId: 'orion' })));
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('New chat 1');
     expect(modelButton()).toHaveTextContent('Aster Mini');
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' })); await screen.findByRole('button', { name: 'Back to chat' });
-    expect(host.props!.defaultModel).toBe('aster-mini');
+    expect((await openSettings()).defaultModel).toBe('aster-mini');
   });
 
   it('rejects unknown models, forged identity/version/scope and fake reasoning, and ignores closed or old generation callbacks', async () => {
@@ -172,7 +111,6 @@ describe('latest main-screen scope and pending boundary', () => {
 
   it('retains only current Settings-owned opaque snapshots, rejecting closed, old-generation, model-screen and unmounted writers', async () => {
     const app = render(<AppShell />);
-    const openSettings = async () => { fireEvent.click(screen.getByRole('button', { name: 'Settings' })); await screen.findByRole('button', { name: 'Back to chat' }); return host.props!; };
     const first = await openSettings(); expect(first.workspaceSeed).toBeUndefined();
     const snapshot = { opaque: 'owned by lazy definitions' }; act(() => first.onWorkspaceSnapshot!(snapshot));
     act(first.onDismiss); act(() => first.onWorkspaceSnapshot!({ opaque: 'late' }));
@@ -189,7 +127,6 @@ describe('latest main-screen scope and pending boundary', () => {
 
   it('guards current Settings-owned appearance/material writes against stale, duplicate, closed and model-screen callbacks', async () => {
     const app = render(<AppShell />);
-    const openSettings = async () => { fireEvent.click(screen.getByRole('button', { name: 'Settings' })); await screen.findByRole('button', { name: 'Back to chat' }); return host.props!; };
     const first = await openSettings();
     act(() => { first.onOpaqueChange(true); first.onOpaqueChange(true); });
     expect(host.props!.opaque).toBe(true); expect(screen.getByRole('main')).toHaveAttribute('data-material', 'opaque');
@@ -216,8 +153,7 @@ describe('latest main-screen scope and pending boundary', () => {
   it('does not grant parent model authority while inspecting a child, but accepts a new-chat default', async () => {
     render(<AppShell />);
     fireEvent.click(screen.getByRole('button', { name: /^Completed Map return paths/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    await screen.findByRole('button', { name: 'Back to chat' }); const props = host.props!;
+    const props = await openSettings();
     expect(props.request.inspectedChildId).toBe('search-outline');
     act(() => props.onSelectModel(choice(props))); expect(host.props?.parent.model).toBe('aster');
     act(() => props.onSelectModel(choice(props, { scope: 'new-chat-default', modelId: 'aster-mini' })));

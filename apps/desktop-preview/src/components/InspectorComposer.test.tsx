@@ -428,17 +428,17 @@ describe('attached inspector and read-only child view', () => {
     expect(transcript).not.toHaveTextContent('viewing it does not clear the label');
   });
 
-  it('uses escaped text and the same safe Markdown boundary for child conversations', () => {
+  it('uses escaped text and the same safe Markdown boundary for child conversations', async () => {
     const state = createInitialState();
     render(<ChildConversation child={{ ...state.childAgents[0], messages: [
       { id: 'child-user', role: 'user', text: '<script>example</script>' },
       { id: 'child-assistant', role: 'assistant', markdown: '<img src="x" onerror="alert(1)">\n\n[Unsafe](javascript:alert%281%29)\n\n[Safe](https://example.com)' },
     ] }} />);
     const transcript = screen.getByRole('region', { name: /Child conversation:/ });
+    expect(await within(transcript).findByRole('link', { name: 'Safe' })).toHaveAttribute('href', 'https://example.com');
     expect(transcript.querySelector('script, img')).toBeNull();
     expect(screen.getByRole('article', { name: 'Your message' })).toHaveTextContent('<script>example</script>');
-    expect(screen.getByText('Unsafe')).not.toHaveAttribute('href', expect.stringMatching(/^javascript:/));
-    expect(screen.getByRole('link', { name: 'Safe' })).toHaveAttribute('href', 'https://example.com');
+    expect(within(transcript).getByText('Unsafe')).not.toHaveAttribute('href', expect.stringMatching(/^javascript:/));
   });
 });
 

@@ -580,15 +580,15 @@ describe('monochrome sidebar-only UI preview', () => {
     expect(screen.queryByRole('complementary', { name: 'Changes inspector' })).not.toBeInTheDocument();
   });
 
-  it('keeps fixture Markdown raw HTML disabled and the default safe URL handling', () => {
+  it('keeps fixture Markdown raw HTML disabled and the default safe URL handling', async () => {
     const chat = createInitialState().chats[0];
     render(<Conversation chat={{ ...chat, messages: [{
       id: 'unsafe-example', role: 'assistant',
       markdown: '<img src="x" onerror="alert(1)">\n\n[Unsafe](javascript:alert%281%29)\n\n[Safe](https://example.com)',
     }] }} />);
     const transcript = screen.getByRole('region', { name: `Conversation: ${chat.title}` });
+    expect(await within(transcript).findByRole('link', { name: 'Safe' })).toHaveAttribute('href', 'https://example.com');
     expect(transcript.querySelector('img')).toBeNull();
-    expect(screen.getByText('Unsafe')).not.toHaveAttribute('href', expect.stringMatching(/^javascript:/));
-    expect(screen.getByRole('link', { name: 'Safe' })).toHaveAttribute('href', 'https://example.com');
+    expect(within(transcript).getByText('Unsafe')).not.toHaveAttribute('href', expect.stringMatching(/^javascript:/));
   });
 });

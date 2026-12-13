@@ -59,14 +59,14 @@ describe('controlled turn/tool/change/run presentation', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('escapes user text and assistant raw HTML/URLs while keeping stable accessible labels', () => {
+  it('escapes user text and assistant raw HTML/URLs while keeping stable accessible labels', async () => {
     const { container, rerender } = render(<MessageTurn turn={{ id: 'user', role: 'user', author: 'You', label: 'User example', state: 'committed', text: '<script>example</script>' }} />);
     expect(screen.getByRole('article', { name: 'User example' })).toHaveTextContent('<script>example</script>');
     expect(container.querySelector('script')).toBeNull();
     rerender(<MessageTurn turn={{ id: 'assistant', role: 'assistant', author: 'AVA', label: 'Assistant example', state: 'committed', markdown: '<img src=x onerror=alert(1)>\n\n[Unsafe](javascript:alert%281%29)\n\n[Safe](https://example.com)', note: '<script>plain note</script>' }} />);
+    expect(await screen.findByRole('link', { name: 'Safe' })).toHaveAttribute('href', 'https://example.com');
     expect(container.querySelector('img, script')).toBeNull();
     expect(screen.getByText('Unsafe')).not.toHaveAttribute('href', expect.stringMatching(/^javascript:/));
-    expect(screen.getByRole('link', { name: 'Safe' })).toHaveAttribute('href', 'https://example.com');
     expect(screen.getByText('<script>plain note</script>')).toBeInTheDocument();
   });
 
