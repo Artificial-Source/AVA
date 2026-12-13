@@ -6,6 +6,7 @@ import re
 from functools import lru_cache
 
 from tui_smoke_helpers import (
+    CSI_U_ESCAPE,
     ACTIVE_CONTEXT_TOKEN_COUNT_PATTERN,
     SmokeContext,
     assert_screen_absent_for,
@@ -323,7 +324,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     # tmux's authoritative dimensions and a fully valid drawer frame instead.
     reflowed_drawer = _wait_for_drawer_reflow(tmux_exe, session, 160, 12, "open sidebar drawer 160x12 reflow")
     _assert_drawer_frame(reflowed_drawer, 160, 12, "reflowed short-wide sidebar drawer")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     short_wide_closed = wait_for_absent(tmux_exe, session, r"Session overview", "short-wide sidebar drawer closed")
     if "live session" in short_wide_closed or "Activity" in short_wide_closed:
         raise RuntimeError(f"160x12 automatic side rail appeared after drawer closed\nscreen:\n{short_wide_closed}")
@@ -388,7 +389,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         raise RuntimeError(
             f"settings modal did not expose project trust mutation rows\nscreen:\n{settings_trust_rows}"
         )
-    close_settings(tmux_exe, session, "settings modal closed after trust rows")
+    close_settings(tmux_exe, session, "settings modal closed after trust rows", close_key=CSI_U_ESCAPE)
 
     open_settings_section(
         tmux_exe,
@@ -684,7 +685,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     send_literal(tmux_exe, session, "/keybindings init")
     wait_for(tmux_exe, session, r"│  /keybindings init(?:\s|$)", "keybindings existing init command draft")
     wait_for(tmux_exe, session, r"Create \$XDG_CONFIG_HOME/ava/keybinds\.json", "keybindings existing init completion row")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Create \$XDG_CONFIG_HOME/ava/keybinds\.json", "keybindings existing init palette dismissed")
     send_keys(tmux_exe, session, "Enter")
     keybindings_init_existing = wait_for(
@@ -726,7 +727,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, "/keybindings validate")
     wait_for(tmux_exe, session, r"/keybindings validate|Validate \$XDG_CONFIG_HOME/ava/keybinds", "invalid keybindings validate palette row")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Validate \$XDG_CONFIG_HOME/ava/keybinds", "invalid keybindings validate palette dismissed")
     send_keys(tmux_exe, session, "Enter", "Enter")
     invalid_keybindings_validate = wait_for(

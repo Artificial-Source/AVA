@@ -33,6 +33,10 @@ SKIP = 77
 # still bounds tmux subprocess churn while remaining well below AVA's 100 ms
 # bare-Escape disambiguation delay.
 POLL_INTERVAL = 0.02
+
+# The same Escape key, encoded by terminals using CSI-u. Keep bare Escape in
+# the first interaction; repeated dismissals needn't wait to rule out Alt.
+CSI_U_ESCAPE = "\x1b[27u"
 # Footer value emitted by the frontend active-context projections: unknown,
 # a raw sub-1k count, or an integer-truncated compact count with k/M suffix.
 # Known context-window percentages follow in parentheses; unknown percentages are omitted.

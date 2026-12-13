@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from tui_smoke_helpers import (
+    CSI_U_ESCAPE,
     SmokeContext,
     capture,
     capture_styled,
@@ -72,8 +73,8 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
         if submitted in title_line or f"│  {submitted}" in screen:
             raise RuntimeError(f"{label} leaked the full command invocation into modal chrome or transcript\nscreen:\n{screen}")
 
-    def close_command_output(title_pattern: str, forbidden: tuple[str, ...], label: str) -> str:
-        send_keys(tmux_exe, session, "Escape")
+    def close_command_output(title_pattern: str, forbidden: tuple[str, ...], label: str, *, close_key: str = CSI_U_ESCAPE) -> str:
+        send_keys(tmux_exe, session, close_key)
 
         def command_output_is_closed(screen: str) -> bool:
             return (
@@ -177,6 +178,7 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
         r"Command /permissions|Permission rules:",
         ("/permissions list", "Permission rules:"),
         "permission rule report",
+        close_key="Escape",
     )
 
     # The model tries again: the remembered rule denies the call without a new prompt.
@@ -281,6 +283,7 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
         r"Command /write|wrote 27 bytes|changed:.*src/main\.cpp",
         (write_command, "wrote 27 bytes", "+int changed()"),
         "write command output",
+        close_key="Escape",
     )
 
     def set_details(mode: str) -> None:
@@ -303,7 +306,7 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
     compact_tool = open_local_tool("/tool write", r"write.*wrote 27 bytes", "compact local tool history modal")
     if "changed:" in compact_tool or "+int changed()" in compact_tool:
         raise RuntimeError(f"compact local tool history retained expanded details\nscreen:\n{compact_tool}")
-    close_command_output(r"Command /tool", ("/tool write", "wrote 27 bytes"), "compact local tool history")
+    close_command_output(r"Command /tool", ("/tool write", "wrote 27 bytes"), "compact local tool history", close_key="Escape")
 
     set_details("rich")
     rich_tool = open_local_tool("/tools write", r"write.*changed:.*src/main\.cpp", "Rich local tool history alias modal")

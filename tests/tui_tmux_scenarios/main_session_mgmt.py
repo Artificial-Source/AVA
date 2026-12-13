@@ -7,6 +7,7 @@ import re
 
 from tui_smoke_helpers import (
     ACTIVE_CONTEXT_TOKEN_COUNT_PATTERN,
+    CSI_U_ESCAPE,
     SmokeContext,
     assert_screen_absent_for,
     assert_screen_present_for,
@@ -245,7 +246,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, "/resume")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before label draft")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"/resume.*Resume a session", "resume palette dismissed before label draft")
     send_keys(tmux_exe, session, "Enter")
     wait_for(tmux_exe, session, r"Select session|Session tree", "resume selector before label draft")
@@ -276,7 +277,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, "/resume")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before label-time toggle")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"/resume.*Resume a session", "resume palette dismissed before label-time toggle")
     send_keys(tmux_exe, session, "Enter")
     wait_for(tmux_exe, session, r"Select session|Session tree", "resume selector before label-time toggle")
@@ -302,7 +303,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, "/resume")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before archive")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"/resume.*Resume a session", "resume palette dismissed before archive")
     send_keys(tmux_exe, session, "Enter")
     wait_for(tmux_exe, session, r"Select session|Session tree", "resume selector before archive")
@@ -323,8 +324,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
             "Ctrl+Backspace opened archive confirmation while the selector query was non-empty\n"
             f"screen:\n{ctrl_backspace_filtered}"
         )
-    for _ in range(len("Selector rename")):
-        send_literal(tmux_exe, session, "\x1b[127;2u")
+    send_literal(tmux_exe, session, "\x1b[127;2u" * len("Selector rename"))
     wait_for(tmux_exe, session, r"›\s+Selector rename", "session selector row selected after clearing query")
     send_literal(tmux_exe, session, "\x1b[127;5u")
     ctrl_backspace_confirmation = assert_screen_present_for(
@@ -354,7 +354,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, "/resume")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before restore")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"/resume.*Resume a session", "resume palette dismissed before restore")
     send_keys(tmux_exe, session, "Enter")
     wait_for(tmux_exe, session, r"Select session|Session tree", "resume selector before restore")
@@ -418,7 +418,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, "/resume")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before parent branch navigation")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(
         tmux_exe,
         session,
@@ -443,7 +443,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     send_keys(tmux_exe, session, "C-u")
     send_literal(tmux_exe, session, "/resume")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before child branch navigation")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(
         tmux_exe,
         session,
