@@ -108,6 +108,7 @@ void run_terminal_color_test_case(std::string_view);
 void prepare_tui_terminal_virtual_smoke_test_case(std::string_view, FILE*, FILE*);
 void run_tui_terminal_virtual_smoke_test_case(std::string_view);
 void run_tui_composer_rendering_terminal_test_case(std::string_view);
+bool is_tui_paste_security_case(std::string_view);
 void run_tui_prompt_callback_lock_test_case(std::string_view);
 void run_tui_mermaid_missing_notifier_test();
 void run_run_observer_tests();
@@ -342,7 +343,8 @@ bool TestRunnerApplication::s_marker_pending_ = false;
 // It is absent from suite.cases, so aggregate runs never execute an expected death.
 bool has_terminal_case(IsolatedTerminalSuite const& suite, std::string_view test_case)
 {
-  return std::ranges::find(suite.cases, test_case) != suite.cases.end() || (suite.name == "tui_mermaid_contract" && test_case == "mermaid_missing_notifier");
+  return std::ranges::find(suite.cases, test_case) != suite.cases.end() || (suite.name == "tui_composer_rendering" && is_tui_paste_security_case(test_case)) ||
+         (suite.name == "tui_mermaid_contract" && test_case == "mermaid_missing_notifier");
 }
 
 // Derive the per-suite token used to name the libcwd log file

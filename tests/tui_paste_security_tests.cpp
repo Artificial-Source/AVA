@@ -9,8 +9,10 @@
 #include "ava/core/Application.h"
 #include "ava/core/UniqueFd.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <string>
@@ -155,12 +157,13 @@ void expect_keyboard_enter(std::string_view label)
 // its retained prefix. The returned flag lets a malformed fixture stop the case.
 bool read_capped_prefix(NativePasteInput& input, std::string_view tail)
 {
-  std::string bytes(kPasteStart);
-  bytes.append(kPasteLimit, 'p');
-  bytes.append(tail);
+  std::string bytes;
+  bytes.reserve(kPasteStart.size() + kPasteLimit + tail.size());
+  bytes.append(kPasteStart).append(kPasteLimit, 'p').append(tail);
   input.use_file(bytes);
   auto const prefix = read_stdscr_input();
-  return ava::tests::require(prefix.kind == InputPollKind::Input && prefix.input.bracketed_paste && prefix.input.text == std::string(kPasteLimit, 'p'),
+  auto const expected = std::string_view(bytes).substr(kPasteStart.size(), kPasteLimit);
+  return ava::tests::require(prefix.kind == InputPollKind::Input && prefix.input.bracketed_paste && prefix.input.text == expected,
                              "one-MiB paste cap returns exactly one owned paste prefix");
 }
 
@@ -212,24 +215,26 @@ void test_timed_out_paste_survives_prompt_flush()
 // Split every interior marker boundary while paste assembly still owns its
 // prefix. ESC-body parsing reaches the real timeout with a live pipe writer;
 // later poll calls must remember characters already consumed by that parser.
-void test_closing_marker_split_across_timeout()
+void test_closing_marker_split_across_timeout(std::size_t split)
 {
-  for (std::size_t split = 1; split < kPasteEnd.size(); ++split)
-  {
-    NativePasteInput input;
-    input.write_bytes(std::string(kPasteStart) + "prefix" + std::string(kPasteEnd.substr(0, split)));
-    auto const prefix = read_stdscr_input();
-    auto const label = "closing marker split at byte " + std::to_string(split);
-    if (!ava::tests::require(prefix.kind == InputPollKind::Input && prefix.input.bracketed_paste && prefix.input.text.starts_with("prefix"),
-                             label + " returns an owned paste after timeout"))
-      continue;
-    ava::tui::runtime_input::clear_startup_input_queue();
-    static_cast<void>(ava::tui::terminal::Context::flushinp());
-    expect(read_stdscr_input().kind == InputPollKind::Empty, label + " has no native continuation yet");
-    input.write_bytes(std::string(kPasteEnd.substr(split)) + "z");
-    expect_discarded_bytes(kPasteEnd.size() - split, label);
-    expect_keyboard_character('z', label + " releases ownership only after the marker suffix");
-  }
+  NativePasteInput input;
+  input.write_bytes(std::string(kPasteStart) + "prefix" + std::string(kPasteEnd.substr(0, split)));
+  // No producer races the reader. Exercise both real ncurses waits with a shorter idle interval;
+  // the prompt-flush case above covers the normal one-second interval on the same decoder.
+  auto& window = ava::core::Application::instance().terminal_context().stdscr();
+  int const previous_delay = window.getdelay();
+  auto const prefix = ava::tui::runtime_input::read_curses_input(window, std::chrono::milliseconds(10));
+  auto const label = "closing marker split at byte " + std::to_string(split);
+  expect(window.getdelay() == previous_delay, label + " restores the window timeout");
+  if (!ava::tests::require(prefix.kind == InputPollKind::Input && prefix.input.bracketed_paste && prefix.input.text.starts_with("prefix"),
+                           label + " returns an owned paste after timeout"))
+    return;
+  ava::tui::runtime_input::clear_startup_input_queue();
+  static_cast<void>(ava::tui::terminal::Context::flushinp());
+  expect(read_stdscr_input().kind == InputPollKind::Empty, label + " has no native continuation yet");
+  input.write_bytes(std::string(kPasteEnd.substr(split)) + "z");
+  expect_discarded_bytes(kPasteEnd.size() - split, label);
+  expect_keyboard_character('z', label + " releases ownership only after the marker suffix");
 }
 
 // After the cap, both native emptiness and ncurses flushes can separate closing
@@ -286,16 +291,33 @@ void test_decoder_reset_at_input_boundary()
   }
 }
 
+// CTest can overlap independent native reads, including all five real marker timeouts.
+// The direct "paste_security" selector still exercises the entire sequence on a single Context.
+using PasteCase = std::pair<std::string_view, void (*)()>;
+constexpr auto kPasteCases = std::to_array<PasteCase>({
+    {"paste_security.capped_tail", test_capped_paste_tail_is_discarded},
+    {"paste_security.prompt_flush", test_timed_out_paste_survives_prompt_flush},
+    {"paste_security.split_1", [] { test_closing_marker_split_across_timeout(1); }},
+    {"paste_security.split_2", [] { test_closing_marker_split_across_timeout(2); }},
+    {"paste_security.split_3", [] { test_closing_marker_split_across_timeout(3); }},
+    {"paste_security.split_4", [] { test_closing_marker_split_across_timeout(4); }},
+    {"paste_security.split_5", [] { test_closing_marker_split_across_timeout(5); }},
+    {"paste_security.fragmented", test_closing_marker_split_across_discard_polls},
+    {"paste_security.malformed", test_malformed_markers_and_repeated_escape},
+    {"paste_security.reset", test_decoder_reset_at_input_boundary},
+});
+static_assert(kPasteEnd.size() == 6, "register one real timeout per interior marker split");
+
 }  // namespace
 
-// The isolated runner initializes Application's terminal and registers this TUI
-// thread before calling. Each case restores its native endpoint before returning.
-void run_tui_paste_security_tests()
+bool is_tui_paste_security_case(std::string_view name)
 {
-  test_capped_paste_tail_is_discarded();
-  test_timed_out_paste_survives_prompt_flush();
-  test_closing_marker_split_across_timeout();
-  test_closing_marker_split_across_discard_polls();
-  test_malformed_markers_and_repeated_escape();
-  test_decoder_reset_at_input_boundary();
+  return std::ranges::find(kPasteCases, name, &PasteCase::first) != kPasteCases.end();
+}
+
+void run_tui_paste_security_tests(std::string_view name)
+{
+  for (auto const& [test_case, run] : kPasteCases)
+    if (name == "paste_security" || name == test_case)
+      run();
 }

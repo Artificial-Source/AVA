@@ -11,7 +11,6 @@
 
 namespace ava::tui::terminal {
 class BasicWindow;
-class Context;
 }
 
 namespace ava::tui::runtime_input {
@@ -29,12 +28,17 @@ namespace ava::tui::runtime_input {
 // This is cheap when nothing was buffered. An escape sequence or paste that is buffered only partially is completed
 // from the terminal, using the normal timeouts for that.
 void queue_buffered_keyboard_input();
+
+// Maximum silence between consecutive reads of a bracketed paste, not a deadline for the whole paste.
+inline constexpr std::chrono::milliseconds kPasteReadTimeout{1000};
+
 // TUI thread with an initialized Application terminal: take startup replay first,
 // otherwise decode input read from focused_window, the window that has the keyboard
 // focus, without waiting for an initial key. Restore the previous timeout of that window
 // before returning. Escape/paste assembly may still wait after the first byte; poll
 // again after Discarded and apply the turn budget before deciding to block.
-[[nodiscard]] InputPollResult read_curses_input(terminal::BasicWindow& focused_window);
+// paste_read_timeout applies only after the opening marker, never to the initial poll or normal keyboard input.
+[[nodiscard]] InputPollResult read_curses_input(terminal::BasicWindow& focused_window, std::chrono::milliseconds paste_read_timeout = kPasteReadTimeout);
 
 // TUI thread: discard owned startup replay without changing native input, timeout
 // or incomplete-paste tracking. Prompt input cleanup uses this while preserving
@@ -50,14 +54,6 @@ void reset_input_decoder();
 // TUI thread after decoding an actionable startup event: move it into FIFO replay
 // for later normal reads. False means capacity is full and the passed event was not saved.
 [[nodiscard]] bool enqueue_startup_input(RuntimeInput input);
-// Decode one item read from focused_window; terminal_context is the live initialized Context of the TUI thread.
-//
-// Reads native input using the current timeout of focused_window,
-// bypassing this module's startup queue. Only a native ERR returns std::nullopt: no input
-// arrived before the timeout, or the bytes could not be decoded. Unsupported input still
-// returns a value (see empty_curses_input), so callers cannot mistake it for drained input.
-// Escape/paste may consume additional reads; the returned event owns all of its text.
-[[nodiscard]] std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context, terminal::BasicWindow& focused_window);
 // TUI startup probe with an initialized terminal: preserve complete events while
 // consuming protocol replies until the requested duration elapses or 64 events are
 // queued. Check the deadline between decodes; a decode already started can overrun it.

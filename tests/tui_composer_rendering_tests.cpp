@@ -71,8 +71,7 @@
 #include <vector>
 #include <unistd.h>
 
-// Native paste cases use the same initialized Context and isolated process.
-void run_tui_paste_security_tests();
+void run_tui_paste_security_tests(std::string_view test_case);
 
 namespace {
 
@@ -2240,8 +2239,8 @@ bool test_reload_submit_routes_backend_targets_and_keeps_local_hot_reload()
 // The caller selects a registered `test_case` and runs each case in a fresh process to avoid ncurses state leaking between cases.
 void run_tui_composer_rendering_terminal_test_case(std::string_view test_case)
 {
-  if (test_case == "paste_security")
-    run_tui_paste_security_tests();
+  if (test_case.starts_with("paste_security"))
+    run_tui_paste_security_tests(test_case);
   else if (test_case == "search_tail")
   {
     expect(

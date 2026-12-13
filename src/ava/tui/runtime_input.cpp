@@ -162,20 +162,22 @@ RuntimeInput space_input()
                       .resize = false};
 }
 
-// Where to read the characters from that follow the first character of an input.
-enum class SequenceSource
+// Continuation reads may drain keyboard negotiation bytes before returning to the terminal.
+struct SequenceSource
 {
-  terminal,                  // The terminal.
-  keyboard_buffer_first      // What the Context buffered during keyboard negotiation and, once that is empty, the terminal.
+  bool keyboard_buffer_first = false;
+  std::chrono::milliseconds paste_read_timeout = kPasteReadTimeout;
+
+  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
 
 // Return the next character that the Context buffered during keyboard negotiation.
 //
-// Returns nullopt if there is none, or if source is SequenceSource::terminal; then the character must be read from the terminal.
+// Return nullopt when the next character must come from the terminal instead.
 std::optional<wchar_t> try_read_buffered_character(terminal::Context& terminal_context, SequenceSource source)
 {
   wchar_t character;
-  if (source == SequenceSource::keyboard_buffer_first && terminal_context.try_get_buffered_keyboard_input(&character))
+  if (source.keyboard_buffer_first && terminal_context.try_get_buffered_keyboard_input(&character))
     return character;
   return std::nullopt;
 }
@@ -211,7 +213,7 @@ std::string read_escape_sequence_body(terminal::Context& terminal_context, termi
 
 // TUI thread after consuming paste-start, with Context alive: assemble one owned
 // normalized paste prefix until end marker, read failure/timeout or byte cap.
-// The temporary 1 s timeout applies to each read, not to the complete paste; restore
+// The temporary timeout applies to each read, not to the complete paste; restore
 // the previous timeout before returning. If the marker has not arrived, later polls
 // discard the tail instead of dispatching its characters as ordinary keys.
 RuntimeInput read_bracketed_paste(terminal::Context& terminal_context, terminal::BasicWindow& focused_window, SequenceSource source)
@@ -220,7 +222,7 @@ RuntimeInput read_bracketed_paste(terminal::Context& terminal_context, terminal:
   replay.begin_paste();
   std::string pasted;
   {
-    terminal::ScopedTimeout scoped_timeout(focused_window, std::chrono::milliseconds(1000));
+    terminal::ScopedTimeout scoped_timeout(focused_window, source.paste_read_timeout);
     while (pasted.size() < kMaxBracketedPasteBytes)
     {
       auto character = try_read_buffered_character(terminal_context, source);
@@ -386,7 +388,7 @@ RuntimeInput decode_input_starting_with(terminal::Context& terminal_context, ter
   if (key == Key::Escape)
   {
     if (auto escape_input = read_escape_sequence_input(terminal_context, focused_window, source))
-      return *escape_input;
+      return std::move(*escape_input);
     return key_input(Key::Escape);
   }
   if (key == Key::Space)
@@ -411,16 +413,17 @@ RuntimeInput decode_input_starting_with(terminal::Context& terminal_context, ter
   return key_input(key);
 }
 
-} // namespace
-
-std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context, terminal::BasicWindow& focused_window)
+// Bypass startup replay. Only native ERR means empty; a discarded protocol reply still consumed input.
+std::optional<RuntimeInput> decode_terminal_input(terminal::Context& terminal_context, terminal::BasicWindow& focused_window, SequenceSource source = {})
 {
   wchar_t value = 0;
   auto const key = focused_window.read_curses_key(value);
   if (!key)
     return std::nullopt;
-  return decode_input_starting_with(terminal_context, focused_window, *key, value, SequenceSource::terminal);
+  return decode_input_starting_with(terminal_context, focused_window, *key, value, source);
 }
+
+} // namespace
 
 // TUI decoding paths use this pure borrowed-value check to suppress unsupported
 // events. It cannot prove the native queue is empty; resize and empty paste still
@@ -438,8 +441,8 @@ void queue_buffered_keyboard_input()
   wchar_t character;
   while (terminal_context.try_get_buffered_keyboard_input(&character))
   {
-    RuntimeInput input = decode_input_starting_with(terminal_context, terminal_context.stdscr(), terminal::character_key(character), character,
-                                                    SequenceSource::keyboard_buffer_first);
+    RuntimeInput input =
+        decode_input_starting_with(terminal_context, terminal_context.stdscr(), terminal::character_key(character), character, {.keyboard_buffer_first = true});
     if (!empty_curses_input(input))
       input_replay().enqueue(std::move(input));
   }
@@ -448,7 +451,7 @@ void queue_buffered_keyboard_input()
 // TUI input stage: consume replay or try one initial native read without sleeping.
 // Keep discarded input distinct from ERR, and restore the prior timeout before
 // returning. Callers charge both Input and Discarded against the turn's input budget.
-InputPollResult read_curses_input(terminal::BasicWindow& focused_window)
+InputPollResult read_curses_input(terminal::BasicWindow& focused_window, std::chrono::milliseconds paste_read_timeout)
 {
   if (auto queued = input_replay().take_startup())
     return {.kind = InputPollKind::Input, .input = std::move(*queued)};
@@ -457,7 +460,7 @@ InputPollResult read_curses_input(terminal::BasicWindow& focused_window)
   // Only the initial native read is nonblocking. The decoder temporarily applies
   // its existing escape/paste continuation timeouts once a sequence has started.
   terminal::ScopedTimeout scoped_timeout(focused_window, std::chrono::milliseconds(0));
-  std::optional<RuntimeInput> input = decode_terminal_input(terminal_context, focused_window);
+  std::optional<RuntimeInput> input = decode_terminal_input(terminal_context, focused_window, {.paste_read_timeout = paste_read_timeout});
   if (!input)
     return {.kind = InputPollKind::Empty};
   if (empty_curses_input(*input))
