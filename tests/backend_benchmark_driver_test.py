@@ -101,7 +101,16 @@ class BenchmarkDriverTests(unittest.TestCase):
             )
             source_path = "src/ava/tools/bash_tool.cpp"
             source_original = (REPO_ROOT / source_path).read_bytes()
-            with mock.patch.object(harness, "run_fixture_git", wraps=harness.run_fixture_git) as git:
+            # A rejected local copy is not a second private seed.
+            commands = []
+            run_git = harness.run_fixture_git
+
+            def record_success(*args, **kwargs):
+                result = run_git(*args, **kwargs)
+                commands.append(args)
+                return result
+
+            with mock.patch.object(harness, "run_fixture_git", record_success):
                 roots = []
                 for _ in range(2):
                     with case.live_plugin_comparison_documents() as documents:
@@ -116,9 +125,10 @@ class BenchmarkDriverTests(unittest.TestCase):
                                 self.assertTrue((worktree / path).exists(), path)
                             for omitted in ("apps", "docs"):
                                 self.assertFalse((worktree / omitted).exists(), omitted)
-                            entries = case.module._scope_entries_from_git(
-                                worktree, "HEAD", required_paths, ()
-                            )
+                            with case.module._scope_index(worktree, "HEAD") as index:
+                                entries = case.module._scope_entries_from_index(
+                                    worktree, index, required_paths, ()
+                                )
                             for entry in entries:
                                 path = worktree / entry["path"]
                                 mode = path.lstat().st_mode
@@ -166,24 +176,93 @@ class BenchmarkDriverTests(unittest.TestCase):
                             alternates.read_text(encoding="utf-8").splitlines(),
                             [str(FixtureCase._comparison_seed / ".git/objects")],
                         )
+                        # An equally destructive document edit must not leak into
+                        # the next comparison's recorded commit identities.
+                        provenance = documents[0]["provenance"]
+                        provenance["family_sources"]["plugin"]["entries"].clear()
+                        provenance["shared_process_source"]["entries"].clear()
+                        provenance["family_authorities"]["authorities"].clear()
                     self.assertFalse(roots[-1].exists())
                     self.assertFalse(roots[-1].parent.exists())
 
-                worktree_adds = [call.args for call in git.call_args_list if call.args[1:3] == ("worktree", "add")]
+                worktree_adds = [args for args in commands if args[1:3] == ("worktree", "add")]
                 self.assertEqual(len(worktree_adds), 6)
                 self.assertTrue(all("--no-checkout" in args for args in worktree_adds))
-                clones = [call.args for call in git.call_args_list if len(call.args) > 1 and call.args[1] == "clone"]
-                self.assertEqual(len([args for args in clones if "--no-local" in args]), 1)
+                clones = [args for args in commands if args[1:2] == ("clone",)]
+                private = [args for args in clones if "--shared" not in args]
+                self.assertEqual(len(private), 1)
+                self.assertIn("--no-checkout", private[0])
+                if "--no-local" not in private[0]:
+                    self.assertIn("--no-hardlinks", private[0])
+                    self.assertIn("--dissociate", private[0])
                 self.assertEqual(len([args for args in clones if "--shared" in args]), 2)
                 self.assertNotEqual(roots[0], roots[1])
                 self.assertTrue(FixtureCase._comparison_seed.exists())
                 seed = FixtureCase._comparison_seed
                 self.assertEqual(seed.parent.parent, pathlib.Path("/tmp"))
                 self.assertTrue(seed.parent.name.startswith("ava-bench-comparison-seed-"))
-                self.assertFalse((seed / ".git/objects/info/alternates").exists())
+                objects = seed / ".git/objects"
+                self.assertFalse((objects / "info/alternates").exists())
+                for directory, _, files in os.walk(objects):
+                    for name in files:
+                        path = os.path.join(directory, name)
+                        self.assertEqual(os.stat(path).st_nlink, 1, path)
         finally:
             FixtureCase.doClassCleanups()
         self.assertFalse(seed.exists())
+
+    def test_comparison_seed_detaches_from_linked_checkout_with_alternates(self) -> None:
+        class FixtureCase(harness.BenchmarkHarnessTests):
+            pass
+
+        self.addCleanup(FixtureCase.doClassCleanups)
+        git = harness.run_fixture_git
+        with harness.benchmark_temporary_directory() as temporary:
+            root = pathlib.Path(temporary)
+            original = root / "original"
+            shared = root / "shared"
+            linked = root / "linked"
+            git(root, "init", str(original))
+            (original / "README").write_text("committed\n", encoding="utf-8")
+            git(original, "add", "README")
+            git(original, "commit", "-m", "fixture")
+            git(root, "clone", "--shared", str(original), str(shared))
+            git(shared, "worktree", "add", "--detach", str(linked), "HEAD")
+            (linked / "untracked").write_text("private\n", encoding="utf-8")
+            seed = FixtureCase.comparison_fixture_seed(linked)
+            self.assertFalse((seed / "untracked").exists())
+            self.assertFalse((seed / ".git/objects/info/alternates").exists())
+
+        # Both the worktree and its two upstream object stores are gone.
+        self.assertEqual(git(seed, "show", "HEAD:README"), "committed")
+
+    def test_comparison_seed_detaches_from_symlinked_objects(self) -> None:
+        git = harness.run_fixture_git
+        for layout in ("objects directory", "loose object"):
+            with self.subTest(layout=layout):
+                class FixtureCase(harness.BenchmarkHarnessTests):
+                    pass
+
+                self.addCleanup(FixtureCase.doClassCleanups)
+                with harness.benchmark_temporary_directory() as temporary:
+                    root = pathlib.Path(temporary)
+                    original = root / "original"
+                    linked = root / "linked"
+                    git(root, "init", str(original))
+                    (original / "README").write_text("committed\n", encoding="utf-8")
+                    git(original, "add", "README")
+                    git(original, "commit", "-m", "fixture")
+                    git(original, "worktree", "add", "--detach", str(linked), "HEAD")
+                    link = original / ".git/objects"
+                    if layout == "loose object":
+                        blob = git(original, "rev-parse", "HEAD:README")
+                        link = link / blob[:2] / blob[2:]
+                    target = link.rename(root / "store")
+                    link.symlink_to(target)
+                    seed = FixtureCase.comparison_fixture_seed(linked)
+                    self.assertFalse((seed / ".git/objects/info/alternates").exists())
+
+                self.assertEqual(git(seed, "show", "HEAD:README"), "committed")
 
     def load_group(
         self,

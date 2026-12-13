@@ -9,6 +9,7 @@ It does not make cross-machine performance claims.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import http.server
@@ -28,7 +29,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 SCHEMA_VERSION = "ava.backend-benchmark.v2"
 TRUSTED_PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -1948,12 +1949,9 @@ def process_source_provenance(
     }
 
 
-def _scope_entries_from_git(
-    repository: Path,
-    revision: str,
-    canonical_paths: Sequence[str],
-    canonical_pathspecs: Sequence[str],
-) -> list[dict[str, str]]:
+@contextmanager
+def _scope_index(repository: Path, revision: str) -> Iterator[dict[str, str]]:
+    """Resolve the revision once for all pathspecs in one provenance check."""
     if revision != "HEAD" and not _is_full_git_object_id(revision):
         raise RuntimeError("source scope revision must be HEAD or a full commit ID")
     with tempfile.TemporaryDirectory(prefix="ava-benchmark-git-index-") as temporary:
@@ -1969,26 +1967,32 @@ def _scope_entries_from_git(
                 timeout=15,
                 check=False,
             )
-            if read_tree.returncode != 0:
-                raise RuntimeError(f"cannot resolve source scope revision {revision}")
-            listed = subprocess.run(
-                _read_only_git_command(
-                    repository,
-                    "ls-files",
-                    "--stage",
-                    "-z",
-                    "--",
-                    *canonical_paths,
-                    *canonical_pathspecs,
-                ),
-                env=environment,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=15,
-                check=False,
-            )
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise RuntimeError("cannot resolve source scope entries") from error
+            raise RuntimeError(f"cannot resolve source scope revision {revision}") from error
+        if read_tree.returncode != 0:
+            raise RuntimeError(f"cannot resolve source scope revision {revision}")
+        yield environment
+
+
+def _scope_entries_from_index(
+    repository: Path,
+    index_environment: dict[str, str],
+    canonical_paths: Sequence[str],
+    canonical_pathspecs: Sequence[str],
+) -> list[dict[str, str]]:
+    try:
+        listed = subprocess.run(
+            _read_only_git_command(
+                repository, "ls-files", "--stage", "-z", "--", *canonical_paths, *canonical_pathspecs
+            ),
+            env=index_environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError("cannot resolve source scope entries") from error
     if listed.returncode != 0:
         raise RuntimeError("cannot resolve source scope entries")
 
@@ -2034,15 +2038,15 @@ def _source_scope_digest(
     return hashlib.sha256(encoded).hexdigest()
 
 
-def source_scope_identity(
+def _source_scope_identity(
     repository: Path,
+    index_environment: dict[str, str],
     declaration: dict[str, Any],
-    revision: str = "HEAD",
 ) -> dict[str, Any]:
     scope_kind = declaration["scope_kind"]
     canonical_paths = declaration["canonical_paths"]
     canonical_pathspecs = declaration["canonical_pathspecs"]
-    entries = _scope_entries_from_git(repository, revision, canonical_paths, canonical_pathspecs)
+    entries = _scope_entries_from_index(repository, index_environment, canonical_paths, canonical_pathspecs)
     if not entries:
         raise RuntimeError(f"source scope {scope_kind} resolved no entries")
     return {
@@ -2057,30 +2061,23 @@ def source_scope_identity(
     }
 
 
-def family_source_identities(repository: Path, revision: str = "HEAD") -> dict[str, Any]:
-    return {
-        family: source_scope_identity(repository, declaration, revision)
-        for family, declaration in PROCESS_FAMILY_SOURCE_SCOPES.items()
-    }
-
-
-def shared_process_source_identity(repository: Path, revision: str = "HEAD") -> dict[str, Any]:
-    return source_scope_identity(repository, PROCESS_SHARED_SOURCE_SCOPE, revision)
-
-
 def process_source_scope_identities(
     repository: Path, revision: str = "HEAD"
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    families = family_source_identities(repository, revision)
-    shared = shared_process_source_identity(repository, revision)
+    with _scope_index(repository, revision) as index:
+        families = {
+            family: _source_scope_identity(repository, index, declaration)
+            for family, declaration in PROCESS_FAMILY_SOURCE_SCOPES.items()
+        }
+        shared = _source_scope_identity(repository, index, PROCESS_SHARED_SOURCE_SCOPE)
+        production_entries = _scope_entries_from_index(
+            repository, index, PROCESS_PRODUCTION_SOURCE_PATHS, ()
+        )
     scopes = [*families.values(), shared]
     selected_paths = [entry["path"] for scope in scopes for entry in scope["entries"]]
     if len(set(selected_paths)) != len(selected_paths):
         raise RuntimeError("process source ownership scopes overlap")
 
-    production_entries = _scope_entries_from_git(
-        repository, revision, PROCESS_PRODUCTION_SOURCE_PATHS, ()
-    )
     if {entry["path"] for entry in production_entries} != set(selected_paths):
         raise RuntimeError("process source ownership scopes do not cover the production source paths")
     return families, shared
@@ -3209,33 +3206,22 @@ def _comparison_worktree(repository_value: Any) -> Path | None:
 def _comparison_resolved_revision(repository: Path, revision: Any) -> tuple[str, str] | None:
     if not _is_full_git_object_id(revision):
         return None
-    resolved_commit = _comparison_git(
+    resolved = _comparison_git(
         repository,
         "rev-parse",
-        "--verify",
+        "--revs-only",
         "--end-of-options",
         f"{revision}^{{commit}}",
-    )
-    if (
-        resolved_commit is None
-        or resolved_commit[0] != 0
-        or resolved_commit[1] != revision
-    ):
-        return None
-    resolved_tree = _comparison_git(
-        repository,
-        "rev-parse",
-        "--verify",
-        "--end-of-options",
         f"{revision}^{{tree}}",
+        "--",
     )
-    if (
-        resolved_tree is None
-        or resolved_tree[0] != 0
-        or not _is_full_git_object_id(resolved_tree[1])
-    ):
+    if resolved is None or resolved[0] != 0:
         return None
-    return resolved_commit[1], resolved_tree[1]
+    # --verify only accepts one revision. Require both results and reject peeled tags.
+    lines = resolved[1].split("\n")
+    if len(lines) != 2 or lines[0] != revision or not _is_full_git_object_id(lines[1]):
+        return None
+    return lines[0], lines[1]
 
 
 def _exact_json_identity_equal(first: Any, second: Any) -> bool:
@@ -3260,26 +3246,39 @@ def _live_comparison_provenance_mismatches(
         if qualified not in mismatches:
             mismatches.append(qualified)
 
+    # Only successful immutable lookups are reusable, within this live check and repository.
+    revisions: dict[tuple[Path, str], tuple[str, str]] = {}
+
+    def resolve_revision(root: Path, revision: Any) -> tuple[str, str] | None:
+        if not isinstance(revision, str):
+            return None
+        key = (root, revision)
+        resolved = revisions.get(key)
+        if resolved is None:
+            resolved = _comparison_resolved_revision(root, revision)
+            if resolved is not None:
+                revisions[key] = resolved
+        return resolved
+
+    def resolve_head(root: Path) -> tuple[str, str] | None:
+        head = _comparison_git(root, "rev-parse", "--verify", "HEAD^{commit}")
+        if head is None or head[0] != 0:
+            return None
+        return resolve_revision(root, head[1])
+
     measured = provenance["measured_checkout"]
     repository = _comparison_worktree(measured.get("repository"))
     if repository is None:
         mismatch("measured_checkout.repository_worktree")
         return mismatches
 
-    measured_revision = _comparison_resolved_revision(repository, measured.get("commit"))
+    measured_revision = resolve_revision(repository, measured.get("commit"))
     if measured_revision is None:
         mismatch("measured_checkout.commit_resolution")
     elif measured_revision[1] != measured.get("tree"):
         mismatch("measured_checkout.tree_matches_commit")
 
-    current_head = _comparison_git(
-        repository, "rev-parse", "--verify", "HEAD^{commit}"
-    )
-    current_revision = (
-        _comparison_resolved_revision(repository, current_head[1])
-        if current_head is not None and current_head[0] == 0
-        else None
-    )
+    current_revision = resolve_head(repository)
     if current_revision is None or current_revision[0] != measured.get("commit"):
         mismatch("measured_checkout.current_commit")
     if current_revision is None or current_revision[1] != measured.get("tree"):
@@ -3326,9 +3325,7 @@ def _live_comparison_provenance_mismatches(
                 mismatch("family_authorities.source_identity")
 
     runtime_reference = provenance["runtime_reference"]
-    runtime_revision = _comparison_resolved_revision(
-        repository, runtime_reference.get("commit")
-    )
+    runtime_revision = resolve_revision(repository, runtime_reference.get("commit"))
     if runtime_revision is None:
         mismatch("runtime_reference.commit_resolution")
     elif runtime_revision[1] != runtime_reference.get("tree"):
@@ -3366,22 +3363,13 @@ def _live_comparison_provenance_mismatches(
         mismatch("harness.repository_worktree")
         return mismatches
 
-    harness_revision = _comparison_resolved_revision(
-        harness_repository, harness.get("commit")
-    )
+    harness_revision = resolve_revision(harness_repository, harness.get("commit"))
     if harness_revision is None:
         mismatch("harness.commit_resolution")
     elif harness_revision[1] != harness.get("tree"):
         mismatch("harness.tree_matches_commit")
 
-    harness_head = _comparison_git(
-        harness_repository, "rev-parse", "--verify", "HEAD^{commit}"
-    )
-    current_harness_revision = (
-        _comparison_resolved_revision(harness_repository, harness_head[1])
-        if harness_head is not None and harness_head[0] == 0
-        else None
-    )
+    current_harness_revision = resolve_head(harness_repository)
     if current_harness_revision is None or current_harness_revision[0] != harness.get("commit"):
         mismatch("harness.current_commit")
     if current_harness_revision is None or current_harness_revision[1] != harness.get("tree"):

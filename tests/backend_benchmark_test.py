@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import concurrent.futures
 import contextlib
 import copy
 import hashlib
@@ -194,6 +195,24 @@ def run_fixture_git(
     return completed.stdout.strip()
 
 
+def _clone_comparison_seed(source: pathlib.Path, seed: pathlib.Path) -> None:
+    common_dir = source / run_fixture_git(source, "rev-parse", "--git-common-dir")
+    objects = common_dir / "objects"
+    args = ("--no-checkout", str(source), str(seed))
+    # Git forbids local copies across owners and from symlinked object stores.
+    if common_dir.stat().st_uid == os.geteuid() and not objects.is_symlink():
+        try:
+            # Copy existing packs without hardlinks or inherited alternates.
+            run_fixture_git(source, "clone", "--no-hardlinks", "--dissociate", *args)
+            return
+        except FixtureGitError as error:
+            # Local clones also reject nested symlinks. Only search for them
+            # after a fatal clone error, never on the normal copy path.
+            if error.exit_code != 128 or not any(path.is_symlink() for path in objects.rglob("*")):
+                raise
+    run_fixture_git(source, "clone", "--no-local", *args)
+
+
 class BenchmarkHarnessTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -211,12 +230,29 @@ class BenchmarkHarnessTests(unittest.TestCase):
             temporary = tempfile.TemporaryDirectory(prefix="ava-bench-comparison-seed-", dir="/tmp")
             cls.addClassCleanup(temporary.cleanup)
             seed = pathlib.Path(temporary.name) / "repository"
-            run_fixture_git(
-                source_repository, "clone", "--no-local", "--no-checkout",
-                str(source_repository), str(seed),
-            )
+            _clone_comparison_seed(source_repository, seed)
             cls._comparison_seed = seed
+            cls._comparison_commits = {}
+            cls.addClassCleanup(delattr, cls, "_comparison_seed")
+            cls.addClassCleanup(delattr, cls, "_comparison_commits")
         return cls._comparison_seed
+
+    def _comparison_commit_provenance(self, revision: str):
+        # Only these fields depend solely on committed objects. Give every
+        # mutation test its own copy; live requalification still regenerates
+        # everything from the individual worktrees, never from this cache.
+        if revision not in self._comparison_commits:
+            families, shared = self.module.process_source_scope_identities(
+                self._comparison_seed, revision
+            )
+            self._comparison_commits[revision] = {
+                "family_sources": families,
+                "shared_process_source": shared,
+                "family_authorities": self.module.family_authority_source_identity(
+                    self._comparison_seed, revision
+                ),
+            }
+        return copy.deepcopy(self._comparison_commits[revision])
 
     def setUp(self) -> None:
         # Most comparator unit tests use synthetic paths; dedicated requalification
@@ -633,20 +669,31 @@ class BenchmarkHarnessTests(unittest.TestCase):
             before_root = root / "before"
             after_root = root / "after"
             harness_root = root / "harness"
-            worktrees = (before_root, after_root, harness_root)
+            worktrees = (
+                (before_root, before_commit),
+                (after_root, after_commit),
+                (harness_root, harness_commit),
+            )
             try:
-                for path, revision in (
-                    (before_root, before_commit),
-                    (after_root, after_commit),
-                    (harness_root, harness_commit),
-                ):
-                    # Keep complete production trees, harness scripts and root files,
-                    # omitting desktop/docs assets without a wasteful first full checkout.
+                # Register serially: worktree creation and sparse configuration both
+                # touch common Git metadata. Each checkout then has its own index.
+                for path, revision in worktrees:
                     git("worktree", "add", "--detach", "--no-checkout", str(path), revision)
                     run_fixture_git(path, "sparse-checkout", "set", "--cone", "src", "cmake", "scripts")
-                    run_fixture_git(path, "checkout", "--detach", revision)
 
-                before, after = self.comparison_documents()
+                # Join every checkout before inspecting or removing any worktree,
+                # including when a sibling checkout failed.
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(worktrees)) as pool:
+                    checkouts = [
+                        pool.submit(run_fixture_git, path, "checkout", "--detach", revision)
+                        for path, revision in worktrees
+                    ]
+                    before, after = self.comparison_documents()
+                    before["provenance"].update(self._comparison_commit_provenance(before_commit))
+                    after["provenance"].update(self._comparison_commit_provenance(after_commit))
+                    for checkout in checkouts:
+                        checkout.result()
+
                 for document, source_root, revision in (
                     (before, before_root, before_commit),
                     (after, after_root, after_commit),
@@ -655,17 +702,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                     source = self.module.process_source_provenance(
                         source_root, harness_root, revision
                     )
-                    families, shared = self.module.process_source_scope_identities(
-                        source_root, revision
-                    )
-                    provenance["measured_checkout"] = source["measured_checkout"]
-                    provenance["runtime_reference"] = source["runtime_reference"]
-                    provenance["harness"] = source["harness"]
-                    provenance["family_sources"] = families
-                    provenance["shared_process_source"] = shared
-                    provenance["family_authorities"] = (
-                        self.module.family_authority_source_identity(source_root, revision)
-                    )
+                    provenance.update(source)
                     for build_key in ("build", "benchmark_helper_build"):
                         provenance[build_key]["cmake_source_root"] = str(source_root)
                     provenance["binary_build_binding"] = (
@@ -680,7 +717,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                     )
                 yield before, after, before_root, after_root, harness_root
             finally:
-                for path in worktrees:
+                for path, _ in worktrees:
                     if path.exists():
                         run_fixture_git(
                             repository,
@@ -1301,12 +1338,17 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 path.write_text(f"initial:{relative}\n", encoding="utf-8")
             git("add", ".")
             git("commit", "-m", "initial")
-            before = {
-                family: self.module.source_scope_identity(
-                    repository, self.module.PROCESS_FAMILY_SOURCE_SCOPES[family]
-                )
-                for family in ("curl", "bash")
-            }
+
+            def family_scopes():
+                with self.module._scope_index(repository, "HEAD") as index:
+                    return {
+                        family: self.module._source_scope_identity(
+                            repository, index, self.module.PROCESS_FAMILY_SOURCE_SCOPES[family]
+                        )
+                        for family in ("curl", "bash")
+                    }
+
+            before = family_scopes()
 
             new_paths = {
                 "curl": "src/ava/http/curl_transport_process.cpp",
@@ -1317,12 +1359,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 path.write_text(f"split:{relative}\n", encoding="utf-8")
             git("add", ".")
             git("commit", "-m", "split implementations")
-            after = {
-                family: self.module.source_scope_identity(
-                    repository, self.module.PROCESS_FAMILY_SOURCE_SCOPES[family]
-                )
-                for family in ("curl", "bash")
-            }
+            after = family_scopes()
 
             for family, new_path in new_paths.items():
                 with self.subTest(family=family):
