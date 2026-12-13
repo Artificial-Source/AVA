@@ -70,31 +70,42 @@ def _require_procfs() -> None:
         raise RuntimeError(f"CLI descendant ownership requires readable procfs: {error}") from error
 
 
+def _process_status(entry: Path) -> tuple[str, int, int] | None:
+    try:
+        fields = (entry / "stat").read_text(errors="replace").rsplit(")", 1)[1].split(None, 3)
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return fields[0], int(fields[1]), int(fields[2])
+
+
 def _process_rows():
     for entry in Path("/proc").iterdir():
-        if not entry.name.isdecimal():
-            continue
-        try:
-            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-            yield int(entry.name), fields[0], int(fields[1]), int(fields[2])
-        except (FileNotFoundError, ProcessLookupError):
-            continue
+        if entry.name.isdecimal():
+            status = _process_status(entry)
+            if status is not None:
+                yield int(entry.name), *status
 
 
 def process_group_is_live(pgid: int) -> bool:
     """Linux zombies/dead members cannot execute and are not survivors."""
+    # A settled group is the common cleanup path. Only ESRCH proves the
+    # whole group is gone; a reaped leader alone does not.
     try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        leader = _process_status(Path(f"/proc/{pgid}"))
+        if leader is not None:
+            state, _, group = leader
+            if group == pgid and state not in ("Z", "X", "x"):
+                return True
         return any(group == pgid and state not in ("Z", "X", "x")
                    for _pid, state, _parent, group in _process_rows())
     except OSError:
-        # An unreadable stat file is not evidence of disappearance. killpg also
-        # sees zombies, which deliberately makes this fallback conservative.
-        try:
-            os.killpg(pgid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
+        # An unreadable stat file is not evidence of disappearance.
         return True
 
 
@@ -126,10 +137,13 @@ def _pending_shell_leader(pid: int) -> bool:
     # A generated shell can be interrupted while its child is still opening the
     # input FIFO, before setsid runs. Only that shell's unreaped direct child is
     # eligible for the PID fallback; never signal an unrelated numeric PID.
-    return pid != os.getpid() and any(
-        child == pid and parent == os.getppid() and group != pid and state not in ("Z", "X", "x")
-        for child, state, parent, group in _process_rows()
-    )
+    if pid == os.getpid():
+        return False
+    status = _process_status(Path(f"/proc/{pid}"))
+    if status is None:
+        return False
+    state, parent, group = status
+    return parent == os.getppid() and group != pid and state not in ("Z", "X", "x")
 
 
 def terminate_process_group(pgid: int) -> None:

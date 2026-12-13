@@ -210,25 +210,38 @@ def launch_fake_provider(
         stdout.close()
         stderr.close()
         raise
-    gate_pair.close_child_endpoint()
     provider = FakeProvider(directory, prefix, process, port_file, request_log, stdout_path, stderr_path, gate_pair.gates, stdout, stderr)
-    deadline = time.monotonic() + startup_timeout
-    while True:
-        timing_poll()
-        if port_file.exists() and port_file.stat().st_size > 0:
-            return provider
-        if process.poll() is not None:
-            exit_status = process.returncode
-            provider.stop()
-            raise RuntimeError(
-                f"fake provider exited with {exit_status} before writing its port\n"
-                f"stdout:\n{stdout_path.read_text(encoding='utf-8', errors='replace')}\n"
-                f"stderr:\n{stderr_path.read_text(encoding='utf-8', errors='replace')}"
-            )
-        if time.monotonic() >= deadline:
-            provider.stop()
-            raise RuntimeError("timed out waiting for fake provider port")
-        time.sleep(0.05)
+    try:
+        gate_pair.close_child_endpoint()
+        deadline = time.monotonic() + startup_timeout
+        delay = 0.001
+        while True:
+            timing_poll()
+            # Check the file after polling: a fixture may publish and exit
+            # immediately, in which case finish() owns the exit status.
+            exit_status = process.poll()
+            try:
+                if port_file.stat().st_size > 0:
+                    return provider
+            except FileNotFoundError:
+                pass
+            if exit_status is not None:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("timed out waiting for fake provider port")
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 0.05)
+    except BaseException:
+        provider.stop()
+        raise
+
+    provider.stop()
+    raise RuntimeError(
+        f"fake provider exited with {exit_status} before writing its port\n"
+        f"stdout:\n{stdout_path.read_text(encoding='utf-8', errors='replace')}\n"
+        f"stderr:\n{stderr_path.read_text(encoding='utf-8', errors='replace')}"
+    )
 
 
 def _parse_broker_index(parts: list[str], command: str) -> int:

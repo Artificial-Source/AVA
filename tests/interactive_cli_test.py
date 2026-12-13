@@ -135,8 +135,9 @@ import sys
 if os.fork() == 0:
     if sys.argv[3] == "natural-adoption" and os.fork() != 0:
         os._exit(0)
-    os.setsid()
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if sys.argv[3] != "surviving-group":
+        os.setsid()
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     Path(sys.argv[2]).write_text(str(os.getpid()))
     gate = socket.socket(fileno=int(sys.argv[1]))
     gate.sendall(bytes((0,)))
@@ -150,7 +151,7 @@ else:
     class ExpectedFixtureFailure(Exception):
         pass
 
-    for mode in ("killed-leader", "timeout", "natural-adoption"):
+    for mode in ("killed-leader", "surviving-group", "timeout", "natural-adoption"):
         gates = create_process_gate_pair()
         descendant_file = root / f"custody-{mode}.pid"
         process = None
@@ -171,6 +172,13 @@ else:
                                     "custodian retained an adopted zombie while the leader was alive")
                             time.sleep(0.01)
                         require(process.poll() is None, "natural reaping terminated the still-running leader")
+                    elif mode == "surviving-group":
+                        require(os.getpgid(descendant) == process.pid, "descendant must share its leader's group")
+                        process.kill()
+                        require(process.wait(timeout=test_timeout(5)) == -signal.SIGKILL, "leader was not reaped")
+                        require(process_group_is_live(process.pid), "a reaped leader hid a live group member")
+                        cli_test_support.terminate_process_group(process.pid)
+                        require(not process_group_is_live(process.pid), "cleanup left a surviving group member")
                     else:
                         require(os.getpgid(descendant) == descendant,
                                 f"{mode}: acknowledged descendant did not establish its own group")
@@ -190,7 +198,7 @@ else:
                 if mode != "timeout":
                     raise
             require(descendant in process.reaped_descendants,
-                    f"{mode}: custodian did not reap separately grouped descendant {descendant}")
+                    f"{mode}: custodian did not reap descendant {descendant}")
             require(not pathlib.Path(f"/proc/{descendant}").exists(),
                     f"{mode}: descendant still has a procfs entry after custody ended")
         finally:

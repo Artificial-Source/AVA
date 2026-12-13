@@ -83,20 +83,52 @@ def owner_gate_blocks_until_release(provider_exe: Path, root: Path) -> None:
         provider.stop()
 
 
-def owner_startup_failure_cleans_up(provider_exe: Path, root: Path) -> None:
-    missing = root / "no-such-provider"
-    try:
-        launch_fake_provider(missing, root / "missing")
-    except OSError:
-        pass
-    else:
-        raise RuntimeError("launching a missing provider executable unexpectedly succeeded")
-    require(_provider_pids(root / "missing" / "provider.port") == [], "failed launch left a provider process behind")
-
-
 def _write_provider_fixture(path: Path, body: str) -> None:
     path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     path.chmod(0o700)
+
+
+def owner_startup_failure_cleans_up(root: Path) -> None:
+    stalled = root / "stalled.py"
+    _write_provider_fixture(stalled, "import signal\nsignal.pause()\n")
+    early_exit = root / "early-exit.py"
+    _write_provider_fixture(
+        early_exit,
+        """import sys
+print("startup output")
+print("startup failure", file=sys.stderr)
+raise SystemExit(17)
+""",
+    )
+    # A self-referential symlink makes stat fail while the child is still live.
+    bad_port = root / "bad-port.py"
+    _write_provider_fixture(
+        bad_port,
+        """import os
+import signal
+import sys
+os.symlink(sys.argv[1], sys.argv[1])
+signal.pause()
+""",
+    )
+    for executable, timeout, error_type, diagnostics in (
+        (root / "no-such-provider", test_timeout(5), FileNotFoundError, ()),
+        (stalled, 0.002, RuntimeError, ("timed out waiting for fake provider port",)),
+        (early_exit, test_timeout(5), RuntimeError, (
+            "exited with 17 before writing its port", "stdout:\nstartup output", "stderr:\nstartup failure",
+        )),
+        (bad_port, test_timeout(5), OSError, ("provider.port",)),
+    ):
+        directory = root / f"owner-{executable.stem}"
+        try:
+            provider = launch_fake_provider(executable, directory, startup_timeout=timeout)
+        except error_type as error:
+            for diagnostic in diagnostics:
+                require(diagnostic in str(error), f"{executable.name} omitted {diagnostic!r}: {error}")
+        else:
+            provider.stop()
+            raise RuntimeError(f"launching {executable.name} unexpectedly succeeded")
+        require(_provider_pids(directory / "provider.port") == [], f"{executable.name} survived failed startup")
 
 
 def _require_finished_owner_closed(provider, expected_status: int) -> None:
@@ -112,9 +144,7 @@ def owner_finish_failures_clean_up(root: Path) -> tuple[Path, Path]:
         natural_nonzero,
         """from pathlib import Path
 import sys
-import time
 Path(sys.argv[1]).write_text("12345\\n", encoding="utf-8")
-time.sleep(0.2)
 raise SystemExit(23)
 """,
     )
@@ -290,7 +320,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ava-fake-provider-test-") as temporary:
         root = Path(temporary)
         owner_gate_blocks_until_release(provider_exe, root)
-        owner_startup_failure_cleans_up(provider_exe, root)
+        owner_startup_failure_cleans_up(root)
         natural_nonzero, term_42 = owner_finish_failures_clean_up(root)
         broker_protocol_and_checked_finish(provider_py, provider_exe, root)
         broker_finish_failures_exit_nonzero(provider_py, natural_nonzero, term_42, root)
