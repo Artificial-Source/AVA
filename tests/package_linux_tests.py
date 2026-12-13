@@ -2472,10 +2472,8 @@ pathlib.Path(os.environ["AVA_PACKAGE_TEST_FAKE_SMOKE_MARKER"]).write_text("smoke
     build_env["AVA_PACKAGE_TEST_BUILD_MODEL_MARKER"] = str(build_model_marker)
     build_env["AVA_PACKAGE_TEST_BUILD_AVA_DIGEST"] = build_ava_digest
     build_env["AVA_PACKAGE_TEST_BUILD_FAKE_DIGEST"] = build_fake_digest
-    build_result = run(
-        build_package_command(fake_build_repo / "scripts" / "package-linux.sh", build_output),
-        env=build_env,
-    )
+    build_script = fake_build_repo / "scripts" / "package-linux.sh"
+    build_result = run(build_package_command(build_script, build_output), env=build_env)
     if not build_mutation_marker.is_file() or not build_model_marker.is_file():
         raise RuntimeError("fake build-mode harness did not exercise mutation and deterministic model smoke")
     build_location = pathlib.Path((fake_build_repo / "build-location").read_text(encoding="utf-8"))
@@ -2486,6 +2484,25 @@ pathlib.Path(os.environ["AVA_PACKAGE_TEST_FAKE_SMOKE_MARKER"]).write_text("smoke
         packaged_build_ava = archive.extractfile(f"{package_name}/bin/ava")
         if packaged_build_ava is None or packaged_build_ava.read() != build_ava_bytes:
             raise RuntimeError("build-mode archive did not contain the exact private AVA snapshot")
+
+    # The fixture can build and package, but has no pinned dependency checkouts.
+    # Reset the mutation marker so the second private build exercises the same path.
+    build_mutation_marker.unlink()
+    strict_output = root / "strict-build-mode-output"
+    strict_output.mkdir(mode=0o700)
+    strict_result = run(
+        [*build_package_command(build_script, strict_output), "--require-release-qualified"],
+        env=build_env,
+        check=False,
+    )
+    require_failure(
+        strict_result,
+        "error: release qualification failed:",
+        "strict source packaging did not reject the unqualified build",
+    )
+    if "dependency:utils:missing" not in strict_result.stderr:
+        raise RuntimeError(f"strict source packaging did not diagnose missing pinned dependencies:\n{strict_result.stderr}")
+    assert_output_empty(strict_output, "strict source packaging published files after failed qualification")
 
 
 def check_output_identity(script: pathlib.Path, root: pathlib.Path, env: dict[str, str], version: str) -> None:

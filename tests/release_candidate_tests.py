@@ -2,12 +2,14 @@
 """Black-box regressions for sealing, promotion and the artifact floor."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -28,11 +30,15 @@ class CandidateFixture(unittest.TestCase):
         self.repo.mkdir()
         self.build = self.root / "build"
         (self.build / "tests").mkdir(parents=True)
+        self.git_env = {**os.environ, "GIT_ALLOW_PROTOCOL": "", "GIT_CONFIG_NOSYSTEM": "1",
+                        "GIT_CONFIG_GLOBAL": os.devnull}
+        self.candidate_env = self.git_env
         for args in (("init", "-q"), ("config", "user.name", "Fixture"),
                      ("config", "user.email", "fixture@example.invalid"),
                      ("commit", "-q", "--allow-empty", "-m", "Fixture")):
-            subprocess.run(["git", "-C", str(self.repo), *args], check=True)
-        self.revision = subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"], text=True).strip()
+            subprocess.run(["git", "-C", str(self.repo), *args], check=True, env=self.git_env)
+        self.revision = subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"],
+                                                text=True, env=self.git_env).strip()
         (self.build / "release-source-revision").write_text(self.revision + "\n")
         (self.build / "ava").write_bytes(b"tested executable bytes")
         (self.build / "tests/ava_fake_provider_server").write_bytes(b"tested helper bytes")
@@ -42,25 +48,29 @@ class CandidateFixture(unittest.TestCase):
             "FETCHCONTENT_FULLY_DISCONNECTED:BOOL=ON\nCMAKE_DISABLE_FIND_PACKAGE_nlohmann_json:BOOL=ON\n")
         self.directory = self.root / "retained"
         self.directory.mkdir()
+        self.archive = self.directory / f"ava-{self.version}-linux-x64.tar.gz"
 
     def run_candidate(self, operation, *args, success=True):
         result = subprocess.run(["python3", str(CANDIDATE), operation, "--repo", str(self.repo),
                                  "--build-dir", str(self.build), "--directory", str(self.directory), *args],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, env=self.candidate_env)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
+
+    def write_checksum(self):
+        sha256 = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.archive.with_suffix(".gz.sha256").write_text(f"{sha256}  {self.archive.name}\n")
 
     def package(self):
         binary = (self.build / "ava").read_bytes()
         provenance = {"source": {"revision": self.revision}, "release_qualified": True,
                       "binary_sha256": hashlib.sha256(binary).hexdigest(), "architecture": "x86_64"}
-        archive = self.directory / f"ava-{self.version}-linux-x64.tar.gz"
-        with tarfile.open(archive, "w:gz") as stream:
+        with tarfile.open(self.archive, "w:gz") as stream:
             for name, data in (("bin/ava", binary), ("share/doc/ava/PROVENANCE.json", json.dumps(provenance).encode())):
                 member = tarfile.TarInfo(f"ava-{self.version}-linux-x64/" + name)
                 member.size = len(data)
                 stream.addfile(member, io.BytesIO(data))
-        archive.with_name(archive.name + ".sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n")
+        self.write_checksum()
         self.run_candidate("record")
         return hashlib.sha256((self.directory / "candidate.json").read_bytes()).hexdigest()
 
@@ -108,9 +118,20 @@ class CandidateTests(CandidateFixture):
     def test_download_tampering_is_rejected(self):
         self.run_candidate("seal")
         manifest = self.package()
-        archive = next(self.directory.glob("*.tar.gz"))
-        archive.write_bytes(archive.read_bytes() + b"changed")
-        self.run_candidate("verify", "--manifest-sha256", manifest, "--revision", self.revision, success=False)
+        self.archive.write_bytes(self.archive.read_bytes() + b"changed")
+        result = self.run_candidate("verify", "--manifest-sha256", manifest, "--revision", self.revision, success=False)
+        self.assertIn("archive checksum mismatch", result.stderr)
+
+    def test_repacked_download_with_fresh_checksum_is_rejected(self):
+        self.run_candidate("seal")
+        manifest = self.package()
+        # Keep the tar members (including the binary and provenance) intact,
+        # but change the gzip bytes and update only the adjacent checksum.
+        tar_bytes = gzip.decompress(self.archive.read_bytes())
+        self.archive.write_bytes(gzip.compress(tar_bytes, compresslevel=0, mtime=0))
+        self.write_checksum()
+        result = self.run_candidate("verify", "--manifest-sha256", manifest, "--revision", self.revision, success=False)
+        self.assertIn("retained candidate differs from recorded digests/commit", result.stderr)
 
     def test_wrong_manifest_or_commit_is_rejected(self):
         self.run_candidate("seal")
@@ -120,6 +141,36 @@ class CandidateTests(CandidateFixture):
 
 
 class DraftTests(CandidateFixture):
+    def setUp(self):
+        super().setUp()
+        tools = self.root / "draft-tools"
+        tools.mkdir()
+        git = shutil.which("git")
+        self.assertIsNotNone(git)
+        self.candidate_env = {**self.git_env, "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+                              "AVA_TEST_REAL_GIT": git, "AVA_TEST_DRAFT_REPO": str(self.repo)}
+        wrappers = {
+            "gh": "",
+            "git": """if [ "$1" = -C ] && [ "$2" = "$AVA_TEST_DRAFT_REPO" ]; then
+    case "$3" in
+        rev-parse|show-ref|status) exec "$AVA_TEST_REAL_GIT" "$@" ;;
+    esac
+fi
+""",
+        }
+        for tool, local_commands in wrappers.items():
+            calls = tools / f"{tool}.log"
+            calls.touch()
+            self.candidate_env[f"AVA_TEST_{tool.upper()}_CALLS"] = str(calls)
+            executable = tools / tool
+            executable.write_text("#!/bin/sh\n" + local_commands
+                                  + f'printf "%s\\n" "$*" >> "$AVA_TEST_{tool.upper()}_CALLS"\nexit 99\n')
+            executable.chmod(0o700)
+            self.addCleanup(self.assert_no_remote_invocation, tool, calls)
+
+    def assert_no_remote_invocation(self, tool, calls):
+        self.assertEqual(calls.read_text(), "", f"unexpected {tool} invocation during dry-run tests")
+
     def draft_arguments(self):
         (self.build / "ava").write_text(f"#!/bin/sh\nprintf 'ava {self.version}\\n'\n")
         self.run_candidate("seal")
@@ -151,9 +202,9 @@ class DraftTests(CandidateFixture):
         self.assertIn("gh api --paginate", commands)
         self.assertNotIn("--clobber", commands)
         self.assertNotIn("cmake", commands)
-        self.assertFalse(subprocess.run(
+        self.assertEqual(subprocess.run(
             ["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet",
-             f"refs/tags/v{self.version}"]).returncode == 0)
+             f"refs/tags/v{self.version}"], env=self.git_env).returncode, 1)
 
     def test_draft_preflight_rejects_existing_release_in_large_listing(self):
         self.run_candidate(*self.draft_arguments())
@@ -169,7 +220,7 @@ class DraftTests(CandidateFixture):
             executable.chmod(0o700)
         result = subprocess.run(
             ["bash", str(self.root / "draft-plan/draft-commands.sh")],
-            env={**os.environ, "PATH": str(tools) + ":/usr/bin:/bin"},
+            env={**self.git_env, "PATH": str(tools) + ":/usr/bin:/bin"},
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("Release or draft already exists", result.stderr)
@@ -195,7 +246,7 @@ class DraftTests(CandidateFixture):
 
     def test_draft_rejects_existing_local_tag(self):
         arguments = self.draft_arguments()
-        subprocess.run(["git", "-C", str(self.repo), "tag", f"v{self.version}"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "tag", f"v{self.version}"], check=True, env=self.git_env)
         self.assertIn("local tag already exists", self.run_candidate(*arguments, success=False).stderr)
 
     def test_draft_rejects_extra_or_symlink_inputs(self):
