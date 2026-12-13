@@ -360,6 +360,32 @@ describe('main-chat lazy screen integration', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
+  it('keeps manual titles past 80 characters and lets users correct an overlong paste without losing text', async () => {
+    const user = start();
+    const openRename = async () => {
+      screen.getByRole('heading', { level: 1 }).focus();
+      await user.keyboard('{F2}');
+      return screen.findByRole('textbox', { name: 'Chat title' });
+    };
+    const first = 'a'.repeat(80) + 'z';
+    await user.clear(await openRename()); await user.paste(first); await user.keyboard('{Enter}');
+    expect(await screen.findByRole('heading', { level: 1, name: first })).toBeVisible();
+
+    const field = await openRename();
+    expect(field).toHaveValue(first);
+    const limit = 'b'.repeat(255) + '\u{1D11E}';
+    await user.clear(field); await user.paste(limit + '!'); await user.keyboard('{Enter}');
+    expect(field).toHaveValue(limit + '!');
+    expect(field).toHaveAccessibleDescription('Titles can be up to 256 characters. Remove 1 character.');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(first);
+    await user.keyboard('{Backspace}');
+    expect(field).toHaveAccessibleDescription('0 characters left');
+    await user.click(screen.getByRole('button', { name: 'Rename' }));
+    expect(await screen.findByRole('heading', { level: 1, name: limit })).toBeVisible();
+    expect(projects().getByRole('button', { name: limit })).toHaveAttribute('aria-current', 'page');
+    expect(await openRename()).toHaveValue(limit);
+  });
+
   it('renames and archives the current chat from the palette through the shell callbacks, and routes to archived chats', async () => {
     const user = start();
     let palette = await command(user, 'k');

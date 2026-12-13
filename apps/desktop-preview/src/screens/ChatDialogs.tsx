@@ -10,6 +10,7 @@ import { QuestionCard } from '../chat/widgets/QuestionCard';
 import { RunNotice } from '../chat/widgets/RunNotice';
 import { ToolActivityGroup } from '../chat/widgets/ToolActivityGroup';
 import { ChatStatus } from '../components/ChatStatus';
+import { renameTitle, renameTitleLimit } from '../state/chatTitle';
 import { Button } from '../ui/Button';
 import { canFocus, DialogFrame, type DialogChrome } from '../ui/DialogFrame';
 import type { StatusValue } from '../ui/Status';
@@ -22,12 +23,8 @@ import css from './ChatDialogs.module.css';
 
 type Notices = Partial<Record<ListState, string>>;
 
-const titleLimit = 256;
-// The counter appears only when it can change what the user types next.
-const counterFrom = titleLimit - 40;
-export function validTitle(value: string) { return typeof value === 'string' && value.trim().length > 0 && value.length <= titleLimit; }
 export function validRename(view: ActionView, intent: RenameIntent) {
-  return validIdentity(view) && view.state === 'ready' && view.id === intent.id && view.version === intent.version && validTitle(intent.title);
+  return validIdentity(view) && view.state === 'ready' && view.id === intent.id && view.version === intent.version && renameTitle(intent.title).valid;
 }
 const renameNotices: Notices = {
   loading: 'Loading the chat title…',
@@ -41,21 +38,21 @@ export function RenameDialog({ view, onRename, ...chrome }: DialogChrome & { vie
   return <DialogFrame {...chrome} anchor="top" title="Rename chat"><RenameForm key={`${view.id}:${view.version}`} view={view} onRename={onRename} onDismiss={chrome.onDismiss} /></DialogFrame>;
 }
 function RenameForm({ view, onRename, onDismiss }: { view: ActionView; onRename: (intent: RenameIntent) => void; onDismiss: () => void }) {
-  const [title, setTitle] = useState(view.title);
+  const [draft, setDraft] = useState(view.title);
   const [attempted, setAttempted] = useState(false);
   const selected = useRef(false);
   const gate = useViewGuard(JSON.stringify(view));
   const enabled = validIdentity(view) && view.state === 'ready';
-  const over = title.length - titleLimit;
-  const error = over > 0 ? `Titles can be up to ${titleLimit} characters. Remove ${over} ${over === 1 ? 'character' : 'characters'}.`
-    : attempted && !title.trim() ? 'Enter a title for this chat.' : undefined;
-  const hint = !error && title.length >= counterFrom ? `${-over} ${over === -1 ? 'character' : 'characters'} left` : undefined;
-  // The first focus selects the whole title, so typing replaces it.
-  return <form noValidate onSubmit={(event) => { event.preventDefault(); setAttempted(true); const intent = { id: view.id, version: view.version, title: title.trim() }; if (validTitle(title) && validRename(view, intent) && gate.claim()) onRename(intent); }}>
+  const { title, remaining } = renameTitle(draft);
+  const error = remaining < 0 ? `Titles can be up to ${renameTitleLimit} characters. Remove ${-remaining} ${remaining === -1 ? 'character' : 'characters'}.`
+    : attempted && !title ? 'Enter a title for this chat.' : undefined;
+  const hint = !error && remaining <= 40 ? `${remaining} ${remaining === 1 ? 'character' : 'characters'} left` : undefined;
+  // Native maxlength clips pastes in UTF-16 units before we can count or explain the excess.
+  return <form noValidate onSubmit={(event) => { event.preventDefault(); setAttempted(true); const intent = { id: view.id, version: view.version, title }; if (validRename(view, intent) && gate.claim()) onRename(intent); }}>
     <ListNotice state={view.state} message={renameNotices[view.state]} />
-    <FormField label="Chat title" hint={hint} error={error}>{(props) => <input {...props} className={styles.input} value={title} maxLength={titleLimit} autoComplete="off" disabled={!enabled}
+    <FormField label="Chat title" hint={hint} error={error}>{(props) => <input {...props} className={styles.input} value={draft} autoComplete="off" disabled={!enabled}
       onFocus={(event) => { if (!selected.current) { selected.current = true; event.currentTarget.select(); } }}
-      onChange={(event) => { if (gate.valid() && enabled) setTitle(event.currentTarget.value); }} />}</FormField>
+      onChange={(event) => { if (gate.valid() && enabled) setDraft(event.currentTarget.value); }} />}</FormField>
     <div className={styles.actions}><Button onClick={onDismiss}>Cancel</Button><Button type="submit" tone="primary" disabled={!enabled}>Rename</Button></div>
   </form>;
 }

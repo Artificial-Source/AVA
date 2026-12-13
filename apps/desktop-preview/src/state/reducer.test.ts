@@ -537,7 +537,11 @@ describe('rename, archive and undo', () => {
     expect(state.announcement).toBe('Renamed to “Export date range v2”.');
     for (const title of ['', '   ', 'Export date range v2']) expect(previewReducer(state, { type: 'renameChat', chatId: 'export-range', title })).toBe(state);
     expect(previewReducer(state, { type: 'renameChat', chatId: 'missing', title: 'Name' })).toBe(state);
-    expect(Array.from(previewReducer(state, { type: 'renameChat', chatId: 'export-range', title: 'x'.repeat(200) }).chats.find((chat) => chat.id === 'export-range')!.title)).toHaveLength(80);
+    const title = 'x'.repeat(254) + ' \u{1D11E}';
+    const renamed = previewReducer(state, { type: 'renameChat', chatId: 'export-range', title: `  ${'x'.repeat(254)}\n  \u{1D11E} ` });
+    expect(renamed.chats.find((chat) => chat.id === 'export-range')?.title).toBe(title);
+    expect(renamed.announcement).toBe(`Renamed to “${title}”.`);
+    expect(previewReducer(state, { type: 'renameChat', chatId: 'export-range', title: title + '!' })).toBe(state);
   });
 
   it('archives the active chat, views the most recent remaining chat and restores the exact view on Undo', () => {

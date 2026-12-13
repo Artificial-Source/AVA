@@ -1,3 +1,4 @@
+import { renameTitle, singleLineTitle } from './chatTitle';
 import { contextReferences, createFreshState, createInitialState, modelOptions, openableProjects } from './fixtures';
 import { activeChat } from './selectors';
 import type { Chat, ChatMode, InspectorModule, Message, ModelId, PreviewAction, PreviewState } from './types';
@@ -14,9 +15,8 @@ function updateChat(state: PreviewState, chatId: string, update: (chat: Chat) =>
   return nextChat === chat ? state : { ...state, chats: state.chats.map((entry) => (entry.id === chatId ? nextChat : entry)) };
 }
 
-// Visible chat titles: single spaces, no edge whitespace, bounded by code points.
-export function chatTitle(value: string, limit = 80) {
-  return Array.from(value.replace(/\s+/gu, ' ').trim()).slice(0, limit).join('').trim();
+function generatedTitle(value: string, limit: number) {
+  return Array.from(singleLineTitle(value)).slice(0, limit).join('').trimEnd();
 }
 
 type NewChatOptions = { model?: ModelId; mode?: ChatMode; projectId?: string; titleFromFirstMessage?: boolean };
@@ -156,8 +156,8 @@ function reduce(state: PreviewState, action: PreviewAction): PreviewState {
     }
     case 'renameChat': {
       const chat = state.chats.find((entry) => entry.id === action.chatId);
-      const title = typeof action.title === 'string' ? chatTitle(action.title) : '';
-      if (!chat || !title || title === chat.title && !chat.nameFromFirstMessage) return state;
+      const { title, valid } = renameTitle(action.title);
+      if (!chat || !valid || title === chat.title && !chat.nameFromFirstMessage) return state;
       return { ...updateChat(state, chat.id, (entry) => ({ ...entry, title, nameFromFirstMessage: false })), announcement: `Renamed to “${title}”.` };
     }
     case 'archiveChat': {
@@ -222,7 +222,7 @@ function reduce(state: PreviewState, action: PreviewAction): PreviewState {
       const end = source?.messages.findIndex((message) => message.id === action.messageId && message.role === 'user') ?? -1;
       if (!source || end < 0) return state;
       const stopped = stopSuppliedRun(state);
-      const title = `${chatTitle(source.title, 80 - branchSuffix.length)}${branchSuffix}`;
+      const title = `${generatedTitle(source.title, 80 - branchSuffix.length)}${branchSuffix}`;
       return {
         ...appendChat(stopped, {
           id: `local-chat-${stopped.nextChatNumber}`,
@@ -286,7 +286,7 @@ function reduce(state: PreviewState, action: PreviewAction): PreviewState {
         ...updateChat(state, chat.id, (entry) => ({
           ...entry,
           draft: '',
-          ...(entry.nameFromFirstMessage ? { nameFromFirstMessage: false, title: chatTitle(text, 60) } : {}),
+          ...(entry.nameFromFirstMessage ? { nameFromFirstMessage: false, title: generatedTitle(text, 60) } : {}),
           messages: [
             ...entry.messages,
             // Selection at Send is not an invocation or an assistant attribution.

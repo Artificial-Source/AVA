@@ -1,4 +1,5 @@
 import { Fragment, useRef, useState, type ReactNode } from 'react';
+import { renameTitleLimit } from '../state/chatTitle';
 import { createInitialState } from '../state/fixtures';
 import { previewContextUsage } from '../components/contextPreview';
 import type { ModelId } from '../state/types';
@@ -35,7 +36,7 @@ const familyDescriptions: Record<ReviewFamily, string> = {
   sessions: 'Search chat titles and messages across projects, with active and archived chats kept apart.',
   commands: 'Every action in one searchable list, with its keyboard shortcut.',
   help: 'Getting started, short explanations of how AVA works, and every keyboard shortcut with your current keys.',
-  rename: 'A single title field, up to 256 characters.',
+  rename: `A single title field, up to ${renameTitleLimit} characters.`,
   archive: 'What archiving does before you confirm it, and what happens while the chat is still running.',
   branch: 'Pick one of your messages to start a new chat from. The original chat stays as it is.',
   workspace: 'Pick a project, then follow it through opening, ready, offline, failure and cancel. Picking the project already open just closes.',
@@ -228,7 +229,7 @@ export default function ScreenReview() {
     }
     const actionView: ActionView = { ...identity, title, state: listState(active.scenario) };
     if (active.kind === 'rename') {
-      const view = { ...actionView, state: active.scenario === 'empty' ? 'ready' as const : actionView.state, title: active.scenario === 'empty' ? '' : active.scenario === 'too-long' ? 'A'.repeat(257) : title };
+      const view = { ...actionView, state: active.scenario === 'empty' ? 'ready' as const : actionView.state, title: active.scenario === 'empty' ? '' : active.scenario === 'too-long' ? 'A'.repeat(renameTitleLimit + 1) : title };
       return <RenameDialog {...chrome} view={view} onRename={(intent) => { if (!validRename(view, intent) || !hostGate.claim()) return; setTitle(intent.title); finish('chat renamed'); }} />;
     }
     if (active.kind === 'archive' || active.kind === 'branch') return <ChatActionDialog {...chrome} action={active.kind} view={actionView} points={active.scenario === 'empty' ? [] : branchPoints}
