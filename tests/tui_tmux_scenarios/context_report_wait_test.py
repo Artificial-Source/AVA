@@ -16,6 +16,7 @@ import sys
 import types
 import unittest
 from contextlib import ExitStack
+from functools import cache
 from unittest import mock
 
 # Scenario modules import the harness helpers by top-level name.
@@ -27,6 +28,7 @@ from tui_tmux_scenarios import main_startup_trust_keybinds
 
 CLIENT = object()
 SESSION = "unit-test-session"
+LIVE_SESSION = types.SimpleNamespace(returncode=0)
 PROMPT_SITE = "trusted_context"
 APPEND_SITE = "trusted_prompt_context"
 SITES = {
@@ -120,12 +122,13 @@ def _harness(frames: list[str]) -> tuple[FakePane, FakeTime, ExitStack]:
     pane = FakePane(frames)
     clock = FakeTime()
     stack = ExitStack()
-    stack.enter_context(mock.patch.object(tui_smoke_helpers, "capture", side_effect=pane))
-    stack.enter_context(mock.patch.object(tui_smoke_helpers, "tmux", return_value=types.SimpleNamespace(returncode=0)))
+    stack.enter_context(mock.patch.object(tui_smoke_helpers, "capture", pane))
+    stack.enter_context(mock.patch.object(tui_smoke_helpers, "tmux", lambda *args, **kwargs: LIVE_SESSION))
     stack.enter_context(mock.patch.object(tui_smoke_helpers, "time", clock))
     return pane, clock, stack
 
 
+@cache
 def _scenario() -> ast.FunctionDef:
     tree = ast.parse(pathlib.Path(main_startup_trust_keybinds.__file__).read_text(encoding="utf-8"))
     return next(
@@ -141,16 +144,21 @@ def _site_index(scenario: ast.FunctionDef, site: str) -> int:
     )
 
 
-def _run_report_site(site: str) -> str:
-    # Execute the actual wait assignment and following diagnostic assertions,
+@cache
+def _report_site_code(site: str) -> types.CodeType:
+    # Compile the actual wait assignment and following diagnostic assertions,
     # stopping before the next input. This also exercised the old acceptance
     # before the helper existed, rather than failing just on a missing helper.
     scenario = _scenario()
     start = _site_index(scenario, site)
     end = next(index for index in range(start + 1, len(scenario.body)) if isinstance(scenario.body[index], ast.Expr))
-    code = compile(ast.Module(body=scenario.body[start:end], type_ignores=[]), main_startup_trust_keybinds.__file__, "exec")
+    return compile(ast.Module(body=scenario.body[start:end], type_ignores=[]), main_startup_trust_keybinds.__file__, "exec")
+
+
+def _run_report_site(site: str) -> str:
+    # Share the parsed scenario and compiled code, never a replay's locals or result.
     namespace = dict(vars(main_startup_trust_keybinds), tmux_exe=CLIENT, session=SESSION)
-    exec(code, namespace)
+    exec(_report_site_code(site), namespace)
     return namespace[site]
 
 

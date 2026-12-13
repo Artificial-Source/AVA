@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from tui_smoke_helpers import (
     ACTIVE_CONTEXT_TOKEN_COUNT_PATTERN,
@@ -91,6 +92,9 @@ def _normalize_context_section(screen: str) -> str:
 def _wait_for_context_report(tmux_exe: object, session: str, source_pattern: str, label: str) -> str:
     """Wait for a complete trusted source report at the restored 120x32 size."""
 
+    # Within this wait the source pattern is fixed and only the frame matters.
+    # Keep polling tmux, but don't reparse an unchanged partial report.
+    @lru_cache(maxsize=1)
     def report_ready(screen: str) -> bool:
         # The 28-row command modal has its title at 2 and footer at 29. Both
         # filtered reports fit its 26-row body, so require the fitting footer,

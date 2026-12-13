@@ -175,8 +175,8 @@ def _harness(pane: object, on_send=None) -> tuple[FakeTmux, FakeTime, ExitStack]
     clock = FakeTime()
     fake_tmux = FakeTmux(pane, on_send=on_send)
     stack = ExitStack()
-    stack.enter_context(mock.patch.object(tui_smoke_helpers, "capture", side_effect=pane))
-    stack.enter_context(mock.patch.object(tui_smoke_helpers, "tmux", side_effect=fake_tmux))
+    stack.enter_context(mock.patch.object(tui_smoke_helpers, "capture", pane))
+    stack.enter_context(mock.patch.object(tui_smoke_helpers, "tmux", fake_tmux))
     stack.enter_context(mock.patch.object(tui_smoke_helpers, "time", clock))
     return fake_tmux, clock, stack
 
