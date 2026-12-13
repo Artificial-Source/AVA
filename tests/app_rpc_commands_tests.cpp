@@ -16,8 +16,11 @@
 #include "ava/session/assistant_output.h"
 #include "ava/session/record.h"
 #include "ava/session/session_metadata.h"
+#include "ava/session/session_store.h"
 #include "ava/permissions/permission.h"
 #include "ava/provider/openai_provider.h"
+#include "ava/core/atomic_file.h"
+#include "ava/core/error.h"
 #include "ava/core/ids.h"
 #include "ava/core/json.h"
 #include "ava/core/result.h"
@@ -26,6 +29,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <ios>
@@ -462,6 +466,51 @@ void test_app_rpc_protocol_version_and_session_commands()
          "RPC switch_session switches back to the requested session");
 }
 
+namespace {
+
+// Stage large histories through the real sessionless append owner, then publish
+// the complete physical JSONL once to a fresh fixture. The boundary append and
+// RPC serialization still use the persistent runtime and its exact lease.
+ava::core::Result<ava::app::runtime::session_ts> open_message_history(ava::app::runtime::OpenContext const& context,
+                                                                      ava::app::runtime::session_ts const& staged)
+{
+  auto entries = ava::app::runtime::session_ts::crat(staged)->store.load();
+  if (!entries)
+    return std::unexpected(std::move(entries.error()));
+  std::string jsonl;
+  for (auto const& entry : *entries)
+  {
+    auto line = ava::session::serialize_session_entry_line(entry);
+    if (!line)
+      return std::unexpected(std::move(line.error()));
+    jsonl += *line;
+    jsonl += '\n';
+  }
+
+  auto store = ava::session::SessionStore::create(ava::app::runtime::session_ts::crat(staged)->workspace_dir(), context.paths.sessions_dir);
+  if (!store)
+    return std::unexpected(std::move(store.error()));
+  auto const path = store->session_path();
+  std::filesystem::create_directories(path.parent_path());
+  std::filesystem::permissions(path.parent_path(), std::filesystem::perms::owner_all);
+  if (auto written = ava::core::write_text_file_atomic(path, jsonl, "RPC message history"); !written)
+    return std::unexpected(std::move(written.error()));
+  auto lease = ava::session::SessionLease::acquire(path);
+  if (!lease)
+    return std::unexpected(std::move(lease.error()));
+  auto persisted = store->load(*lease);
+  if (!persisted)
+    return std::unexpected(std::move(persisted.error()));
+  if (!std::ranges::equal(*entries, *persisted, [](auto const& a, auto const& b) {
+        return a.id == b.id && a.parent_id == b.parent_id && a.type == b.type && a.timestamp == b.timestamp && a.data_json == b.data_json &&
+               a.version == b.version;
+      }))
+    return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Session, "RPC message history changed on leased readback"));
+  return ava::app::runtime::Session::open_owned(context, *store, *lease, true);
+}
+
+}  // namespace
+
 void test_app_rpc_messages_keep_v1_payloads_when_ordered_output_does_not_fit()
 {
   auto const root = create_empty_root("app-rpc-messages-ordered-output-caps");
@@ -469,13 +518,13 @@ void test_app_rpc_messages_keep_v1_payloads_when_ordered_output_does_not_fit()
   std::filesystem::create_directories(workspace);
   std::filesystem::permissions(root, std::filesystem::perms::owner_all);
 
-  auto open_session = [&](std::string_view name) {
+  auto context_for = [&](std::string_view name) {
     ava::app::runtime::OpenContext options;
     options.workspace_dir = workspace / std::string(name);
     options.current_dir = options.workspace_dir;
     options.paths = app_test_paths(root / std::string(name));
     std::filesystem::create_directories(options.workspace_dir);
-    return ava::app::runtime::Session::open(options);
+    return options;
   };
   auto append_v4_text_turn = [](ava::app::runtime::session_ts& unlocked_session, std::size_t index, std::string text) {
     auto const turn_id = "rpc_cap_turn_" + std::to_string(index);
@@ -493,19 +542,19 @@ void test_app_rpc_messages_keep_v1_payloads_when_ordered_output_does_not_fit()
       return false;
     SCOPED_CRITICAL_AREA_W(session_w, unlocked_session);
     auto item = session_w->append_owned(ava::session::SessionEntry{.id = item_id,
-                                                                .parent_id = "",
-                                                                .type = ava::session::EntryType::AssistantOutputItem,
-                                                                .timestamp = ava::session::now_timestamp(),
-                                                                .data_json = std::move(*item_data)});
+                                                                   .parent_id = "",
+                                                                   .type = ava::session::EntryType::AssistantOutputItem,
+                                                                   .timestamp = ava::session::now_timestamp(),
+                                                                   .data_json = std::move(*item_data)});
     auto commit = session_w->append_owned(ava::session::SessionEntry{.id = "rpc_cap_commit_" + std::to_string(index),
-                                                                  .parent_id = item_id,
-                                                                  .type = ava::session::EntryType::AssistantTurnCommit,
-                                                                  .timestamp = ava::session::now_timestamp(),
-                                                                  .data_json = std::move(*commit_data)});
+                                                                     .parent_id = item_id,
+                                                                     .type = ava::session::EntryType::AssistantTurnCommit,
+                                                                     .timestamp = ava::session::now_timestamp(),
+                                                                     .data_json = std::move(*commit_data)});
     return item.has_value() && commit.has_value();
   };
 
-  auto single_session_result = open_session("single");
+  auto single_session_result = ava::app::runtime::Session::open(context_for("single"));
   bool appended_single = false;
   std::optional<std::string> single_json;
   if (single_session_result)
@@ -523,21 +572,23 @@ void test_app_rpc_messages_keep_v1_payloads_when_ordered_output_does_not_fit()
              single_json->find("\"ordered_output_truncated\":true") != std::string::npos && single_json->find("PRIVATE_RPC_CAP_ITEM") == std::string::npos,
          "RPC keeps a 5--8 KiB v1 assistant payload when additive ordered output exceeds its per-entry cap");
 
-  auto near_cap_session_result = open_session("near-cap");
-  bool appended_near_cap = false;
-  std::optional<std::string> near_cap_json;
-  if (near_cap_session_result)
-  {
-    appended_near_cap = true;
-    for (std::size_t index = 0; appended_near_cap && index < 190; ++index)
-      appended_near_cap = append_v4_text_turn(*near_cap_session_result, index, "RPC_CAP_" + std::to_string(index) + "_" + std::string(6'000, 'n'));
-    if (appended_near_cap)
-    {
-      auto serialized = ava::app::runtime::session_ts::wat(*near_cap_session_result)->messages_result_json();
-      if (serialized)
-        near_cap_json = std::move(*serialized);
-    }
-  }
+  auto const context = context_for("near-cap");
+  auto staged = ava::app::runtime::Session::open(context, {.sessionless = true});
+  if (!require(staged.has_value(), staged ? "RPC near-cap history opens" : staged.error().format()))
+    return;
+  auto append_turn = [&](ava::app::runtime::session_ts& session, std::size_t index) {
+    return append_v4_text_turn(session, index, "RPC_CAP_" + std::to_string(index) + "_" + std::string(6'000, 'n'));
+  };
+  constexpr std::size_t turns = 190;
+  for (std::size_t index = 0; index + 1 < turns; ++index)
+    if (!require(append_turn(*staged, index), "RPC near-cap fixture appends turn " + std::to_string(index)))
+      return;
+  auto near_cap = open_message_history(context, *staged);
+  if (!require(near_cap.has_value(), near_cap ? "RPC near-cap history opens under lease" : near_cap.error().format()))
+    return;
+  if (!require(append_turn(*near_cap, turns - 1), "RPC near-cap fixture appends the final turn under lease"))
+    return;
+  auto near_cap_json = ava::app::runtime::session_ts::rat(*near_cap)->messages_result_json();
   auto const near_cap_count = near_cap_json ? ava::core::json::integer_field(*near_cap_json, "message_count") : std::nullopt;
   expect(near_cap_json && near_cap_json->size() <= ava::app::rpc::kMaxRpcMessagesResponseBytes && near_cap_count && *near_cap_count > 150 &&
              near_cap_json->find("RPC_CAP_150_") != std::string::npos && near_cap_json->find("\"original_bytes\"") == std::string::npos &&
@@ -770,21 +821,33 @@ void test_app_rpc_message_entry_count_boundary()
 {
   auto root = ScopedTestDirectory::create_unique(temp_root(), "rpc-message-count-");
   auto const workspace = root / "workspace";
-  auto opened = open_runtime_session_for_test(root.path(), workspace);
-  if (!require(opened.has_value(), "RPC message count fixture opens runtime session"))
+  std::filesystem::create_directories(workspace);
+  ava::app::runtime::OpenContext context;
+  context.workspace_dir = workspace;
+  context.current_dir = workspace;
+  context.paths = app_test_paths(root.path());
+  context.mode = ava::agent::Mode::Plan;
+  auto staged = ava::app::runtime::Session::open(context, {.sessionless = true});
+  if (!require(staged.has_value(), staged ? "RPC message count fixture opens runtime session" : staged.error().format()))
     return;
-  auto& session = *opened;
-  for (std::size_t index = 0; index < ava::app::rpc::kMaxRpcMessagesEntries; ++index)
-  {
+  auto append_message = [](ava::app::runtime::session_ts& session, std::size_t index) {
     auto appended = ava::app::runtime::session_ts::wat(session)->append_owned(ava::session::SessionEntry{.id = "count_" + std::to_string(index),
                                                                                                          .parent_id = "",
                                                                                                          .type = ava::session::EntryType::UserMessage,
                                                                                                          .timestamp = ava::session::now_timestamp(),
                                                                                                          .data_json = "{\"text\":\"small\"}",
                                                                                                          .version = ava::session::kCurrentSessionEntryVersion});
-    if (!require(appended.has_value(), "RPC message count fixture appends entry " + std::to_string(index)))
+    return require(appended.has_value(), "RPC message count fixture appends entry " + std::to_string(index));
+  };
+  for (std::size_t index = 0; index + 1 < ava::app::rpc::kMaxRpcMessagesEntries; ++index)
+    if (!append_message(*staged, index))
       return;
-  }
+  auto opened = open_message_history(context, *staged);
+  if (!require(opened.has_value(), opened ? "RPC message count history opens under lease" : opened.error().format()))
+    return;
+  auto& session = *opened;
+  if (!append_message(session, ava::app::rpc::kMaxRpcMessagesEntries - 1))
+    return;
   auto exact = ava::app::runtime::session_ts::rat(session)->messages_result_json();
   if (!require(exact.has_value(), "RPC serializes exact-limit message history"))
     return;
