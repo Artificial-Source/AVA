@@ -1667,8 +1667,9 @@ foreach(_ava_test IN LISTS AVA_REGISTERED_TESTS)
   if(_ava_test MATCHES "^ava_cli\\.headless_")
     set_tests_properties(${_ava_test} PROPERTIES COST 5)
   endif()
-  # Start long independent waits early, including on a fresh build tree
-  # with no historical CTest costs. COST does not reserve extra job slots.
+  # Use explicit priorities even on an existing tree: CTest's recorded
+  # averages can lag after a suite is split or its waits change. COST does
+  # not reserve extra job slots.
   if(_ava_test STREQUAL "ava_release.package_linux" OR _ava_test STREQUAL "ava_tests.session")
     set_tests_properties(${_ava_test} PROPERTIES COST 12)
   elseif(_ava_test MATCHES "^ava_tests\\.(mermaid_render|agent_loop|app_runtime|subagent_coordinator|branch_summary_coordinator|plugin_ui)$"
@@ -1682,16 +1683,6 @@ foreach(_ava_test IN LISTS AVA_REGISTERED_TESTS)
       OR _ava_test STREQUAL "ava_cli.headless_rpc_bash_process_cleanup")
     set_tests_properties(${_ava_test} PROPERTIES COST 10)
     set_property(TEST ${_ava_test} APPEND PROPERTY LABELS "process;process-heavy;load-sensitive")
-  endif()
-  # These suites spend most of their wall time idle, waiting out real timeouts
-  # (plugin_ui: the 10 s plugin UI inactivity limit, twice; process_deadline:
-  # SIGTERM grace periods and deadlines), so they are the critical path of a
-  # parallel run. Start them first; without an explicit COST, ctest's recorded
-  # average can lag far behind and schedule them last.
-  if(_ava_test STREQUAL "ava_tests.plugin_ui")
-    set_tests_properties(${_ava_test} PROPERTIES COST 40)
-  elseif(_ava_test STREQUAL "ava_tests.process_deadline")
-    set_tests_properties(${_ava_test} PROPERTIES COST 35)
   endif()
   if(_ava_test MATCHES "^ava_benchmark\\.")
     set_tests_properties(${_ava_test} PROPERTIES SKIP_RETURN_CODE 77)
