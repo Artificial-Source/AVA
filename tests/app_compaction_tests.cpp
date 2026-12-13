@@ -58,6 +58,8 @@ struct CompactionHistorySnapshot
     auto entries = store.load();
     if (!require(entries.has_value(), "reload compaction history after failure"))
       return;
+    expect(std::ranges::none_of(*entries, [](auto const& entry) { return entry.type == ava::session::EntryType::Compaction; }),
+           "failed compaction leaves no compaction entry");
     expect_eq(entries->size(), entry_count, "failed compaction preserves every history entry");
     expect_eq(app_read_binary_file(store.session_path()), bytes, "failed compaction preserves exact history bytes");
   }
@@ -419,13 +421,10 @@ void test_app_compact_provider_failure_leaves_session_untouched()
                                                                       run_options);
                       }});
   CRITICAL_AREA_CONTINUE_W(session);
-  auto entries = session_w->store.load();
   expect(compact && compact->handled && !compact->output.empty() &&
              compact->output[0].find("compaction summary request failed with status 500") != std::string::npos &&
              compact->output[0].find("boom") == std::string::npos,
          "provider-backed /compact reports fixed local failure status without a provider body diagnostic");
-  expect(entries && std::ranges::none_of(*entries, [](ava::session::SessionEntry const& entry) { return entry.type == ava::session::EntryType::Compaction; }),
-         "provider-backed /compact failure leaves session without compaction entry");
   before.expect_unchanged(session_w->store);
 }
 
@@ -535,10 +534,8 @@ void test_app_auto_compaction_provider_cancellation_leaves_session_untouched()
 
   CRITICAL_AREA_CONTINUE_W(session);
 
-  auto entries = session_w->store.load();
   expect(!result && result.error().code() == ava::core::ErrorCode::Canceled, "auto compaction reports cancellation raised during the provider summary request");
   expect(transport.requests().size() == 1, "canceled auto compaction dispatches only the summary request");
-  expect(entries && count_compaction_entries(*entries) == 0, "canceled auto compaction leaves no partial compaction entry");
   before.expect_unchanged(session_w->store);
 }
 
@@ -582,11 +579,8 @@ void test_app_compact_oversized_summary_leaves_session_untouched()
                                                [](std::vector<ava::session::SessionEntry> const&, ava::session::CompactionConfig const&, std::string_view,
                                                    std::size_t) -> ava::core::Result<std::string> { return std::string("this summary is too large"); }});
   CRITICAL_AREA_CONTINUE_W(session);
-  auto entries = session_w->store.load();
   expect(compact && compact->handled && !compact->output.empty() && compact->output[0].find("generated compaction summary is too large") != std::string::npos,
          "/compact reports oversized generated summary");
-  expect(entries && std::ranges::none_of(*entries, [](ava::session::SessionEntry const& entry) { return entry.type == ava::session::EntryType::Compaction; }),
-         "oversized generated summary leaves session without compaction entry");
   before.expect_unchanged(session_w->store);
 }
 
@@ -634,10 +628,8 @@ void test_app_compact_cancellation_before_append_leaves_session_untouched()
                                .cancel_requested = [&cancel] { return cancel; },
                                 .propagate_compaction_errors = true});
   CRITICAL_AREA_CONTINUE_W(session);
-  auto entries = session_w->store.load();
   expect(!compact && compact.error().code() == ava::core::ErrorCode::Canceled,
          "manual compaction observes cancellation before appending the generated summary");
-  expect(entries && count_compaction_entries(*entries) == 0, "manual compaction cancellation leaves no partial compaction entry");
   before.expect_unchanged(session_w->store);
 }
 

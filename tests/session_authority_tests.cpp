@@ -55,14 +55,15 @@ void test_assistant_output_append_target_state_and_batches()
   auto const sessions = root / "sessions";
   std::filesystem::create_directories(workspace);
 
-  auto item = [](std::string id, std::string turn_id, std::size_t sequence, std::string provider_item_id, std::size_t provider_output_index) {
+  auto item = [](std::string id, std::string turn_id, std::size_t sequence, std::string provider_item_id, std::size_t provider_output_index,
+                 std::string text = "staged") {
     auto data = ava::session::serialize_assistant_output_item_data_json(ava::session::AssistantOutputItem{
         .assistant_turn_id = std::move(turn_id),
         .sequence = sequence,
         .kind = ava::session::AssistantOutputItemKind::Text,
         .provider_item_id = std::move(provider_item_id),
         .provider_output_index = provider_output_index,
-        .payload = ava::session::AssistantOutputText{.text = "staged", .assistant_phase = ava::session::AssistantOutputTextPhase::Commentary}});
+        .payload = ava::session::AssistantOutputText{.text = std::move(text), .assistant_phase = ava::session::AssistantOutputTextPhase::Commentary}});
     return ava::session::SessionEntry{.id = std::move(id),
                                       .parent_id = "",
                                       .type = ava::session::EntryType::AssistantOutputItem,
@@ -282,19 +283,29 @@ void test_assistant_output_append_target_state_and_batches()
             (*target)->append_batch({commit("first-zero-commit", "first-zero-turn", 0), commit("second-zero-commit", "second-zero-turn", 0)});
         std::vector<ava::session::SessionEntry> over_limit(ava::session::kMaxSessionAppendBatchEntries + 1, ordinary("over-limit"));
         auto over_limit_batch = (*target)->append_batch(std::move(over_limit));
+        expect(!over_limit_batch && error_context_value(over_limit_batch.error(), "max_records") == std::to_string(ava::session::kMaxSessionAppendBatchEntries),
+               "assistant-output batch rejects excess records at its count limit");
+
+        // Each plain-text payload is below the 256 KiB v4 item cap and fits
+        // easily in one JSONL record. The payloads alone exceed the batch cap.
+        constexpr std::size_t text_bytes = 250U * 1024U;
+        constexpr std::size_t item_count = ava::session::kMaxSessionAppendBatchBytes / text_bytes + 1;
+        static_assert(item_count <= ava::session::kMaxAssistantOutputItemsPerTurn);
         std::vector<ava::session::SessionEntry> oversize;
-        for (std::size_t index = 0; index < 5; ++index)
+        oversize.reserve(item_count + 1);
+        for (std::size_t index = 0; index < item_count; ++index)
         {
-          auto large = ordinary("oversize-" + std::to_string(index));
-          large.data_json = "{\"text\":\"" + std::string(900U * 1024U, 'x') + "\"}";
-          oversize.push_back(std::move(large));
+          auto const id = "oversize-" + std::to_string(index);
+          oversize.push_back(item(id, "oversize-turn", index, id, index, std::string(text_bytes, 'x')));
         }
+        oversize.push_back(commit("oversize-commit", "oversize-turn", item_count));
         auto oversize_batch = (*target)->append_batch(std::move(oversize));
+        expect(!oversize_batch && error_context_value(oversize_batch.error(), "max_bytes") == std::to_string(ava::session::kMaxSessionAppendBatchBytes),
+               "a valid assistant-output transaction exceeds the aggregate byte limit with individually bounded records");
+
         auto after_invalid_batches = store->load();
-        expect(!invalid_batch && !ordinary_batch && !multiple_transaction_batch && !over_limit_batch && !oversize_batch && after_invalid_batches &&
-                   after_invalid_batches->size() == before_invalid_batch,
-               "assistant-output batch preflight rejects non-transaction, multiple-transaction, invalid, over-limit, and oversize shapes without writing any "
-               "record");
+        expect(!invalid_batch && !ordinary_batch && !multiple_transaction_batch, "assistant-output batch preflight rejects malformed transaction shapes");
+        expect(after_invalid_batches && after_invalid_batches->size() == before_invalid_batch, "rejected assistant-output batches write no records");
       }
     }
   }
@@ -1214,7 +1225,8 @@ void test_session_append_authority_and_commit_state()
   ava::session::SessionStore other(ava::session::SessionStoreOptions{.root_dir = sessions, .workspace_dir = workspace, .session_id = "other"});
   auto other_lease = ava::session::SessionLease::create_and_acquire(other.session_path());
   auto wrong = other_lease ? store.append(*other_lease, entry("wrong-lease")) : ava::core::VoidResult(std::unexpected(std::move(other_lease.error())));
-  expect(has_one_state(wrong, "not_started") && store.load() && store.load()->size() == 2,
+  auto after_wrong_lease = store.load();
+  expect(has_one_state(wrong, "not_started") && after_wrong_lease && after_wrong_lease->size() == 2,
          "persistent append rejects an active lease for another exact path with exactly one not-started state");
 
   auto target = ava::session::SessionAppendTarget::create_persistent(store, *lease, ava::session::SessionReadLimits{});
@@ -1223,7 +1235,8 @@ void test_session_append_authority_and_commit_state()
   {
     lease = ava::session::SessionLease{};
     auto through_target = (*target)->append(entry("target-owned"));
-    expect(through_target && store.load() && store.load()->size() == 3,
+    auto after_owned_append = store.load();
+    expect(through_target && after_owned_append && after_owned_append->size() == 3,
            "persistent append target retains duplicated same-description lease authority after caller release");
   }
 
@@ -1274,10 +1287,11 @@ void test_session_append_authority_and_commit_state()
   if (partial_lease)
   {
     expect(partial_store.append(*partial_lease, entry("prefix")).has_value(), "partial-write fixture seeds framed record");
+    auto const prefix_bytes = ava::tests::read_session_test_binary_file(partial_store.session_path());
     int calls = 0;
-    partial_store.set_append_write_for_test([&calls](int, std::string_view bytes) -> ssize_t {
+    partial_store.set_append_write_for_test([&calls](int fd, std::string_view bytes) -> ssize_t {
       if (++calls == 1)
-        return static_cast<ssize_t>(std::min<std::size_t>(1, bytes.size()));
+        return ::write(fd, bytes.data(), 1);
       errno = EIO;
       return -1;
     });
@@ -1285,10 +1299,15 @@ void test_session_append_authority_and_commit_state()
     partial_store.set_append_write_for_test({});
     expect(has_one_state(partial, "partial_or_unknown") && partial.error().format().find("recover_torn_tail") != std::string::npos,
            "partial append failures carry stable recovery-required commit state");
+    expect(ava::tests::read_session_test_binary_file(partial_store.session_path()) == prefix_bytes + '{',
+           "short raw append leaves exactly one new byte on the source");
     auto recovered = partial_store.recover_torn_tail(*partial_lease, ava::session::legacy_unbounded_session_read_limits());
+    expect(recovered && *recovered && ava::tests::read_session_test_binary_file(**recovered) == "{" &&
+               ava::tests::read_session_test_binary_file(partial_store.session_path()) == prefix_bytes,
+           "raw torn-tail recovery quarantines the exact partial byte and preserves the framed prefix");
     auto recovered_append =
         recovered ? partial_store.append(*partial_lease, entry("after-recovery")) : ava::core::VoidResult(std::unexpected(std::move(recovered.error())));
-    expect(recovered && recovered_append, "the same retained lease repairs a partial append tail before a later append");
+    expect(recovered_append.has_value(), "the same retained lease can append again after repairing a partial tail");
 
     partial_store.set_after_append_write_for_test([] { throw 1; });
     auto committed = partial_store.append(*partial_lease, entry("committed"));
