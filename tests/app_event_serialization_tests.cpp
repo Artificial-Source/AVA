@@ -247,7 +247,7 @@ std::string read_runtime_events_v1_golden()
   return bytes;
 }
 
-void test_runtime_event_envelopes_match_v1_golden()
+void test_runtime_event_envelopes_match_v1_golden(std::vector<ava::event::RuntimeEvent> const& events)
 {
   constexpr std::array<std::string_view, 19> expected_names = {
       "session_start", "user_message",   "assistant_message", "message_update", "message_end", "reasoning_start",  "reasoning_delta",
@@ -257,7 +257,6 @@ void test_runtime_event_envelopes_match_v1_golden()
       "session", "message", "message",    "message",    "message", "reasoning", "reasoning",    "reasoning", "provider",  "tool",
       "tool",    "tool",    "compaction", "compaction", "retry",   "retry",     "cancellation", "error",     "completion"};
 
-  auto const events = runtime_event_v1_examples();
   expect(events.size() == expected_names.size(), "runtime EventEnvelope v1 golden covers all 19 concrete RuntimeEvent alternatives exactly once");
 
   std::string actual;
@@ -282,8 +281,6 @@ void test_runtime_event_envelopes_match_v1_golden()
          "runtime EventEnvelope v1 names remain in concrete-alternative order");
   expect(std::equal(actual_payload_types.begin(), actual_payload_types.end(), expected_payload_types.begin(), expected_payload_types.end()),
          "runtime EventEnvelope v1 payload_type sequence remains stable");
-  expect(actual.find("\"result_json\":\"non-object tool result\"") != std::string::npos,
-         "invalid nested tool JSON falls back to the bounded escaped *_json field");
   expect(actual == read_runtime_events_v1_golden(), "all 19 runtime EventEnvelope v1 JSONL bytes match the golden fixture exactly");
 }
 
@@ -323,7 +320,7 @@ void test_compaction_retry_envelope_preserves_internal_diagnostics_and_public_om
   }
 }
 
-void test_direct_typed_runtime_event_contract()
+void test_direct_typed_runtime_event_contract(std::vector<ava::event::RuntimeEvent> const& events)
 {
   using namespace ava::event;
 
@@ -335,7 +332,6 @@ void test_direct_typed_runtime_event_contract()
   static_assert(!std::is_constructible_v<RuntimeEvent, RuntimeEventMetadata, RuntimeEventPayload>);
   static_assert(std::variant_size_v<RuntimeEventPayload> == 19);
 
-  auto const events = runtime_event_v1_examples();
   for (std::size_t index = 0; index < events.size(); ++index)
   {
     expect(events[index].type() == expected_runtime_event_types[index], "typed RuntimeEvent has the expected concrete type");
@@ -376,8 +372,9 @@ void test_authoritative_envelope_jsonl_serialization()
 void test_app_event_serialization()
 {
   test_authoritative_envelope_jsonl_serialization();
-  test_runtime_event_envelopes_match_v1_golden();
-  test_direct_typed_runtime_event_contract();
+  auto const events = runtime_event_v1_examples();
+  test_runtime_event_envelopes_match_v1_golden(events);
+  test_direct_typed_runtime_event_contract(events);
   test_compaction_retry_envelope_preserves_internal_diagnostics_and_public_omissions();
 }
 

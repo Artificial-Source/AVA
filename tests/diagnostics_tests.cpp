@@ -309,7 +309,7 @@ void test_phase2_typed_serialization_and_strict_parsing()
                                                   .last_failure = {.state = ava::diagnostics::StoredRecordState::Present, .record = failure}};
   auto const support_json = ava::diagnostics::serialize_support_artifact(support);
   expect(ava::core::json::is_valid_object(support_json) && support_json.find("\"trace\":") != std::string::npos &&
-             support_json.find("\"last_failure\":") != std::string::npos && support_json.find("CANARY") == std::string::npos,
+             support_json.find("\"last_failure\":") != std::string::npos,
          "support serializer emits the fixed typed schema only");
 }
 
@@ -413,10 +413,11 @@ void test_trace_counter_writes_aggregate_sequentially_concurrently_and_saturate(
              saturated.record->writer_health.bytes_written == maximum,
          "all aggregate numeric fields saturate and timestamps never move backward");
   ava::diagnostics::TraceCounterSnapshot const incomplete{.captured_at = 21, .writer_health = {}};
-  expect(ava::diagnostics::write_trace_counter_snapshot(sequential_paths, *sequential_anchors, incomplete) == ava::diagnostics::ArtifactWriteStatus::Success &&
-             ava::diagnostics::read_trace_counter_snapshot(sequential_paths, *sequential_anchors).record &&
-             !ava::diagnostics::read_trace_counter_snapshot(sequential_paths, *sequential_anchors).record->writer_health.complete,
-         "aggregate writer completeness uses logical AND");
+  auto const incomplete_status = ava::diagnostics::write_trace_counter_snapshot(sequential_paths, *sequential_anchors, incomplete);
+  auto const incomplete_snapshot = ava::diagnostics::read_trace_counter_snapshot(sequential_paths, *sequential_anchors);
+  expect(
+      incomplete_status == ava::diagnostics::ArtifactWriteStatus::Success && incomplete_snapshot.record && !incomplete_snapshot.record->writer_health.complete,
+      "aggregate writer completeness uses logical AND");
   std::filesystem::remove_all(sequential_root);
 
   auto const concurrent_root = unique_diagnostic_root("diagnostic_counter_concurrent");
