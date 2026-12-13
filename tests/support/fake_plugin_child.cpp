@@ -48,6 +48,17 @@ void initialized()
     std::this_thread::sleep_for(1s);
 }
 
+bool write_atomic_stdout(std::string_view records)
+{
+  if (records.size() > static_cast<std::size_t>(PIPE_BUF))
+    return false;
+  ssize_t written;
+  do
+    written = ::write(STDOUT_FILENO, records.data(), records.size());
+  while (written < 0 && errno == EINTR);
+  return written == static_cast<ssize_t>(records.size());
+}
+
 bool write_marker(std::filesystem::path const& path, std::string_view value)
 {
   if (path.empty())
@@ -97,18 +108,24 @@ int main(int argc, char** argv)
     for (char** current = environ; current != nullptr && *current != nullptr; ++current)
       output << *current << '\n';
   }
-  if (scenario == "oversized-buffered-initialize")
+  if (scenario == "oversized-buffered-initialize" || scenario == "raw-initialize-response")
   {
-    std::string records = "{\"id\":\"ava_1\",\"type\":\"initialized\",\"api_version\":\"ava.plugin.v1\",\"plugin_version\":\"0.1.0\",\"contributions\":{}}\n";
-    records += std::string(300, 'x') + '\n';
-    if (records.size() > static_cast<std::size_t>(PIPE_BUF))
+    std::string buffered;
+    std::string_view records;
+    if (scenario == "oversized-buffered-initialize")
+    {
+      buffered = "{\"id\":\"ava_1\",\"type\":\"initialized\",\"api_version\":\"ava.plugin.v1\",\"plugin_version\":\"0.1.0\",\"contributions\":{}}\n";
+      buffered.append(300, 'x');
+      buffered.push_back('\n');
+      records = buffered;
+    }
+    else if (argc > 2)
+      records = argv[2];
+    else
       return 3;
 
-    ssize_t written;
-    do
-      written = ::write(STDOUT_FILENO, records.data(), records.size());
-    while (written < 0 && errno == EINTR);
-    if (written != static_cast<ssize_t>(records.size()))
+    // One pipe write makes a complete record visible with its delimiter, never as an oversized prefix.
+    if (!write_atomic_stdout(records))
       return 3;
 
     std::string request;

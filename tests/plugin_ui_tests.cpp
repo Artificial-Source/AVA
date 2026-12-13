@@ -421,8 +421,7 @@ void test_plugin_runner_command_ui_happy_path()
                  "while IFS= read -r line; do :; done\n");
 
   auto process = ava::plugin::PluginProcess::start(std::move(manifest), ui_runner_options(workspace));
-  expect(process.has_value(), process ? "UI runner fixture initializes" : "UI runner fixture initializes: " + process.error().format());
-  if (!ava::tests::require(process.has_value(), "UI runner fixture is available"))
+  if (!ava::tests::require(process.has_value(), process ? "UI runner fixture initializes" : "UI runner fixture initializes: " + process.error().format()))
     return;
   std::vector<std::string> seen_types;
   auto result = (*process)->call_command("run", "{}", "ui_call", nullptr, nullptr, happy_runner_handler(seen_types));
@@ -507,8 +506,8 @@ void test_non_command_runner_paths_cannot_present_ui()
                    "printf '%s\\n' '{\"id\":\"blocked\",\"type\":\"ui.status\",\"text\":\"NON_COMMAND_RAW_CANARY_81ac\"}'\n"
                    "while IFS= read -r line; do :; done\n");
     auto process = ava::plugin::PluginProcess::start(std::move(manifest), ui_runner_options(workspace));
-    expect(process.has_value(), "non-command UI rejection fixture starts");
-    if (!ava::tests::require(process.has_value(), "non-command UI rejection fixture is available"))
+    if (!ava::tests::require(process.has_value(),
+                             process ? "non-command UI rejection fixture starts" : "non-command UI rejection fixture: " + process.error().format()))
       return;
     auto error = invoke(**process);
     expect(!error.empty() && error.find("NON_COMMAND_RAW_CANARY_81ac") == std::string::npos,
@@ -542,8 +541,7 @@ void test_plugin_runner_ui_handler_failure_cancel_and_child_exit_cleanup()
                                            "'\nIFS= read -r command\nsleep 30 &\nprintf '%s\\n' "
                                            "'{\"id\":\"cleanup\",\"type\":\"ui.status\",\"text\":\"cleanup\"}'\nIFS= read -r action\n");
   auto process = ava::plugin::PluginProcess::start(std::move(manifest), ui_runner_options(workspace));
-  expect(process.has_value(), "UI cleanup fixture starts");
-  if (!ava::tests::require(process.has_value(), "UI cleanup fixture is available"))
+  if (!ava::tests::require(process.has_value(), process ? "UI cleanup fixture starts" : "UI cleanup fixture: " + process.error().format()))
     return;
   auto result =
       (*process)->call_command("run", "{}", "cleanup", nullptr, nullptr,
@@ -806,8 +804,8 @@ void test_plugin_ui_capability_claim_binding_and_lifecycle()
 {
   CapabilityFixture fixture;
   auto capability = make_capability(fixture);
-  expect(capability.has_value(), "TUI factory mints a capability from an exact canonical direct plugin command");
-  if (!ava::tests::require(capability.has_value(), "UI capability fixture is available"))
+  if (!ava::tests::require(capability.has_value(), capability ? "TUI factory mints a capability from an exact canonical direct plugin command"
+                                                              : "UI capability fixture: " + capability.error().format()))
     return;
   {
     auto claim = ava::app::claim_plugin_ui_invocation_capability(*capability, "/plugin run com.example.ui run {}", "com.example.ui", "run");
@@ -934,12 +932,11 @@ void test_plugin_ui_capability_active_runtime_loss_unblocks_presenter()
         return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Tool, "runtime closed"));
       },
       [&](ava::app::PluginUiInvocationBinding const&) { ++closes; });
-  expect(capability.has_value(), "active runtime-loss fixture capability is created");
-  if (!ava::tests::require(capability.has_value(), "active runtime-loss capability is available"))
+  if (!ava::tests::require(capability.has_value(),
+                           capability ? "active runtime-loss capability is created" : "active runtime-loss capability: " + capability.error().format()))
     return;
   auto claim = ava::app::claim_plugin_ui_invocation_capability(*capability, "/plugin run com.example.ui run", "com.example.ui", "run");
-  expect(claim.has_value(), "active runtime-loss fixture capability is claimed");
-  if (!ava::tests::require(claim.has_value(), "active runtime-loss claim is available"))
+  if (!ava::tests::require(claim.has_value(), claim ? "active runtime-loss capability is claimed" : "active runtime-loss claim: " + claim.error().format()))
     return;
 
   std::thread invalidator([&] {
@@ -1199,8 +1196,7 @@ void test_external_disable_revokes_active_ui_command()
   snapshot_presentation.publish_dimensions(80, snapshot.height);
   snapshot_presentation.publish_dimensions(snapshot.width, 12);
   auto endpoint = coordinator.begin_submission("/plugin run com.example.ui run {}", "disable_invocation");
-  expect(endpoint.has_value(), "external-disable fixture arms the real TUI coordinator");
-  if (!ava::tests::require(endpoint.has_value(), "external-disable presenter endpoint is available"))
+  if (!ava::tests::require(endpoint.has_value(), "external-disable fixture arms the real TUI coordinator"))
     return;
 
   std::mutex mutex;
@@ -1248,8 +1244,8 @@ void test_external_disable_revokes_active_ui_command()
         std::lock_guard lock(mutex);
         ++closes;
       });
-  expect(capability.has_value(), "external-disable fixture creates exact foreground TUI authority");
-  if (!ava::tests::require(capability.has_value(), "external-disable capability is available"))
+  if (!ava::tests::require(capability.has_value(), capability ? "external-disable fixture creates exact foreground TUI authority"
+                                                              : "external-disable capability: " + capability.error().format()))
     return;
 
   auto allow = [](ava::permissions::PermissionPrompt const&) -> ava::core::Result<ava::permissions::PermissionResolutionDecision> {

@@ -934,6 +934,13 @@ void test_mcp_tool_dispatcher()
   std::vector<ava::permissions::PermissionPrompt> prompts;
   std::vector<ava::tools::PermissionAuditEvent> audits;
   bool cancel_requested = false;
+  enum class AuditMode
+  {
+    Record,
+    TypedCancel,
+    LegacyCancel,
+  };
+  auto audit_mode = AuditMode::Record;
   ava::tools::ToolContext context;
   context.workspace_dir = workspace;
   context.mcp_global_config_file = root / "missing-global-mcp.json";
@@ -943,16 +950,30 @@ void test_mcp_tool_dispatcher()
     prompts.push_back(prompt);
     return ava::permissions::PermissionResolution::Allow;
   };
-  context.permission_audit_sink = [&audits](ava::tools::PermissionAuditEvent const& event) -> ava::core::VoidResult {
-    audits.push_back(event);
-    return {};
+  context.permission_audit_sink = [&audits, &audit_mode](ava::tools::PermissionAuditEvent const& event) -> ava::core::VoidResult {
+    if (audit_mode == AuditMode::Record)
+    {
+      audits.push_back(event);
+      return {};
+    }
+    if (event.operation != ava::permissions::Operation::McpToolCall)
+      return {};
+    if (audit_mode == AuditMode::TypedCancel)
+      return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Unknown, "renamed MCP interruption", ava::core::ErrorCode::Canceled));
+    auto error = ava::core::Error(ava::core::ErrorCategory::Unknown, "tool canceled");
+    error.with_context("canceled", "true");
+    return std::unexpected(std::move(error));
   };
   context.cancel_requested = [&] { return cancel_requested; };
   attach_mcp_process_scope(context);
 
+  auto dispatcher_result = ava::agent::ToolDispatcher::create_strict(context);
+  if (!ava::tests::require(dispatcher_result.has_value(), dispatcher_result ? "dispatcher fixture composes" : dispatcher_result.error().format()))
+    return;
+  auto& dispatcher = *dispatcher_result;
   auto const model_tool_name = ava::mcp::mcp_model_tool_name("demo", "echo");
   auto const resource_tool_name = ava::mcp::mcp_model_resource_tool_name("demo", "file:///workspace/notes.md");
-  auto const schemas = ava::agent::ToolDispatcher::tool_schemas_json(context);
+  auto const schemas = dispatcher.registered_tool_schemas_json();
   auto const mcp_schema = std::find_if(schemas.begin(), schemas.end(), [&](std::string const& schema) {
     return schema.find("\"name\":\"" + model_tool_name + "\"") != std::string::npos && schema.find("\"parameters\"") != std::string::npos;
   });
@@ -967,10 +988,6 @@ void test_mcp_tool_dispatcher()
   });
   expect(resource_schema != schemas.end(), "enabled MCP resource is exported as an opaque no-argument provider schema");
 
-  auto dispatcher_result = ava::agent::ToolDispatcher::create_strict(context);
-  if (!ava::tests::require(dispatcher_result.has_value(), dispatcher_result ? "dispatcher fixture composes" : dispatcher_result.error().format()))
-    return;
-  auto& dispatcher = *dispatcher_result;
   auto dispatched = dispatcher.dispatch(ava::agent::ProviderToolCall{.id = "call_mcp", .name = model_tool_name, .arguments_json = "{\"text\":\"hello\"}"});
   expect(dispatched && dispatched->success && dispatched->result_text.find("MCP call ok") != std::string::npos,
          dispatched ? "dispatcher calls enabled MCP tool through broker" : "dispatcher calls enabled MCP tool through broker: " + dispatched.error().format());
@@ -1026,40 +1043,17 @@ void test_mcp_tool_dispatcher()
              invalid_args->payload.error_code == "invalid_request",
          "MCP tool dispatcher attaches support-safe structured semantic errors");
 
-  auto typed_cancel_context = context;
-  typed_cancel_context.permission_audit_sink = [](ava::tools::PermissionAuditEvent const& event) -> ava::core::VoidResult {
-    if (event.operation == ava::permissions::Operation::McpToolCall)
-      return std::unexpected(ava::core::Error(ava::core::ErrorCategory::Unknown, "renamed MCP interruption", ava::core::ErrorCode::Canceled));
-    return {};
-  };
-  auto typed_cancel_dispatcher_result = ava::agent::ToolDispatcher::create_strict(typed_cancel_context);
-  if (!ava::tests::require(typed_cancel_dispatcher_result.has_value(),
-                           typed_cancel_dispatcher_result ? "dispatcher fixture composes" : typed_cancel_dispatcher_result.error().format()))
-    return;
-  auto& typed_cancel_dispatcher = *typed_cancel_dispatcher_result;
-  auto typed_cancel =
-      typed_cancel_dispatcher.dispatch(ava::agent::ProviderToolCall{.id = "call_mcp_typed_cancel", .name = model_tool_name, .arguments_json = "{}"});
+  audit_mode = AuditMode::TypedCancel;
+  auto typed_cancel = dispatcher.dispatch(ava::agent::ProviderToolCall{.id = "call_mcp_typed_cancel", .name = model_tool_name, .arguments_json = "{}"});
   expect(typed_cancel && !typed_cancel->success && typed_cancel->payload.status == ava::agent::ToolResultStatus::Canceled,
          "MCP broker classifies a renamed typed cancellation by ErrorCode");
 
-  auto legacy_cancel_context = context;
-  legacy_cancel_context.permission_audit_sink = [](ava::tools::PermissionAuditEvent const& event) -> ava::core::VoidResult {
-    if (event.operation != ava::permissions::Operation::McpToolCall)
-      return {};
-    auto error = ava::core::Error(ava::core::ErrorCategory::Unknown, "tool canceled");
-    error.with_context("canceled", "true");
-    return std::unexpected(std::move(error));
-  };
-  auto legacy_cancel_dispatcher_result = ava::agent::ToolDispatcher::create_strict(legacy_cancel_context);
-  if (!ava::tests::require(legacy_cancel_dispatcher_result.has_value(),
-                           legacy_cancel_dispatcher_result ? "dispatcher fixture composes" : legacy_cancel_dispatcher_result.error().format()))
-    return;
-  auto& legacy_cancel_dispatcher = *legacy_cancel_dispatcher_result;
-  auto legacy_cancel =
-      legacy_cancel_dispatcher.dispatch(ava::agent::ProviderToolCall{.id = "call_mcp_legacy_cancel", .name = model_tool_name, .arguments_json = "{}"});
+  audit_mode = AuditMode::LegacyCancel;
+  auto legacy_cancel = dispatcher.dispatch(ava::agent::ProviderToolCall{.id = "call_mcp_legacy_cancel", .name = model_tool_name, .arguments_json = "{}"});
   expect(legacy_cancel && !legacy_cancel->success && legacy_cancel->payload.status == ava::agent::ToolResultStatus::Error,
          "MCP broker does not classify untyped legacy cancellation text or context as cancellation");
 
+  audit_mode = AuditMode::Record;
   auto const prompts_before_cancel = prompts.size();
   cancel_requested = true;
   auto canceled = dispatcher.dispatch(ava::agent::ProviderToolCall{.id = "call_canceled", .name = model_tool_name, .arguments_json = "{}"});
@@ -1070,46 +1064,45 @@ void test_mcp_tool_dispatcher()
 
 void test_mcp_tool_dispatcher_audits_permission_denials()
 {
-  auto run_denial_case = [](std::string const& suffix, ava::permissions::Operation denied_operation) {
-    auto const root = create_empty_root("mcp-denial-" + suffix);
+  auto const root = create_empty_root("mcp-denial");
+  auto const workspace = root / "workspace";
+  auto const project_config = workspace / ".ava" / "mcp.json";
+  std::filesystem::create_directories(workspace);
+  write_text(project_config, mcp_config_json("demo", AVA_FAKE_MCP_SERVER_PATH, true));
 
-    auto const workspace = root / "workspace";
-    auto const project_config = workspace / ".ava" / "mcp.json";
-    std::filesystem::create_directories(workspace);
-    write_text(project_config, mcp_config_json("demo", AVA_FAKE_MCP_SERVER_PATH, true));
+  std::vector<ava::permissions::PermissionPrompt> prompts;
+  std::vector<ava::tools::PermissionAuditEvent> audits;
+  std::optional<ava::permissions::Operation> operation_to_deny;
+  auto authority = make_mcp_test_authority();
+  if (!authority)
+    return;
+  ava::tools::ToolContext context;
+  context.workspace_dir = workspace;
+  context.mcp_global_config_file = root / "missing-global-mcp.json";
+  context.mcp_project_config_file = project_config;
+  context.process_scope = authority->run;
+  context.permission_resolver = [&](ava::permissions::PermissionPrompt const& prompt) -> ava::core::Result<ava::permissions::PermissionResolutionDecision> {
+    prompts.push_back(prompt);
+    if (operation_to_deny == prompt.operation)
+      return ava::permissions::PermissionResolutionDecision(ava::permissions::PermissionResolution::Deny, "denied by contract test");
+    return ava::permissions::PermissionResolutionDecision(ava::permissions::PermissionResolution::Allow, "allowed by contract test setup");
+  };
+  context.permission_audit_sink = [&audits](ava::tools::PermissionAuditEvent const& event) -> ava::core::VoidResult {
+    audits.push_back(event);
+    return {};
+  };
+  auto dispatcher_result = ava::agent::ToolDispatcher::create_strict(std::move(context));
+  if (!ava::tests::require(dispatcher_result.has_value(), dispatcher_result ? "dispatcher fixture composes" : dispatcher_result.error().format()))
+    return;
+  auto const& dispatcher = *dispatcher_result;
+  auto const tool_name = ava::mcp::mcp_model_tool_name("demo", "echo");
+  auto const resource_name = ava::mcp::mcp_model_resource_tool_name("demo", "file:///workspace/notes.md");
 
-    std::vector<ava::permissions::PermissionPrompt> prompts;
-    std::vector<ava::tools::PermissionAuditEvent> audits;
-    std::optional<ava::permissions::Operation> operation_to_deny;
-    ava::tools::ToolContext context;
-    context.workspace_dir = workspace;
-    context.mcp_global_config_file = root / "missing-global-mcp.json";
-    context.mcp_project_config_file = project_config;
-    context.permission_resolver = [&](ava::permissions::PermissionPrompt const& prompt) -> ava::core::Result<ava::permissions::PermissionResolutionDecision> {
-      prompts.push_back(prompt);
-      if (operation_to_deny && prompt.operation == *operation_to_deny)
-      {
-        return ava::permissions::PermissionResolutionDecision(ava::permissions::PermissionResolution::Deny, "denied by contract test");
-      }
-      return ava::permissions::PermissionResolutionDecision(ava::permissions::PermissionResolution::Allow, "allowed by contract test setup");
-    };
-    context.permission_audit_sink = [&audits](ava::tools::PermissionAuditEvent const& event) -> ava::core::VoidResult {
-      audits.push_back(event);
-      return {};
-    };
-    auto authority = make_mcp_test_authority();
-    if (authority)
-      context.process_scope = authority->run;
-
-    auto const model_tool_name = denied_operation == ava::permissions::Operation::McpResourceRead
-                                     ? ava::mcp::mcp_model_resource_tool_name("demo", "file:///workspace/notes.md")
-                                     : ava::mcp::mcp_model_tool_name("demo", "echo");
-    auto const arguments_json = denied_operation == ava::permissions::Operation::McpResourceRead ? "{}" : "{\"text\":\"hello\"}";
-    auto dispatcher_result = ava::agent::ToolDispatcher::create_strict(context);
-    if (!ava::tests::require(dispatcher_result.has_value(), dispatcher_result ? "dispatcher fixture composes" : dispatcher_result.error().format()))
-      return;
-    auto& dispatcher = *dispatcher_result;
-    auto const records_before_denial = authority ? mcp_records(*authority->supervisor).size() : 0;
+  auto run_denial_case = [&](std::string const& suffix, ava::permissions::Operation denied_operation) {
+    bool const resource = denied_operation == ava::permissions::Operation::McpResourceRead;
+    auto const& model_tool_name = resource ? resource_name : tool_name;
+    auto const arguments_json = resource ? "{}" : "{\"text\":\"hello\"}";
+    auto const records_before_denial = authority->supervisor->snapshot().records.size();
     prompts.clear();
     audits.clear();
     operation_to_deny = denied_operation;
@@ -1119,14 +1112,10 @@ void test_mcp_tool_dispatcher_audits_permission_denials()
     expect(dispatched && !dispatched->success && dispatched->result_text.find("permission_denied") != std::string::npos,
            dispatched ? "MCP dispatcher reports support-safe permission denial for " + suffix
                       : "MCP dispatcher reports support-safe permission denial for " + suffix + ": " + dispatched.error().format());
-    if (authority && (denied_operation == ava::permissions::Operation::McpServerLaunch || denied_operation == ava::permissions::Operation::McpServerConnect))
-    {
-      auto const snapshot = authority->supervisor->snapshot();
-      expect(snapshot.live_records == 0 && mcp_records(*authority->supervisor).size() == records_before_denial,
-             "denied MCP " + suffix + " starts no new supervised child after registry discovery");
-      finish_mcp_supervisor(*authority);
-    }
-    if (denied_operation == ava::permissions::Operation::McpResourceRead)
+    auto const snapshot = authority->supervisor->snapshot();
+    expect(snapshot.live_records == 0 && snapshot.records.size() == records_before_denial,
+           "denied MCP " + suffix + " starts no new supervised child after registry discovery");
+    if (resource)
     {
       expect(dispatched && dispatched->result_text.find("file:///workspace/notes.md") == std::string::npos,
              "MCP resource denial result does not leak raw resource URI before approval");
@@ -1153,6 +1142,7 @@ void test_mcp_tool_dispatcher_audits_permission_denials()
   run_denial_case("connect", ava::permissions::Operation::McpServerConnect);
   run_denial_case("tool", ava::permissions::Operation::McpToolCall);
   run_denial_case("resource", ava::permissions::Operation::McpResourceRead);
+  finish_mcp_supervisor(*authority);
 }
 
 void test_mcp_headless_policy_allows_resource_reads()
