@@ -1,9 +1,9 @@
-// Scratch stress test for ava::tui::TuiTimer / TuiTimeoutHa, callsndler. Not part of the repository.
+// Standalone stress test for ava::tui::TuiTimer and TuiTimeoutHandler.
 #include "sys.h"
+#include "ava/tui/TuiFrontEnd.h"
 #include "ava/tui/TuiTimeoutHandler.h"
 #include "ava/tui/TuiTimer.h"
 #include "ava/tui/TuiWakeup.h"
-#include "ava/tui/TuiFrontEnd.h"
 #include "utils/threading/EventLoop.h"
 
 #include <atomic>
@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <semaphore>
 #include <thread>
 #include <vector>
 
@@ -27,11 +28,11 @@ using ava::tui::TuiWakeup;
 using utils::threading::EventLoop;
 using ava::tui::timer::State;
 
-#if CW_DEBUG
-namespace ava::tui::terminal {
-extern std::thread::id s_tui_thread_id;
-} // namespace ava::tui::terminal
-#endif
+struct TuiThreadRegistration : ava::tui::TuiFrontEnd
+{
+  // Make the calling thread the TUI thread (TuiFrontEnd::is_tui_thread), like TuiFrontEnd::run does.
+  static void make_calling_thread_the_tui_thread() { s_tui_thread_ = std::this_thread::get_id(); }
+};
 
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "CHECK FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); std::abort(); } } while (0)
 
@@ -105,7 +106,7 @@ struct Loop
   {
     thread = std::thread([this]() {
       Debug(NAMESPACE_DEBUG::init_thread());
-      ava::tui::terminal::s_tui_thread_id = std::this_thread::get_id();
+      TuiThreadRegistration::make_calling_thread_the_tui_thread();
 
       EventLoop::Event const started_event = event_loop->watch_event();
       wakeup = TuiWakeup(event_loop, started_event);
@@ -143,6 +144,7 @@ struct Loop
   {
     event_loop->terminate();
     thread.join();
+    TuiThreadRegistration::make_calling_thread_the_tui_thread();
   }
 
   // Stop the handler on the loop thread, between two turns, and wait until that happened.
@@ -371,7 +373,8 @@ void test_basic()
     timer.start(10s, TuiTimer::callback_must_idle);     // Stopped by the owner thread before this callback returns.
     CHECK(timer.state_snapshot() == TuiTimer::callback_running_oneshot);
     callback_pause.pause();
-    // The owner thread stopped the timer.
+    // After the owner thread stops the live timer, the callback cannot rearm it.
+    timer.start(1ms, TuiTimer::callback_must_idle);
     CHECK(timer.state_snapshot() == TuiTimer::callback_must_idle);
   });
   callback_pause.wait_until_paused();
@@ -389,10 +392,10 @@ void test_basic()
 
   // idle -> running_oneshot [event="start", caller="owner", mode="oneshot"];
   timer.start(1ms, TuiTimer::callback_must_idle, [&]() {
-    // running_oneshot -> callback_oneshot [event="expire"];
+    // running_oneshot -> callback_oneshot  [event="expire"];
     CHECK(timer.state_snapshot() == TuiTimer::callback_oneshot);
-    // callback_oneshot -> callback_must_idle [event="stop", caller="tui"];
-    static_cast<void>(timer.stop());
+    // callback_oneshot -> callback_must_idle  [event="stop", caller="tui"];
+    CHECK(!timer.stop());
     CHECK(timer.state_snapshot() == TuiTimer::callback_must_idle);
   });
   // callback_must_idle -> idle [event="leave"];
@@ -604,30 +607,52 @@ void test_destroy_race(int iterations)
   std::puts("destroy race ok");
 }
 
-// 5. A callback that restarts its own timer; another thread destroys it at a random moment.
+// 5. Destroy a timer as its callback finishes, after that callback has rearmed it.
 void test_restart_and_destroy(int iterations)
 {
+  using RawTimer = ava::tui::TuiTimer;
+  constexpr auto interval = 50us;
+  constexpr auto wait_limit = 2s;
   Loop loop;
   std::mt19937 rng(99);
   for (int i = 0; i < iterations; ++i)
   {
-    auto count = std::make_unique<std::atomic<int>>(0);
-    std::atomic<int>* const counter = count.get();
+    int const rearms = 2 + rng() % 8;
+    std::binary_semaphore rearmed{0}, destruction_requested{0};
+    std::atomic<int> started{0}, finished{0};
     {
-      TuiTimer timer;
-      TuiTimer* const self = &timer;
-
-      timer.start(std::chrono::microseconds(50), TuiTimer::callback_oneshot, [self, counter]() {
-        counter->fetch_add(1);
-        CHECK(self->has_expired().is_transitory_false());
-        CHECK(!self->stop());
-        self->start(std::chrono::microseconds(50), TuiTimer::callback_oneshot);
+      RawTimer timer;
+      timer.start(interval, [&]() {
+        int const call = ++started;
+        if (call <= rearms)
+        {
+          CHECK(timer.state_snapshot() == RawTimer::callback_oneshot);
+          timer.start(interval);
+          CHECK(timer.state_snapshot() == RawTimer::callback_running_oneshot);
+        }
+        auto& completed = finished;
+        if (call == rearms)
+        {
+          // From here on, neither this callback nor any subsequent call accesses timer members.
+          auto& request = destruction_requested;
+          rearmed.release();
+          CHECK(request.try_acquire_for(wait_limit));
+        }
+        ++completed;
       });
-      std::this_thread::sleep_for(std::chrono::microseconds(rng() % 2000));
+      CHECK(rearmed.try_acquire_for(wait_limit));
+      destruction_requested.release();
     }
-    int const calls = counter->load();
-    std::this_thread::sleep_for(std::chrono::microseconds(300));
-    CHECK(counter->load() == calls);                    // No calls after the destructor returned.
+    int const calls = started.load();
+    CHECK(calls >= rearms);
+    CHECK(finished == calls);
+
+    // Wait for the loop to service a deadline past any rearm by the destroyed timer.
+    std::binary_semaphore serviced{0};
+    RawTimer later([&]() { serviced.release(); });
+    later.start(interval);
+    CHECK(serviced.try_acquire_for(wait_limit));
+    CHECK(started == calls);
   }
   std::puts("restart and destroy ok");
 }
@@ -1158,14 +1183,9 @@ void test_release_callback_after_handler_stop()
   std::puts("release callback after handler stop ok");
 }
 
-struct TuiThreadRegistration : ava::tui::TuiFrontEnd
-{
-  // Make the calling thread the TUI thread (TuiFrontEnd::is_tui_thread), like TuiFrontEnd::run does.
-  static void make_calling_thread_the_tui_thread() { s_tui_thread_ = std::this_thread::get_id(); }
-};
-
 int main(int argc, char** argv)
 {
+  std::setvbuf(stdout, nullptr, _IOLBF, 0); // Preserve progress if CTest terminates a hung test.
   Debug(NAMESPACE_DEBUG::init());
   TuiThreadRegistration::make_calling_thread_the_tui_thread();
 

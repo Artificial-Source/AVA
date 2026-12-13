@@ -55,16 +55,11 @@ void TuiTimer::start(Clock::duration interval, bool periodic)
   bool const is_tui_thread = TuiFrontEnd::is_tui_thread();
 #endif
   State current_state = state_.load();
-  if (AI_UNLIKELY(is_terminating(current_state)))
-    return;
   bool const inside_callback = is_inside_callback(current_state);
   // If `start` is called from the callback then this is the TUI thread and is_inside_callback(current_state) will be true.
   ASSERT(!inside_callback || is_tui_thread);
-  bool const must_idle = is_must_idle(current_state);
-  // Paranoia check: can only be MustIdle inside the callback.
-  ASSERT(!must_idle || inside_callback);
 #if CW_DEBUG
-  if (!inside_callback)
+  if (!inside_callback && !is_terminating(current_state))
   {
     // If the timer was default constructed or release_callback was called then pass a callback;
     // use `start(interval, callback, periodic)` the first time the timer is (re)started.
@@ -72,34 +67,30 @@ void TuiTimer::start(Clock::duration interval, bool periodic)
   }
 #endif
   State required_state;
-  if (!must_idle)
+  do
   {
-    do
-    {
+    // Recheck after a failed CAS: a concurrent stop (including destruction) can prohibit rearming this callback.
+    if (AI_UNLIKELY(is_must_idle(current_state) || is_terminating(current_state)))
+      return;
 #if CW_DEBUG
-      // Call stop() first: a timer that is running can not be started again
-      // (unless this is the TUI thread and we're inside the callback, then it is always allowed to call `start`).
-      // If this fails after the `compare_exchange_strong` below returned false, which should only be possible
-      // because `!inside_callback && is_running(current_state)` where some other thread just toggled `is_running` to true:
-      // only one thread at a time is allowed to call `start`; do not call `start` while another thread can do that too.
-      ASSERT(inside_callback || !is_running(current_state));
+    // Call stop() first: a timer that is running can not be started again
+    // (unless this is the TUI thread and we're inside the callback, then it is always allowed to call `start`).
+    // If this fails after the `compare_exchange_strong` below returned false, which should only be possible
+    // because `!inside_callback && is_running(current_state)` where some other thread just toggled `is_running` to true:
+    // only one thread at a time is allowed to call `start`; do not call `start` while another thread can do that too.
+    ASSERT(inside_callback || !is_running(current_state));
 #endif
-      required_state = current_state | State::Running;
-      if (periodic)
-        required_state |= State::Periodic;
-      else
-        required_state &= ~State::Periodic;
-    }
-    while (!state_.compare_exchange_strong(current_state, required_state));
+    required_state = current_state | State::Running;
+    if (periodic)
+      required_state |= State::Periodic;
+    else
+      required_state &= ~State::Periodic;
   }
+  while (!state_.compare_exchange_strong(current_state, required_state));
 
   if (inside_callback)
-  {
-    // The timer is still in the running timers: it is only removed after the callback returned, if it is not running then.
-    // A timer that was stopped while inside the callback (must_idle) is removed then; no need to give it a new interval and expiration point.
-    if (!must_idle)
-      TuiTimeoutHandler::instance().reschedule_running_timer({}, this, interval, now());
-  }
+    // The timer stays in the registry until the callback returns, even if stop wins after the CAS.
+    TuiTimeoutHandler::instance().reschedule_running_timer({}, this, interval, now());
   else
     TuiTimeoutHandler::instance().add_to_running_timers({}, this, interval, now());
 }
