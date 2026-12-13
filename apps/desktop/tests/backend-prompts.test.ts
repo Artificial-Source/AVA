@@ -170,8 +170,14 @@ for (const kind of ['permission', 'question'] as const) {
     h.event(kind, 'resolver-A')
     h.event(kind, 'resolver-B')
     const a = pending(h.backend)!.displayToken
+    const before = h.writes.length
     const first = h.backend.handle(channel, { ...answer, displayToken: a })
+    assert.equal(h.writes.length, before + 1)
     const replyA = h.writes.at(-1)!
+    if (kind === 'permission') {
+      assert.equal(replyA.type, 'permission_reply')
+      assert.equal(replyA.decision, 'allow')
+    }
     assert.equal(replyA.request_id, 'resolver-A')
     assert.equal(replyA.correlation_id, 'backend-correlation')
     assert.equal(replyA.displayToken, undefined, 'display token is IPC-only, not RPC correlation')
@@ -379,8 +385,14 @@ test('permission: wrong decision, correlation, and token make no RPC and keep th
     assert.equal(h.backend.snapshot().lastActionError, null)
   }
   const retry = h.backend.handle(IPC_CHANNELS.replyPermission, { displayToken: token, decision: 'deny' })
-  assert.equal(h.writes.at(-1)!.request_id, 'resolver-A')
-  h.respond(h.writes.at(-1)!)
+  assert.equal(h.writes.length, before + 1)
+  const reply = h.writes.at(-1)!
+  assert.equal(reply.type, 'permission_reply')
+  assert.equal(reply.decision, 'deny')
+  assert.equal(reply.request_id, 'resolver-A')
+  assert.equal(reply.correlation_id, 'backend-correlation')
+  assert.equal(reply.displayToken, undefined, 'display token is IPC-only, not RPC correlation')
+  h.respond(reply)
   assert.deepEqual(await retry, { ok: true })
   assert.equal(h.backend.snapshot().pendingPermission, null)
 })

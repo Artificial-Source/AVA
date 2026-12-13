@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -7,26 +7,30 @@ import { DEV_SERVER_ORIGIN, trustedDevRendererUrl } from '../src/shared/dev-serv
 import { resolveLaunchPaths, validateWorkspaceDirectory } from '../src/shared/launch-config.ts'
 
 test('rejects relative binary and workspace env values', () => {
-  const workspace = mkdtempSync(join(tmpdir(), 'ava-desktop-ws-'))
+  const workspace = process.cwd()
   const relativeBinary = resolveLaunchPaths({
     envBinary: 'build/ava',
     envWorkspace: workspace,
     packageRoot: workspace,
-    cwd: workspace
+    cwd: workspace,
+    requireExistingBinary: false
   })
   assert.equal(relativeBinary.ok, false)
+  assert.match(relativeBinary.error.message, /AVA_DESKTOP_BINARY must be an absolute path/)
   const relativeWorkspace = resolveLaunchPaths({
     envBinary: undefined,
-    envWorkspace: 'relative-ws',
+    envWorkspace: '.',
     packageRoot: workspace,
     cwd: workspace,
     requireExistingBinary: false
   })
   assert.equal(relativeWorkspace.ok, false)
+  assert.match(relativeWorkspace.error.message, /AVA_DESKTOP_WORKSPACE must be an absolute/)
 })
 
-test('accepts absolute existing workspace and executable binary', () => {
+test('accepts absolute existing workspace and executable binary', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ava-desktop-launch-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
   const binary = join(root, 'ava')
   writeFileSync(binary, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
   chmodSync(binary, 0o755)
@@ -45,10 +49,11 @@ test('accepts absolute existing workspace and executable binary', () => {
   }
 })
 
-test('native dialog paths must be absolute existing directories', () => {
+test('native dialog paths must be absolute existing directories', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ava-desktop-dir-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
   assert.equal(validateWorkspaceDirectory(root), null)
-  assert.notEqual(validateWorkspaceDirectory('tmp'), null)
+  assert.match(validateWorkspaceDirectory('.')?.message ?? '', /must be absolute/)
   assert.notEqual(validateWorkspaceDirectory(join(root, 'missing')), null)
 })
 
