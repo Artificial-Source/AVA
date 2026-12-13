@@ -50,6 +50,7 @@ if release:
             raise SystemExit(9)
         time.sleep(0.01)
 pathlib.Path(os.environ["FAKE_CTEST_ARGS"]).write_text(json.dumps(sys.argv[1:]))
+raise SystemExit(int(os.environ.get("FAKE_CTEST_EXIT_CODE", "0")))
 '''
 
 
@@ -117,6 +118,19 @@ class RunnerTests(unittest.TestCase):
                                   environment={**self.env, "CTEST_PARALLEL_LEVEL": "3"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.invocation_args()[3:5], ["--parallel", "3"])
+
+    def test_worker_failure_propagates_and_releases_lock(self):
+        for build in (False, True):
+            with self.subTest(build=build):
+                failed = self.run_wrapper("--jobs", "2", build=build,
+                                          environment={**self.env, "FAKE_CTEST_EXIT_CODE": "37"})
+                self.assertEqual(failed.returncode, 37, failed.stderr)
+                self.assertEqual(self.invocation_args()[-2:], ["--parallel", "2"])
+
+                # A different job count proves a fresh worker ran on the same tree.
+                recovered = self.run_wrapper("--jobs", "3", build=build)
+                self.assertEqual(recovered.returncode, 0, recovered.stderr)
+                self.assertEqual(self.invocation_args()[-2:], ["--parallel", "3"])
 
     def test_invalid_parallelism(self):
         for build in (False, True):
