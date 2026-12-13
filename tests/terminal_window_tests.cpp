@@ -16,7 +16,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -385,12 +384,6 @@ void test_window_pad_cursor_screen_position()
 
   window_pad.generate(false, false, std::numeric_limits<uint32_t>::max());
   expect(!window_pad.cursor_screen_position(), "a rebuilt pad that was not staged again must not have a cursor position on the screen");
-}
-
-// Configure the terminal before the Application initializes the Context used by window tests.
-void prepare_terminal_window_tests(FILE*, FILE*)
-{
-  static_cast<void>(setenv("TERM", "xterm-256color", 1));
 }
 
 void run_terminal_window_tests()

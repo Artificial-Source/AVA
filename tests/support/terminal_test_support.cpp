@@ -143,3 +143,21 @@ void write_KeyboardInputMode_reply(FILE* file, SupportedMode mode)
 
   // No other probes follow.
 }
+
+void prepare_keyboard_test_input(FILE* input, SupportedMode mode)
+{
+  reset_terminal_input_file(input);
+  write_KeyboardInputMode_reply(input, mode);
+  if (std::fseek(input, 0, SEEK_SET) != 0)
+    throw std::system_error(errno, std::generic_category(), "rewind keyboard test replies");
+}
+
+void prepare_xterm_test_input(FILE& input)
+{
+  // Without the palette replies ncurses would consume the keyboard fences
+  // while probing OSC 4. Finish both phases in order, before the first read.
+  write_OSC4_reply(&input, 256);
+  write_KeyboardInputMode_reply(&input, SupportedMode::None);
+  if (std::ferror(&input) || std::fseek(&input, 0, SEEK_SET) != 0)
+    throw std::system_error(errno, std::generic_category(), "preload terminal test replies");
+}

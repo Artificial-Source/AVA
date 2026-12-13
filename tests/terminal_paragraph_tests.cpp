@@ -17,8 +17,6 @@
 #include <array>
 #include <clocale>
 #include <cstddef>
-#include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -361,14 +359,6 @@ void test_paragraph_wrap_compact_clusters()
 }
 
 } // namespace
-
-// Configure and preload the process streams before the Application initializes the paragraph-test Context.
-void prepare_terminal_paragraph_tests(FILE* input, FILE*)
-{
-  static_cast<void>(setenv("TERM", "xterm-256color", 1));
-  write_OSC4_reply(input, 256);
-  std::rewind(input);
-}
 
 void run_terminal_paragraph_tests()
 {

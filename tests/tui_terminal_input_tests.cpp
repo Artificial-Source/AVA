@@ -1540,6 +1540,8 @@ VirtualTerminalResult exercise_virtual_terminal_profile(VirtualTerminalProfile c
   return result;
 }
 
+std::string read_tmpfile_bytes(FILE* file);
+
 // Assert one virtual rendering profile's output without acquiring another ncurses screen.
 void test_ncurses_newterm_smoke_without_real_tty(VirtualTerminalProfile const& profile)
 {
@@ -1554,13 +1556,16 @@ void test_ncurses_newterm_smoke_without_real_tty(VirtualTerminalProfile const& p
   {
     expect(result.checked_builtin_dark_default_screen_bg && result.builtin_dark_stdscr_background_is_default,
            "ncurses smoke test verifies built-in dark stdscr background uses terminal default color on the baseline profile");
+    auto const output = read_tmpfile_bytes(process_terminal_test_output());
+    expect(output.contains("\x1b]4;0;?") && !output.contains(";rgb:"),
+           "an indexed terminal that ignores palette queries still renders without any palette assignments");
   }
 }
 
 }  // namespace
 
 // Configure one virtual terminal profile before the runner initializes the Application-owned Context.
-void prepare_tui_terminal_virtual_smoke_test_case(std::string_view test_case, FILE*, FILE*)
+void prepare_tui_terminal_virtual_smoke_test_case(std::string_view test_case, FILE* input, FILE*)
 {
   auto const profile = virtual_terminal_profile(test_case);
   if (!profile)
@@ -1575,6 +1580,9 @@ void prepare_tui_terminal_virtual_smoke_test_case(std::string_view test_case, FI
   static_cast<void>(setenv("KITTY_WINDOW_ID", profile->kitty_window_id.c_str(), 1));
   static_cast<void>(setenv("WEZTERM_EXECUTABLE", profile->wezterm_exec.c_str(), 1));
   static_cast<void>(setenv("NO_COLOR", profile->no_color ? "1" : "", 1));
+  // Leave one indexed terminal silent to exercise the read-only ncurses fallback.
+  if (test_case != "baseline")
+    prepare_xterm_test_input(*input);
 }
 
 // Run exactly one rendering profile against the runner-initialized Application terminal Context.

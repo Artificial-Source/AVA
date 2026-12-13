@@ -14,8 +14,6 @@
 
 #include <clocale>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -341,12 +339,6 @@ void test_mixed_width_text_span_rendering()
 }
 
 } // namespace
-
-// Configure the terminal before the Application initializes the Context used by rendering tests.
-void prepare_terminal_horizontal_layout_tests(FILE*, FILE*)
-{
-  static_cast<void>(setenv("TERM", "xterm-256color", 1));
-}
 
 // Run deterministic HorizontalLayout width negotiation and terminal-backed mixed-width rendering coverage.
 void run_terminal_horizontal_layout_tests()

@@ -945,7 +945,7 @@ bool test_screen_window_follows_terminal_size()
     return false;
 
   bool passed = true;
-  for (auto const [rows, cols] : {std::pair<std::uint32_t, std::uint32_t>{24, 120}, {20, 100}, {30, 140}})
+  for (auto const& [rows, cols] : {std::pair<std::uint32_t, std::uint32_t>{24, 120}, {20, 100}, {30, 140}})
   {
     std::string const size = std::to_string(rows) + "x" + std::to_string(cols);
     if (rows != terminal_context.rows() || cols != terminal_context.cols())
@@ -1020,7 +1020,7 @@ void test_side_rail_window_next_to_screen_window()
   expect(hidden_by_prompt && restored_after_prompt, "an open prompt hides the side rail and gives its columns to the screen window until it is closed");
 
   // At 141 columns the screen window, then as wide as the terminal, is resized by ncurses itself; at 30 columns the side rail is narrowed too.
-  for (auto const [rows, cols] : {std::pair<std::uint32_t, std::uint32_t>{40, 141}, {40, 30}, {10, 180}, {40, 100}})
+  for (auto const& [rows, cols] : {std::pair<std::uint32_t, std::uint32_t>{40, 141}, {40, 30}, {10, 180}, {40, 100}})
     for (bool const paint_in_between : {true, false})
       for (std::uint32_t const final_cols : {180U, 190U})
       {

@@ -98,9 +98,6 @@ void run_terminal_window_tests();
 void run_tui_window_manager_tests();
 void run_tui_terminal_lifecycle_protocol_tests();
 void run_tui_terminal_mouse_sgr_tests(int master_fd);
-void prepare_terminal_horizontal_layout_tests(FILE*, FILE*);
-void prepare_terminal_paragraph_tests(FILE*, FILE*);
-void prepare_terminal_window_tests(FILE*, FILE*);
 void prepare_terminal_keyboard_input_mode_test_case(std::string_view, FILE*, FILE*);
 void run_terminal_keyboard_input_mode_test_case(std::string_view);
 void prepare_terminal_mouse_input_mode_test_case(std::string_view, FILE*, FILE*);
@@ -247,8 +244,9 @@ constexpr std::array<std::string_view, 5> kPromptCallbackCases{"prompt_audit_rep
 constexpr std::array<std::string_view, 0> kMermaidContractCases{};
 
 // Prepare the same xterm and display defaults as the composer suite before the isolated case initializes ncurses.
-void prepare_tui_composer_rendering_terminal_test_case(std::string_view, FILE*, FILE*)
+void prepare_tui_composer_rendering_terminal_test_case(std::string_view, FILE* input, FILE*)
 {
+  prepare_xterm_test_input(*input);
   static_cast<void>(setenv("TERM", "xterm-256color", 1));
   static_cast<void>(setenv("NO_COLOR", "", 1));
   static_cast<void>(setenv("AVA_TUI_THEME", "", 1));
@@ -547,18 +545,12 @@ void prepare_direct_terminal_suite(std::string_view suite_name, OwnedTestFixture
       static_cast<void>(setenv("TERM_PROGRAM", "", 1));
     }
     fixtures.prepare_terminal_pty_streams();
+    return;
   }
-  else
-    fixtures.prepare_terminal_streams();
 
-  if (suite_name == "tui_composer")
-    static_cast<void>(setenv("TERM", "xterm-256color", 1));
-  else if (suite_name == "terminal_horizontal_layout")
-    prepare_terminal_horizontal_layout_tests(fixtures.input(), fixtures.output());
-  else if (suite_name == "terminal_paragraph")
-    prepare_terminal_paragraph_tests(fixtures.input(), fixtures.output());
-  else if (suite_name == "terminal_window")
-    prepare_terminal_window_tests(fixtures.input(), fixtures.output());
+  fixtures.prepare_terminal_streams();
+  static_cast<void>(setenv("TERM", "xterm-256color", 1));
+  prepare_xterm_test_input(*fixtures.input());
 }
 
 // Run one ava_tests child and fold its result into the parent no-argument or aggregate-suite run.

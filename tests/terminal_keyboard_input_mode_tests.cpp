@@ -84,8 +84,8 @@ void test_scoped_timeout_restores_previous_delay()
 // Replace the contents of `file` with `bytes` and rewind it for Context input.
 void prepare_input(FILE* file, std::string_view bytes)
 {
-  if (!bytes.empty())
-    expect(std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size(), "all simulated keyboard negotiation input must be written");
+  reset_terminal_input_file(file);
+  expect(std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size(), "all simulated keyboard negotiation input must be written");
   std::rewind(file);
 }
 
@@ -118,9 +118,8 @@ void test_kitty_reply_selects_kitty()
   terminal::Context& context = ava::core::Application::instance().terminal_context();
   reset_output_file(output);
 
-  // Context starts its owned KeyboardInputMode, so prepare fresh input only after construction for this separate negotiation.
-  write_KeyboardInputMode_reply(input, SupportedMode::KittyProtocol);
-  std::rewind(input);
+  // Context already consumed its startup replies. This mode negotiates independently.
+  prepare_keyboard_test_input(input, SupportedMode::KittyProtocol);
   terminal::KeyboardInputMode mode;
   mode.start(context);
   mode.stop();
@@ -140,9 +139,7 @@ void test_unsupported_replies_use_modify_other_keys_fallback()
   terminal::Context& context = ava::core::Application::instance().terminal_context();
   reset_output_file(output);
 
-  // Context starts its owned KeyboardInputMode, so prepare fresh input only after construction for this separate negotiation.
-  write_KeyboardInputMode_reply(input, SupportedMode::None);
-  std::rewind(input);
+  prepare_keyboard_test_input(input, SupportedMode::None);
   terminal::KeyboardInputMode mode;
   mode.start(context);
   mode.stop();
@@ -180,9 +177,7 @@ void test_modify_other_keys_reply_is_consumed()
 
   // Check the emitted protocol sequences with a separate negotiation, so that its stop() can be observed as well.
   reset_output_file(output);
-  reset_terminal_input_file(input);
-  write_KeyboardInputMode_reply(input, SupportedMode::ModifyOtherKeys);
-  std::rewind(input);
+  prepare_keyboard_test_input(input, SupportedMode::ModifyOtherKeys);
   terminal::KeyboardInputMode mode;
   mode.start(context);
   mode.stop();
@@ -287,6 +282,8 @@ void test_handoff_preserves_only_unconsumed_input()
   expect(context.try_get_buffered_keyboard_input(&first) && first == L'a', "handoff fixture consumes its first queued character");
   // The handoff stops the Context's KeyboardInputMode and the restore starts it again.
   context.leave_terminal_for_handoff();
+  FILE* input = process_terminal_test_input();
+  prepare_keyboard_test_input(input, SupportedMode::KittyProtocol);
   context.restore_terminal_after_handoff();
   expect(take_buffered_input(context) == "bc", "handoff restart retains unconsumed characters without replaying the consumed prefix");
 }
@@ -303,7 +300,6 @@ void test_handoff_input_follows_queued_input()
   expect(first.kind == InputPollKind::Input && first.input.text == "a", "handoff fixture reads its first queued input");
 
   context.leave_terminal_for_handoff();
-  reset_terminal_input_file(input);
   prepare_input(input, "de" + std::string(kKittyReplies));
   context.restore_terminal_after_handoff();
   queue_buffered_keyboard_input();
@@ -319,7 +315,7 @@ void test_stop_is_idempotent()
   terminal::Context& context = ava::core::Application::instance().terminal_context();
   reset_output_file(output);
 
-  prepare_input(input, {});
+  prepare_keyboard_test_input(input, SupportedMode::None);
   terminal::KeyboardInputMode mode;
   mode.start(context);
   mode.stop();
@@ -339,7 +335,8 @@ void test_destructor_stops_active_mode()
   reset_output_file(output);
 
   {
-    prepare_input(input, {});
+    // Retain a genuinely silent terminal for the timeout and fallback cleanup path.
+    reset_terminal_input_file(input);
     terminal::KeyboardInputMode mode;
     mode.start(context);
   }
@@ -404,6 +401,8 @@ void prepare_terminal_keyboard_input_mode_test_case(std::string_view test_case, 
     bytes.push_back(static_cast<char>(0xa9));
     expect(std::fwrite(bytes.data(), 1, bytes.size(), input) == bytes.size(), "split UTF-8 startup fixture must be written completely");
   }
+  else
+    write_KeyboardInputMode_reply(input, SupportedMode::None);
   std::rewind(input);
 }
 

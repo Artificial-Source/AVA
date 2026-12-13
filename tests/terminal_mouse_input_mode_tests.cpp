@@ -64,6 +64,7 @@ void test_context_balances_handoff_modes()
   terminal::Context& context = ava::core::Application::instance().terminal_context();
   context.apply_cursor_settings({terminal::CursorStyle::Bar, false});
   context.leave_terminal_for_handoff();
+  prepare_keyboard_test_input(process_terminal_test_input(), SupportedMode::None);
   context.restore_terminal_after_handoff();
 }
 
@@ -121,9 +122,10 @@ void verify_context_balances_handoff_modes(FILE* output)
 } // namespace
 
 // Configure the direct-color terminal before the Application initializes its Context.
-void prepare_terminal_mouse_input_mode_test_case(std::string_view, FILE*, FILE*)
+void prepare_terminal_mouse_input_mode_test_case(std::string_view, FILE* input, FILE*)
 {
   static_cast<void>(setenv("TERM", "xterm-direct", 1));
+  prepare_keyboard_test_input(input, SupportedMode::None);
 }
 
 // Exercise the live portion of one isolated mouse lifecycle case.

@@ -31,6 +31,10 @@ void reset_terminal_input_file(FILE* file);
 void write_OSC4_reply(FILE* file, int number_of_colors);
 // Write realistic, phase-ordered Kitty and fallback keyboard negotiation replies without flushing `file`.
 void write_KeyboardInputMode_reply(FILE* file, SupportedMode mode);
+// Replace earlier negotiation bytes and rewind for an independent keyboard exchange.
+void prepare_keyboard_test_input(FILE* input, SupportedMode mode);
+// Preload a complete indexed-color terminal exchange for rendering tests, not protocol tests.
+void prepare_xterm_test_input(FILE& input);
 
 // Return the process-lifetime input stream used by the Application-owned terminal Context.
 FILE* process_terminal_test_input();
