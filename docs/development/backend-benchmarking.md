@@ -63,7 +63,7 @@ On non-Linux hosts, helper timing measurements can still run, but procfs idle pr
 
 M1 extends the M0 harness; it does not reinterpret M0 artifacts. `smoke`, `baseline`, and `stress` still emit `ava.backend-benchmark.v2`, and `ava_benchmark.historical_artifact` validates the historical M0 JSON when present. The additional suites are:
 
-- `process-smoke`: the default registered catastrophic-correctness CTest, with one helper invocation per run;
+- `process-smoke`: the default registered catastrophic-correctness CTest, with one helper invocation per case per run. On Linux the single-run smoke pairs the 1- and 8-record idle checks for each monitor backend in separate processes. The 64-record CPU gates and all `process-baseline` samples still run one at a time;
 - `process-baseline`: opt-in raw distributions suitable for a same-host family migration pair.
 
 They emit `ava.backend-benchmark.v3`. New helper cases emit one `ava.backend-benchmark-helper.v2` object. Every helper observation is retained as `{run, observation, value, metrics, checks}`; observations in one helper invocation remain visibly correlated and are not described as independent repetitions. Primary and numeric metric summaries use median, nearest-rank p95, and maximum.

@@ -98,7 +98,8 @@ if __name__ == "__main__" and len(sys.argv) > 3 and sys.argv[1] == "--owned-proc
 
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import datetime as dt
 import hashlib
 import http.server
@@ -112,7 +113,7 @@ import statistics
 import tempfile
 import threading
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 SCHEMA_VERSION = "ava.backend-benchmark.v2"
 TRUSTED_PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -465,8 +466,59 @@ def measured_result(
     return result
 
 
-def run_process(command: Sequence[str], cwd: Path, environment: dict[str, str], timeout: float) -> tuple[float, subprocess.CompletedProcess[str]]:
-    """Run with bounded output collection and descendant cleanup on every exit.
+_suite_owner_fd: ContextVar[int | None] = ContextVar("suite_owner_fd", default=None)
+
+
+@contextmanager
+def _suite_workspace(prefix: str) -> Iterator[tuple[Path, Path]]:
+    """Compile the hashed harness once, not once per fresh Linux owner."""
+    root = Path(tempfile.mkdtemp(prefix=prefix))
+    try:
+        project = root / "project"
+        project.mkdir()
+        (project / ".git").mkdir()
+        if not sys.platform.startswith("linux"):
+            yield root, project
+            return
+
+        import py_compile
+
+        script = Path(__file__).resolve()
+        script_hash = sha256_file(script)
+        bytecode = root / "owner.pyc"
+        try:
+            py_compile.compile(str(script), cfile=str(bytecode), doraise=True, optimize=0)
+        except py_compile.PyCompileError as error:
+            raise RuntimeError(f"cannot compile benchmark owner: {error}") from error
+
+        # No named cache survives into the measurements. The owner reopens
+        # this read-only input via procfs; its command still gets /dev/null.
+        with bytecode.open("rb") as owner:
+            bytecode.unlink()
+            token = _suite_owner_fd.set(owner.fileno())
+            try:
+                yield root, project
+            finally:
+                _suite_owner_fd.reset(token)
+        if sha256_file(script) != script_hash:
+            raise RuntimeError(f"benchmark script changed during the suite: {script}")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+ProcessResult = tuple[float, subprocess.CompletedProcess[str]]
+
+
+def run_process(command: Sequence[str], cwd: Path, environment: dict[str, str], timeout: float) -> ProcessResult:
+    with _running_process(command, cwd, environment, timeout) as (_, collect):
+        return collect()
+
+
+@contextmanager
+def _running_process(
+    command: Sequence[str], cwd: Path, environment: dict[str, str], timeout: float
+) -> Iterator[tuple[subprocess.Popen[str], Callable[[], ProcessResult]]]:
+    """Launch under ownership and keep it until collection or scope exit.
 
     Linux uses a dedicated subreaper (including descendants calling setsid).
     The reported interval starts inside that owner, excluding its Python startup.
@@ -474,9 +526,13 @@ def run_process(command: Sequence[str], cwd: Path, environment: dict[str, str], 
     before propagating; cleanup grace is deliberately not a measurement sample.
     """
     linux = sys.platform.startswith("linux")
+    owner_fd = _suite_owner_fd.get()
     read_fd, write_fd = os.pipe() if linux else (-1, -1)
-    invocation = ([sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--owned-process", str(write_fd), *command]
-                  if linux else list(command))
+    if linux:
+        program = str(Path(__file__).resolve()) if owner_fd is None else "/proc/self/fd/0"
+        invocation = [sys.executable, "-I", "-S", program, "--owned-process", str(write_fd), *command]
+    else:
+        invocation = list(command)
     previous = {}
     process = None
     started = time.monotonic_ns()
@@ -498,7 +554,7 @@ def run_process(command: Sequence[str], cwd: Path, environment: dict[str, str], 
         # Defer cancellation across launch-to-registration; no child can escape
         # between Popen returning and assignment of its ownership handle.
         process = subprocess.Popen(
-            invocation, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+            invocation, cwd=cwd, env=environment, stdin=subprocess.DEVNULL if owner_fd is None else owner_fd,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             start_new_session=True, pass_fds=(write_fd,) if linux else (),
         )
@@ -508,15 +564,20 @@ def run_process(command: Sequence[str], cwd: Path, environment: dict[str, str], 
         if linux:
             os.close(write_fd)
             write_fd = -1
-        stdout, stderr = process.communicate(timeout=timeout)
-        if linux:
-            payload = os.read(read_fd, 4096)
-            if process.returncode != 0 or not payload:
-                raise RuntimeError(f"benchmark process owner failed ({process.returncode}): {stderr[-2000:]}")
-            elapsed, returncode = json.loads(payload)
-        else:
-            elapsed, returncode = time.monotonic_ns() - started, process.returncode
-        return float(elapsed), subprocess.CompletedProcess(list(command), returncode, stdout, stderr)
+        deadline = time.monotonic() + timeout
+
+        def collect() -> ProcessResult:
+            stdout, stderr = process.communicate(timeout=deadline - time.monotonic())
+            if linux:
+                payload = os.read(read_fd, 4096)
+                if process.returncode != 0 or not payload:
+                    raise RuntimeError(f"benchmark process owner failed ({process.returncode}): {stderr[-2000:]}")
+                elapsed, returncode = json.loads(payload)
+            else:
+                elapsed, returncode = time.monotonic_ns() - started, process.returncode
+            return float(elapsed), subprocess.CompletedProcess(list(command), returncode, stdout, stderr)
+
+        yield process, collect
     finally:
         for number in previous:
             signal.signal(number, signal.SIG_IGN)
@@ -1242,12 +1303,8 @@ def markdown_report(document: dict[str, Any]) -> str:
 
 def execute(args: argparse.Namespace) -> dict[str, Any]:
     repository = Path(__file__).resolve().parents[1]
-    root = Path(tempfile.mkdtemp(prefix="ava-backend-benchmark-"))
-    project = root / "project"
-    project.mkdir()
-    (project / ".git").mkdir()
     results: list[dict[str, Any]] = []
-    try:
+    with _suite_workspace("ava-backend-benchmark-") as (root, project):
         warm_startup = run_startup(args, root, project)
         results.append(
             unsupported(
@@ -1440,8 +1497,6 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
         document["checks"] = smoke_checks(results) if args.suite == "smoke" else []
         validate_document(document)
         return document
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
 
 
 PROCESS_RESULT_SPECS: dict[str, dict[str, Any]] = {
@@ -1662,6 +1717,17 @@ def _helper_fixture_arguments(args: argparse.Namespace) -> list[str]:
     return arguments
 
 
+def _helper_invocation(
+    args: argparse.Namespace, root: Path, result_id: str, extra: Sequence[str],
+    driver_commands: list[dict[str, Any]], run_index: int,
+) -> tuple[list[str], dict[str, str]]:
+    home = root / f"process-helper-{result_id}-{run_index}"
+    prepare_home(home)
+    command = [str(args.benchmark_helper), "--case", PROCESS_RESULT_SPECS[result_id]["case"], *extra, *_helper_fixture_arguments(args)]
+    driver_commands.append({"result_id": result_id, "run": run_index + 1, "command": command})
+    return command, isolated_environment(home)
+
+
 def run_process_helper(
     args: argparse.Namespace,
     root: Path,
@@ -1672,16 +1738,21 @@ def run_process_helper(
 ) -> dict[str, Any]:
     if args.benchmark_helper is None:
         return process_unsupported_result(result_id, "fixture_unavailable")
+
+    def executions() -> Iterator[ProcessResult]:
+        for run_index in range(args.runs):
+            command, env = _helper_invocation(args, root, result_id, extra, driver_commands, run_index)
+            yield run_process(command, project, env, 30.0)
+
+    return _helper_result(result_id, args.runs, executions())
+
+
+def _helper_result(result_id: str, runs: int, executions: Iterable[ProcessResult]) -> dict[str, Any]:
     spec = PROCESS_RESULT_SPECS[result_id]
     benchmark_case = spec["case"]
-    command = [str(args.benchmark_helper), "--case", benchmark_case, *extra, *_helper_fixture_arguments(args)]
     samples: list[dict[str, Any]] = []
     metadata: dict[str, Any] = {}
-    for run_index in range(args.runs):
-        home = root / f"process-helper-{result_id}-{run_index}"
-        prepare_home(home)
-        driver_commands.append({"result_id": result_id, "run": run_index + 1, "command": list(command)})
-        wall_ns, completed = run_process(command, project, isolated_environment(home), 30.0)
+    for run_index, (wall_ns, completed) in enumerate(executions):
         if completed.returncode != 0:
             raise RuntimeError(f"benchmark helper {result_id} failed with status {completed.returncode}")
         try:
@@ -1718,7 +1789,56 @@ def run_process_helper(
             )
     if not samples:
         raise RuntimeError(f"benchmark helper {result_id} produced no observations")
-    return process_measured_result(result_id, samples, args.runs, metadata)
+    return process_measured_result(result_id, samples, runs, metadata)
+
+
+def _monitor_pair(
+    project: Path, invocations: Sequence[tuple[str, list[str], dict[str, str]]]
+) -> list[dict[str, Any]]:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    # The main thread owns both signal handlers and subprocess lifetimes.
+    # Drain each child's pipes immediately, even if its peer stalls or fails.
+    with ExitStack() as owners:
+        running = {}
+        results = {}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                pending = {}
+                for result_id, command, env in invocations:
+                    process, collect = owners.enter_context(_running_process(command, project, env, 30.0))
+                    running[result_id] = process
+                    pending[pool.submit(collect)] = result_id
+                for future in as_completed(pending):
+                    result_id = pending[future]
+                    results[result_id] = _helper_result(result_id, 1, (future.result(),))
+            finally:
+                # Signal every unfinished owner before joining either worker.
+                # ExitStack then applies the normal per-owner cleanup deadline.
+                for process in running.values():
+                    if process.poll() is None:
+                        process.terminate()
+    return [results[result_id] for result_id in running]
+
+
+def _monitor_results(
+    args: argparse.Namespace, root: Path, project: Path, backend: str, options: Sequence[str],
+    driver_commands: list[dict[str, Any]],
+) -> Iterator[dict[str, Any]]:
+    prefix = f"monitor_idle_{backend}_"
+    # The small smoke cases use separate process CPU clocks, homes and Linux
+    # subreapers. Never overlap the 64-record CPU gate or any baseline sample.
+    paired = args.suite == "process-smoke" and args.runs == 1 and args.benchmark_helper is not None and sys.platform.startswith("linux")
+    if paired:
+        invocations = []
+        for records in (1, 8):
+            result_id = f"{prefix}{records}"
+            extra = ["--records", str(records), *options]
+            command, env = _helper_invocation(args, root, result_id, extra, driver_commands, 0)
+            invocations.append((result_id, command, env))
+        yield from _monitor_pair(project, invocations)
+    for records in ((64,) if paired else (1, 8, 64)):
+        yield run_process_helper(args, root, project, f"{prefix}{records}", ["--records", str(records), *options], driver_commands)
 
 
 class _FixedLoopbackHandler(http.server.BaseHTTPRequestHandler):
@@ -2518,13 +2638,9 @@ def process_smoke_checks(results: Sequence[dict[str, Any]], capabilities: dict[s
 def execute_process(args: argparse.Namespace) -> dict[str, Any]:
     harness_repository = Path(__file__).resolve().parents[1]
     measured_source_root = args.measured_source_root
-    root = Path(tempfile.mkdtemp(prefix="ava-process-benchmark-"))
-    project = root / "project"
-    project.mkdir()
-    (project / ".git").mkdir()
     driver_commands: list[dict[str, Any]] = []
-    started_at = dt.datetime.now(dt.timezone.utc).isoformat()
-    try:
+    with _suite_workspace("ava-process-benchmark-") as (root, project):
+        started_at = dt.datetime.now(dt.timezone.utc).isoformat()
         try:
             load_start = os.getloadavg()
         except OSError:
@@ -2578,17 +2694,7 @@ def execute_process(args: argparse.Namespace) -> dict[str, Any]:
         )
         hold_milliseconds = 500 if args.suite == "process-smoke" else 2000
         for backend in ("pidfd", "posix_fallback"):
-            for records in (1, 8, 64):
-                results.append(
-                    run_process_helper(
-                        args,
-                        root,
-                        project,
-                        f"monitor_idle_{backend}_{records}",
-                        ["--records", str(records), "--hold-ms", str(hold_milliseconds), *common],
-                        driver_commands,
-                    )
-                )
+            results.extend(_monitor_results(args, root, project, backend, ["--hold-ms", str(hold_milliseconds), *common], driver_commands))
         with FixedLoopbackFixture(poll_interval=0.02 if args.suite == "process-smoke" else 0.5) as loopback:
             results.append(
                 run_process_helper(
@@ -2659,8 +2765,6 @@ def execute_process(args: argparse.Namespace) -> dict[str, Any]:
         document["checks"] = process_smoke_checks(results, capabilities) if args.suite == "process-smoke" else []
         validate_process_document(document)
         return document
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
 
 
 def _statistics_equal(actual: Any, expected: Any) -> bool:

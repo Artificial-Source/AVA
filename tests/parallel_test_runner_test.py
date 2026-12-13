@@ -284,7 +284,9 @@ def main() -> int:
     cases.extend(("test_signal_retains_fail_closed_lock", boundary) for boundary in ("spawn", "ready", "descendant"))
     suite = unittest.TestSuite(unittest.FunctionTestCase(lambda n=name, i=injection: run_case(n, i),
                               description=f"{name}/{injection or 'normal'}") for name, injection in cases)
-    return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
+    # Reuse the owner's compiled program, not its process or any case state.
+    with owner._suite_workspace("ava-runner-owner-"):
+        return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
 
 
 if __name__ == "__main__":

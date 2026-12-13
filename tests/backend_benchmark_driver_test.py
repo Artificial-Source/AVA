@@ -741,6 +741,33 @@ class OwnedProcessTests(unittest.TestCase):
     def test_success_reaps_unfinished_descendant(self) -> None:
         self.run_owned_fixture("normal")
 
+    def test_failed_monitor_collection_reaps_both_owners(self) -> None:
+        module = harness.load_module(SCRIPT_PATH)
+        with module._suite_workspace("ava-bench-pair-") as (root, project):
+            marker = root / "other-pid"
+            waiting = (
+                "import os, pathlib, signal, sys, time\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "marker = pathlib.Path(sys.argv[1])\n"
+                "staged = marker.with_suffix('.tmp')\n"
+                "staged.write_text(str(os.getpid()))\n"
+                "staged.replace(marker)\n"
+                "time.sleep(60)\n"
+            )
+            failed = (
+                "import pathlib, sys, time\n"
+                "while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.005)\n"
+                # More than a pipeful: the second result must be drained first.
+                "print('x' * 1048576)\n"
+            )
+            invocations = [
+                (f"monitor_idle_pidfd_{size}", [sys.executable, "-c", program, str(marker)], os.environ.copy())
+                for size, program in ((1, waiting), (8, failed))
+            ]
+            with self.assertRaisesRegex(RuntimeError, "monitor_idle_pidfd_8 emitted malformed"):
+                module._monitor_pair(project, invocations)
+            with self.assertRaises(ProcessLookupError, msg="the other monitor survived its peer's failure"):
+                os.kill(int(marker.read_text()), 0)
 
 def main() -> int:
     live = "--live-git-tests" in sys.argv
