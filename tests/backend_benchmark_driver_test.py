@@ -843,9 +843,29 @@ class OwnedProcessTests(unittest.TestCase):
                     ("monitor_idle_pidfd_1", "monitor_idle_pidfd_8", "monitor_idle_posix_fallback_1"), markers
                 )
             ]
+            # The first three owners stay live. The fourth must free a slot
+            # for the failing invocation without waiting for its siblings.
+            finished = json.dumps({
+                "helper_schema_version": module.PROCESS_HELPER_SCHEMA_VERSION,
+                "case": "process-natural-exit", "status": "measured",
+                "primary_metric": "settlement_ns", "unit": "ns", "case_metrics": {},
+                "observations": [{"ordinal": 1, "value": 1, "metrics": {}, "checks": {"expected_reason": True}}],
+            })
+            invocations.append((
+                "supervisor_natural_exit_settlement",
+                [sys.executable, "-c", "import sys; print(sys.argv[1])", finished],
+                os.environ.copy(),
+            ))
             invocations.append(("monitor_idle_posix_fallback_8", [sys.executable, "-c", failed, *map(str, markers)], os.environ.copy()))
-            with self.assertRaisesRegex(RuntimeError, "monitor_idle_posix_fallback_8 emitted malformed"):
-                module._smoke_batch(project, invocations)
+            queued = str(root / "queued")
+            invocations.append(("supervisor_first_spawn_commit", [sys.executable, "-c", waiting, queued], os.environ.copy()))
+            # Observe actual launches: checking for a missing marker alone
+            # would miss an owner killed before its child publishes readiness.
+            with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launches:
+                with self.assertRaisesRegex(RuntimeError, "monitor_idle_posix_fallback_8 emitted malformed"):
+                    module._smoke_batch(project, invocations)
+            self.assertFalse(any(queued in call.args[0] for call in launches.call_args_list),
+                             "queued work started while four helpers were busy or after collection failed")
             for marker in markers:
                 with self.assertRaises(ProcessLookupError, msg="a monitor survived its peer's failure"):
                     os.kill(int(marker.read_text()), 0)

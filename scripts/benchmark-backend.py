@@ -1796,23 +1796,32 @@ def _helper_result(result_id: str, runs: int, executions: Iterable[ProcessResult
 def _smoke_batch(
     project: Path, invocations: Sequence[tuple[str, list[str], dict[str, str]]]
 ) -> list[dict[str, Any]]:
-    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
-    # The main thread owns both signal handlers and subprocess lifetimes.
-    # Drain every child's pipes immediately, even if a peer stalls or fails.
+    # Bound launches, not just readers: every live owner needs a thread
+    # draining its pipes. Only the main thread manages signal handlers.
+    limit = 4
     with ExitStack() as owners:
         running = {}
         results = {}
-        with ThreadPoolExecutor(max_workers=len(invocations)) as pool:
+        pending = {}
+
+        def collect_ready() -> None:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                key = pending.pop(future)
+                results[key] = _helper_result(key, 1, (future.result(),))
+
+        with ThreadPoolExecutor(max_workers=limit) as pool:
             try:
-                pending = {}
                 for result_id, command, env in invocations:
+                    if len(pending) == limit:
+                        collect_ready()
                     process, collect = owners.enter_context(_running_process(command, project, env, 30.0))
                     running[result_id] = process
                     pending[pool.submit(collect)] = result_id
-                for future in as_completed(pending):
-                    result_id = pending[future]
-                    results[result_id] = _helper_result(result_id, 1, (future.result(),))
+                while pending:
+                    collect_ready()
             finally:
                 # Signal every unfinished owner before joining any worker.
                 # ExitStack then applies the normal per-owner cleanup deadline.
@@ -2731,53 +2740,49 @@ def execute_process(args: argparse.Namespace) -> dict[str, Any]:
                 for key, extra in cases:
                     results.append(run_process_helper(args, root, project, key, extra, driver_commands))
 
-        group(
+        spawn = (
             ("supervisor_idle_scope_startup", common),
             ("supervisor_first_spawn_commit", common),
             ("supervisor_warm_sequential_spawn_commit", ["--iterations", str(sequential_iterations), *common]),
-        )
-        group(
             ("supervisor_concurrent_records_1", ["--records", "1", *common]),
             ("supervisor_concurrent_records_8", ["--records", "8", *common]),
         )
-        group(("supervisor_concurrent_records_64", ["--records", "64", *common]))
-        group(
+        concurrent = ("supervisor_concurrent_records_64", ["--records", "64", *common])
+        settlement = (
             ("supervisor_natural_exit_settlement", common),
             ("supervisor_leader_first_descendant_cleanup", common),
             ("supervisor_term_refusal_escalation", common),
         )
-        group(("supervisor_shared_budget_shutdown_64", ["--records", "64", *common]))
-
-        def monitor(backend: str, records: int) -> tuple[str, list[str]]:
-            return f"monitor_idle_{backend}_{records}", ["--records", str(records), "--hold-ms", str(hold_milliseconds), *common]
-
-        # The 64-record cases gate CPU use. Run each alone, never alongside
-        # another monitor, even during its fallback stabilization period.
-        backends = ("pidfd", "posix_fallback")
-        if parallel_smoke:
-            group(*(monitor(backend, count) for backend in backends for count in (1, 8)))
-            for backend in backends:
-                group(monitor(backend, 64))
-        else:
-            for backend in backends:
-                group(*(monitor(backend, count) for count in (1, 8, 64)))
-        with FixedLoopbackFixture(poll_interval=0.02 if args.suite == "process-smoke" else 0.5) as loopback:
-            results.append(
-                run_process_helper(
-                    args,
-                    root,
-                    project,
-                    "family_curl_lifecycle",
-                    ["--loopback-port", str(loopback.port)],
-                    driver_commands,
-                )
-            )
-        group(
+        shutdown = ("supervisor_shared_budget_shutdown_64", ["--records", "64", *common])
+        families = (
             ("family_plugin_lifecycle", []),
             ("family_mcp_lifecycle", []),
             ("family_lsp_lifecycle", []),
             ("family_bash_lifecycle", []),
         )
+
+        def monitor(backend: str, records: int) -> tuple[str, list[str]]:
+            return f"monitor_idle_{backend}_{records}", ["--records", str(records), "--hold-ms", str(hold_milliseconds), *common]
+
+        backends = ("pidfd", "posix_fallback")
+        if parallel_smoke:
+            # Refill the two pidfd slots with short probes while the fallback
+            # monitors reach their real one-second backoff and finish the hold.
+            small = [monitor(backend, count) for backend in backends for count in (1, 8)]
+            with FixedLoopbackFixture(poll_interval=0.02) as loopback:
+                curl = ("family_curl_lifecycle", ["--loopback-port", str(loopback.port)])
+                group(*small, *settlement, *spawn, curl, *families)
+            # No overlap for any 64-record case, including stabilization.
+            for case in (concurrent, shutdown, *(monitor(backend, 64) for backend in backends)):
+                group(case)
+        else:
+            # Baselines and repeated runs keep the original serial order.
+            group(*spawn, concurrent, *settlement, shutdown)
+            for backend in backends:
+                group(*(monitor(backend, count) for count in (1, 8, 64)))
+            with FixedLoopbackFixture(poll_interval=0.02 if args.suite == "process-smoke" else 0.5) as loopback:
+                group(("family_curl_lifecycle", ["--loopback-port", str(loopback.port)]))
+            group(*families)
 
         # Preserve the launch order in provenance, not the schema's display order.
         run_order = [result["id"] for result in results]
