@@ -416,7 +416,6 @@ void observe_status(Record& record, siginfo_t const& information) noexcept;
 [[nodiscard]] bool observe_member(pid_t process, bool& observed, Record& record, bool leader, bool detect_stops = true) noexcept;
 [[nodiscard]] bool reap_member(pid_t process, bool observed, bool& reaped, Record& record) noexcept;
 [[nodiscard]] bool signal_verified_group(Record& record, int signal_number) noexcept;
-[[nodiscard]] std::optional<bool> verified_group_has_live_member(pid_t group) noexcept;
 [[nodiscard]] ava::core::Result<std::shared_ptr<MonitorWake>> make_monitor_wake(std::shared_ptr<MonitorTelemetry> const& telemetry);
 void signal_monitor_wake(std::shared_ptr<MonitorWake> const& wake) noexcept;
 void drain_monitor_wake(std::shared_ptr<MonitorWake> const& wake) noexcept;

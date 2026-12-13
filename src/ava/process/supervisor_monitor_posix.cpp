@@ -11,6 +11,7 @@
 #include <exception>
 #include <memory>
 #include <optional>
+#include <span>
 #include <thread>
 #include <utility>
 #if !defined(_WIN32)
@@ -253,28 +254,16 @@ enum class GroupObservation
   Unknown,
 };
 
-GroupObservation observe_group_locked(SupervisorState& state, Record& record) noexcept
+struct GroupProbe
 {
-  state.monitor_telemetry->group_observations.fetch_add(1, std::memory_order_relaxed);
-  auto const live = verified_group_has_live_member(record.leader);
-  if (!live)
-  {
-    record.cleanup_failed = true;
-    record.quiet_group_observations = 0;
-    return GroupObservation::Unknown;
-  }
-  if (*live)
-  {
-    record.quiet_group_observations = 0;
-    return GroupObservation::Live;
-  }
-  if (record.quiet_group_observations < 2)
-  {
-    ++record.quiet_group_observations;
-    state.monitor_telemetry->quiet_group_proofs.fetch_add(1, std::memory_order_relaxed);
-  }
-  return GroupObservation::Quiet;
-}
+  Record* record;
+  bool first;
+  GroupObservation observation;
+
+  AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
+};
+
+void observe_groups(std::span<GroupProbe> probes) noexcept;
 
 bool finalize_after_quiet_locked(SupervisorState& state, Record& record) noexcept
 {
@@ -291,29 +280,6 @@ bool finalize_after_quiet_locked(SupervisorState& state, Record& record) noexcep
 void schedule_group_observation(Record& record, Clock::time_point now) noexcept
 {
   record.group_observation_due = now + kPostKillObservation;
-}
-
-void process_natural_group_observation_locked(SupervisorState& state, Record& record, Clock::time_point now) noexcept
-{
-  record.group_observation_due.reset();
-  auto const observation = observe_group_locked(state, record);
-  if (observation == GroupObservation::Quiet)
-  {
-    if (!finalize_after_quiet_locked(state, record))
-      schedule_group_observation(record, now);
-    return;
-  }
-  begin_stop_locked(record, now);
-}
-
-void process_post_kill_group_observation_locked(SupervisorState& state, Record& record, Clock::time_point now) noexcept
-{
-  record.group_observation_due.reset();
-  exact_probe_direct_children_locked(state, record, now);
-  auto const observation = observe_group_locked(state, record);
-  if (observation == GroupObservation::Quiet && finalize_after_quiet_locked(state, record))
-    return;
-  schedule_group_observation(record, now);
 }
 
 void process_exact_probes_locked(SupervisorState& state, Record& record, Clock::time_point now) noexcept
@@ -346,16 +312,34 @@ void process_exact_probes_locked(SupervisorState& state, Record& record, Clock::
   }
 }
 
-void process_record_locked(SupervisorState& state, Record& record, Clock::time_point now) noexcept
+void advance_stop_locked(Record& record, Clock::time_point now) noexcept
+{
+  if (record.reason && !record.stop_deadline)
+    static_cast<void>(set_earlier_stop_deadline_locked(record, now + kDefaultCleanupBudget));
+  bool const natural_awaiting_quiet = record.reason == TerminationReasonV1::NaturalExit && !record.term_sent && record.quiet_group_observations > 0;
+  if (record.reason && !natural_awaiting_quiet)
+    begin_stop_locked(record, now);
+
+  if (record.kill_due && now >= *record.kill_due && !record.kill_sent)
+  {
+    static_cast<void>(signal_verified_group(record, SIGKILL));
+    record.kill_sent = true;
+    record.post_kill_group_observation_started = true;
+    record.quiet_group_observations = 0;
+    schedule_group_observation(record, now);
+  }
+}
+
+std::optional<GroupProbe> prepare_record_locked(SupervisorState& state, Record& record, Clock::time_point now) noexcept
 {
   if (record.state == ProcessStateV1::Finished)
-    return;
+    return std::nullopt;
   if (!record.registered)
   {
     bool const was_reserved = record.state == ProcessStateV1::Reserved;
     if (commit_due_execution_deadline_locked(record, now) && was_reserved)
       finalize_locked(state, record, CleanupStateV1::NotRequired);
-    return;
+    return std::nullopt;
   }
 
   // Exact readiness is authoritative and is serviced before a deadline at the
@@ -391,39 +375,18 @@ void process_record_locked(SupervisorState& state, Record& record, Clock::time_p
       !record.post_kill_group_observation_started)
   {
     record.pre_kill_group_observation_started = true;
-    process_natural_group_observation_locked(state, record, now);
-    if (record.state == ProcessStateV1::Finished)
-      return;
+    return GroupProbe{&record, true, GroupObservation::Unknown};
   }
 
-  if (record.reason && !record.stop_deadline)
-    static_cast<void>(set_earlier_stop_deadline_locked(record, now + kDefaultCleanupBudget));
-  bool const natural_awaiting_quiet = record.reason == TerminationReasonV1::NaturalExit && !record.term_sent && record.quiet_group_observations > 0;
-  if (record.reason && !natural_awaiting_quiet)
-    begin_stop_locked(record, now);
+  advance_stop_locked(record, now);
+  if (!record.group_observation_due || now < *record.group_observation_due)
+    return std::nullopt;
+  exact_probe_direct_children_locked(state, record, now);
+  return GroupProbe{&record, false, GroupObservation::Unknown};
+}
 
-  if (record.kill_due && now >= *record.kill_due && !record.kill_sent)
-  {
-    static_cast<void>(signal_verified_group(record, SIGKILL));
-    record.kill_sent = true;
-    record.post_kill_group_observation_started = true;
-    record.quiet_group_observations = 0;
-    schedule_group_observation(record, now);
-  }
-
-  if (record.group_observation_due && now >= *record.group_observation_due)
-  {
-    if (record.post_kill_group_observation_started)
-      process_post_kill_group_observation_locked(state, record, now);
-    else
-    {
-      exact_probe_direct_children_locked(state, record, now);
-      process_natural_group_observation_locked(state, record, now);
-    }
-    if (record.state == ProcessStateV1::Finished)
-      return;
-  }
-
+void apply_stop_deadline_locked(SupervisorState& state, Record& record, Clock::time_point now) noexcept
+{
   if (record.stop_deadline && now >= *record.stop_deadline)
   {
     if (!record.kill_sent)
@@ -442,6 +405,64 @@ void process_record_locked(SupervisorState& state, Record& record, Clock::time_p
     bool const reaped = record.leader_reaped && (record.sentinel <= 1 || record.sentinel_reaped);
     finalize_locked(state, record, reaped && !record.cleanup_failed ? CleanupStateV1::Complete : CleanupStateV1::Incomplete);
   }
+}
+
+void complete_group_probe_locked(SupervisorState& state, GroupProbe const& probe, Clock::time_point now) noexcept
+{
+  auto& record = *probe.record;
+  record.group_observation_due.reset();
+  if (probe.observation == GroupObservation::Quiet)
+  {
+    if (record.quiet_group_observations < 2)
+    {
+      ++record.quiet_group_observations;
+      state.monitor_telemetry->quiet_group_proofs.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (finalize_after_quiet_locked(state, record))
+      return;
+    schedule_group_observation(record, now);
+  }
+  else
+  {
+    if (probe.observation == GroupObservation::Unknown)
+      record.cleanup_failed = true;
+    record.quiet_group_observations = 0;
+    if (record.post_kill_group_observation_started)
+      schedule_group_observation(record, now);
+    else
+      begin_stop_locked(record, now);
+  }
+  // A newly exited leader gets its first descendant check before escalation.
+  // For a scheduled observation we already advanced TERM/KILL before the scan.
+  if (probe.first)
+    advance_stop_locked(record, now);
+  apply_stop_deadline_locked(state, record, now);
+}
+
+void process_records_locked(SupervisorState& state, Clock::time_point now) noexcept
+{
+  // Each live record can request at most one observation this turn. Collect
+  // only after the exact child probes, while the lock pins each group leader.
+  std::array<GroupProbe, kMaxLiveProcessRecordsV1> pending;
+  std::size_t count = 0;
+  for (auto& [identity, record] : state.records)
+  {
+    static_cast<void>(identity);
+    if (auto probe = prepare_record_locked(state, *record, now))
+      pending[count++] = *probe;
+    else if (record->registered && record->state != ProcessStateV1::Finished)
+      apply_stop_deadline_locked(state, *record, now);
+  }
+  if (count == 0)
+    return;
+
+  auto probes = std::span(pending).first(count);
+  state.monitor_telemetry->group_observations.fetch_add(count, std::memory_order_relaxed);
+  observe_groups(probes);
+  // Time spent walking other groups must not consume a newly sent TERM's
+  // grace. The original absolute stop deadline still caps that grace.
+  for (auto const& probe : probes)
+    complete_group_probe_locked(state, probe, Clock::now());
 }
 
 void degrade_all_watches_locked(SupervisorState& state, Clock::time_point now) noexcept
@@ -714,22 +735,27 @@ bool signal_verified_group(Record& record, int signal_number) noexcept
   return false;
 }
 
-std::optional<bool> verified_group_has_live_member(pid_t group) noexcept
+namespace {
+
+// A live member proves just its own group live. Only a complete walk proves
+// absence; a failed walk leaves every unresolved group unknown. Nothing from
+// this walk survives to satisfy the second, separately scheduled proof.
+void observe_groups(std::span<GroupProbe> probes) noexcept
 {
 #if defined(__linux__)
   int const proc_descriptor = ::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK);
   if (proc_descriptor < 0)
-    return std::nullopt;
+    return;
   DIR* directory = ::fdopendir(proc_descriptor);
   if (directory == nullptr)
   {
     static_cast<void>(::close(proc_descriptor));
-    return std::nullopt;
+    return;
   }
 
-  bool live = false;
+  std::size_t unresolved = probes.size();
   bool failed = false;
-  while (true)
+  while (unresolved != 0)
   {
     errno = 0;
     dirent* entry = ::readdir(directory);
@@ -806,20 +832,29 @@ std::optional<bool> verified_group_has_live_member(pid_t group) noexcept
       failed = true;
       break;
     }
-    if (process_group == group && process_state != 'Z' && process_state != 'X' && process_state != 'x')
+    if (process_state == 'Z' || process_state == 'X' || process_state == 'x')
+      continue;
+    for (auto& probe : probes)
     {
-      live = true;
-      break;
+      if (probe.record->leader == process_group && probe.observation == GroupObservation::Unknown)
+      {
+        probe.observation = GroupObservation::Live;
+        --unresolved;
+        break;
+      }
     }
   }
-  if (::closedir(directory) != 0 && !live)
-    failed = true;
-  return live ? std::optional<bool>(true) : (failed ? std::nullopt : std::optional<bool>(false));
+  if (::closedir(directory) != 0 || failed)
+    return;
+  for (auto& probe : probes)
+    if (probe.observation == GroupObservation::Unknown)
+      probe.observation = GroupObservation::Quiet;
 #else
-  static_cast<void>(group);
-  return std::nullopt;
+  static_cast<void>(probes);
 #endif
 }
+
+}  // namespace
 
 void register_record_members_locked(SupervisorState& state, Record& record, Clock::time_point now) noexcept
 {
@@ -902,11 +937,7 @@ void monitor_main(std::shared_ptr<SupervisorState> state) noexcept
       auto const now = Clock::now();
       if (have_completed_poll)
         apply_poll_events_locked(*state, completed, now);
-      for (auto& [identity, record] : state->records)
-      {
-        static_cast<void>(identity);
-        process_record_locked(*state, *record, now);
-      }
+      process_records_locked(*state, now);
       state->monitor_telemetry->monitor_cycles.fetch_add(1, std::memory_order_relaxed);
       stop = state->stop_monitor;
       if (!stop)

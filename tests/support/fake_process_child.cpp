@@ -315,7 +315,7 @@ int main(int argc, char** argv)
       return 3;
     wait_forever();
   }
-  if (mode == "leader-exits-first")
+  if (mode == "leader-exits-first" || mode == "gated-leader-exits-first")
   {
     int readiness_pipe[2];
     if (::pipe(readiness_pipe) != 0)
@@ -343,6 +343,8 @@ int main(int argc, char** argv)
     static_cast<void>(::close(readiness_pipe[1]));
     bool const descendant_ready = read_control_byte(readiness_pipe[0]);
     static_cast<void>(::close(readiness_pipe[0]));
+    if (mode == "gated-leader-exits-first" && !read_control_byte(control_fd))
+      return 3;
     if (!descendant_ready || !write_text(status_fd, "LEADER_EXITING\n"))
       return 3;
     return 0;

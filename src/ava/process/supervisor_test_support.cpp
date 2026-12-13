@@ -9,6 +9,9 @@
 #include <memory>
 #include <mutex>
 #include <utility>
+#if !defined(_WIN32)
+#include <poll.h>
+#endif
 
 namespace ava::process::testing {
 namespace {
@@ -218,6 +221,32 @@ ProcessMonitorSnapshot SupervisorTestAccess::monitor_snapshot(Supervisor const& 
   result.monitor_joined = state->monitor_joined;
 #endif
   return result;
+}
+
+bool SupervisorTestAccess::all_leader_watches_ready(Supervisor const& supervisor) noexcept
+{
+#if defined(_WIN32)
+  static_cast<void>(supervisor);
+  return false;
+#else
+  auto const state = supervisor.implementation_->state;
+  std::lock_guard lock(state->mutex);
+  if (state->live_records == 0)
+    return false;
+  for (auto const& [identity, record] : state->records)
+  {
+    static_cast<void>(identity);
+    if (record->state == ProcessStateV1::Finished)
+      continue;
+    auto const& watch = record->leader_monitor.watch;
+    if (!watch)
+      return false;
+    pollfd descriptor{.fd = watch->descriptor.get(), .events = POLLIN, .revents = 0};
+    if (::poll(&descriptor, 1, 0) != 1 || !(descriptor.revents & POLLIN))
+      return false;
+  }
+  return true;
+#endif
 }
 
 std::uint64_t SupervisorTestAccess::monitor_cycle(Supervisor const& supervisor) noexcept

@@ -105,6 +105,8 @@ class SupervisorTestAccess final
 
   [[nodiscard]] static bool set_monitor_backend_mode(Supervisor& supervisor, ProcessMonitorBackendMode mode) noexcept;
   [[nodiscard]] static ProcessMonitorSnapshot monitor_snapshot(Supervisor const& supervisor);
+  // Non-consuming readiness barrier for tests holding the monitor before poll.
+  [[nodiscard]] static bool all_leader_watches_ready(Supervisor const& supervisor) noexcept;
   [[nodiscard]] static std::uint64_t monitor_cycle(Supervisor const& supervisor) noexcept;
   [[nodiscard]] static std::uint64_t pulse_monitor(Supervisor& supervisor) noexcept;
   [[nodiscard]] static bool wait_for_monitor_cycle(Supervisor& supervisor, std::uint64_t previous_cycle, ProcessDeadline deadline) noexcept;

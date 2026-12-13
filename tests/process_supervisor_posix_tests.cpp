@@ -694,6 +694,61 @@ void test_term_kill_first_reason_and_leader_first_cleanup()
          "natural leader exit retains exact identity, kills a TERM-ignoring same-group descendant, then reaps the leader");
 }
 
+void test_mixed_natural_exit_groups()
+{
+  using ava::process::testing::SupervisorTestAccess;
+  auto application = application_owner();
+  ava::process::Supervisor supervisor;
+  SupervisorFallback fallback(supervisor);
+  auto quiet =
+      spawn_fake(supervisor, operation_owner(application), ava::process::ProcessRoleV1::Plugin, fake_spec("input-gate", ava::process::StreamModeV1::Capture));
+  if (!ava::tests::require(quiet && quiet->standard_input && quiet->standard_output, "mixed group quiet fixture launches"))
+    return;
+
+  auto tree =
+      spawn_fake(supervisor, operation_owner(application), ava::process::ProcessRoleV1::Plugin,
+                 fake_spec("gated-leader-exits-first", ava::process::StreamModeV1::Capture), {.termination_grace = 50ms, .execution_deadline = std::nullopt});
+  std::string messages;
+  if (!ava::tests::require(tree && tree->standard_input && tree->standard_output &&
+                               ava::tests::read_until(*tree->standard_output, messages, "DESCENDANT_READY\n", ava::tests::now_plus_seconds(2s)),
+                           "mixed group descendant is ready before either leader exits"))
+    return;
+
+  // Register both leaders before freezing the poll snapshot. With pidfds we
+  // can wait for both exits without consuming either event or reaping a child.
+  auto before = std::make_shared<AfterForkReleaseLatch>();
+  auto after = std::make_shared<AfterForkReleaseLatch>();
+  SupervisorTestAccess::set_after_poll_snapshot_hook(supervisor, [before] { before->arrive_and_wait(); });
+  bool const frozen = before->wait_until(ava::tests::now_plus_seconds(2s));
+  bool const pidfds = SupervisorTestAccess::monitor_snapshot(supervisor).counters.current_watches == 2;
+  auto const deadline = ava::tests::now_plus_seconds(2s);
+  bool const released = write_text(*quiet->standard_input, "q", deadline) && write_text(*tree->standard_input, "t", deadline);
+  bool both_ready = false;
+  if (pidfds)
+  {
+    while (!(both_ready = SupervisorTestAccess::all_leader_watches_ready(supervisor)) && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(1ms);
+    SupervisorTestAccess::set_after_poll_snapshot_hook(supervisor, [after] { after->arrive_and_wait(); });
+  }
+  before->release();
+  bool const observed = pidfds && after->wait_until(ava::tests::now_plus_seconds(2s));
+  auto const first = SupervisorTestAccess::monitor_snapshot(supervisor).counters;
+  SupervisorTestAccess::clear_after_poll_snapshot_hook(supervisor);
+  after->release();
+  expect(frozen && released && (!pidfds || (both_ready && observed && first.group_observations == 2 && first.quiet_group_proofs == 1)),
+         "one monitor turn credits a quiet proof only to the group without a surviving descendant");
+
+  auto quiet_status = wait_for(supervisor, quiet->handle);
+  auto tree_status = wait_for(supervisor, tree->handle);
+  bool const tree_closed = read_to_eof(*tree->standard_output, messages, ava::tests::now_plus_seconds(2s));
+  auto const counts = SupervisorTestAccess::monitor_snapshot(supervisor).counters;
+  expect(tree_closed && messages.contains("LEADER_EXITING\n") && quiet_status && tree_status && quiet_status->exit_code == 0 && tree_status->exit_code == 0 &&
+             quiet_status->reason == ava::process::TerminationReasonV1::NaturalExit && quiet_status->cleanup == ava::process::CleanupStateV1::Complete &&
+             tree_status->reason == ava::process::TerminationReasonV1::NaturalExit && tree_status->cleanup == ava::process::CleanupStateV1::Complete &&
+             counts.quiet_group_proofs == 4 && counts.group_observations >= 5,
+         "each group needs two quiet proofs, and the live descendant must be observed and its inherited writer closed");
+}
+
 void test_cancel_deadline_owner_isolation_and_unrelated_child()
 {
   auto application = application_owner();
@@ -1082,6 +1137,7 @@ void run_process_supervisor_posix_tests()
   test_write_to_closed_reader();
   test_closed_pipes_and_flood_draining();
   test_term_kill_first_reason_and_leader_first_cleanup();
+  test_mixed_natural_exit_groups();
   test_cancel_deadline_owner_isolation_and_unrelated_child();
   test_registered_spawn_gate_cancellation_never_executes();
   test_secure_adoption_and_abandoned_ticket_cleanup();
