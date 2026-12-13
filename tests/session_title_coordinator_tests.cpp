@@ -177,7 +177,8 @@ ava::core::Result<std::string> seed_committed_ordinary_turn(ava::app::runtime::s
 }
 
 ava::core::Result<ava::app::runtime::session_ts> open_title_session(std::filesystem::path const& root,
-                                                                    std::shared_ptr<ava::app::SessionTitleCoordinator> coordinator, bool sessionless = false)
+                                                                    std::shared_ptr<ava::app::SessionTitleCoordinator> coordinator, bool sessionless = false,
+                                                                    std::optional<std::string> resume_id = std::nullopt)
 {
   auto const workspace = root / "workspace";
   auto paths = ava::tests::app_test_paths(root);
@@ -188,7 +189,7 @@ ava::core::Result<ava::app::runtime::session_ts> open_title_session(std::filesys
   options.paths = std::move(paths);
   options.session_title_coordinator = std::move(coordinator);
   return ava::app::runtime::Session::open(options, {.sessionless = sessionless,
-                                                    .requested_session_id = std::nullopt,
+                                                    .requested_session_id = std::move(resume_id),
                                                     .fork_session_id = std::nullopt,
                                                     .initial_session_name = std::nullopt,
                                                     .continue_last_session = false,
@@ -775,78 +776,101 @@ void test_existing_manual_child_generated_and_sessionless_exclusions()
   std::filesystem::remove_all(root, ignored);
   auto state = std::make_shared<GeneratorState>();
   auto coordinator = make_coordinator(state);
-  ava::app::runtime::RunOptions options;
-
-  auto unlocked_manual_result = open_title_session(root / "manual", coordinator);
-  expect(unlocked_manual_result.has_value(), "manual-title exclusion session opens");
-  if (unlocked_manual_result)
-  {
-    auto named = ava::app::runtime::session_ts::wat(*unlocked_manual_result)->append_metadata_1({.name = "Manual Session Title", .actor = "test"});
-    expect(named.has_value(), "manual-title exclusion metadata appends");
-    coordinator->schedule(*unlocked_manual_result, "Prompt for a manually titled session", "missing_commit", options);
-    expect(coordinator->wait_until_idle(3s), "manual-title exclusion check becomes idle");
-  }
-
-  auto unlocked_child_result = open_title_session(root / "child", coordinator);
-  expect(unlocked_child_result.has_value(), "child exclusion session opens");
-  if (unlocked_child_result)
-  {
-    auto marked = ava::app::runtime::session_ts::wat(*unlocked_child_result)->append_metadata_1({.parent_session_id = "session_parent", .actor = "subagent"});
-    expect(marked.has_value(), "child exclusion metadata appends");
-    coordinator->schedule(*unlocked_child_result, "Prompt for a child session", "missing_commit", options);
-    expect(coordinator->wait_until_idle(3s), "child exclusion check becomes idle");
-  }
-
-  auto unlocked_generated_result = open_title_session(root / "generated", coordinator);
-  expect(unlocked_generated_result.has_value(), "generated-title exclusion session opens");
-  if (unlocked_generated_result)
-  {
-    ava::session::SessionMetadataUpdate update;
-    update.generated_title = "Existing Generated Session Title";
-    update.actor = "auto-title";
-    auto titled = ava::app::runtime::session_ts::wat(*unlocked_generated_result)->append_metadata_1(std::move(update));
-    expect(titled.has_value(), "generated-title exclusion metadata appends");
-    coordinator->schedule(*unlocked_generated_result, "Prompt for an already titled session", "missing_commit", options);
-    expect(coordinator->wait_until_idle(3s), "generated-title exclusion check becomes idle");
-  }
-
-  auto unlocked_resumed_result = open_title_session(root / "resumed", coordinator);
-  expect(unlocked_resumed_result.has_value(), "resumed-history exclusion session opens");
-  if (unlocked_resumed_result)
-  {
-    auto first = seed_committed_ordinary_turn(*unlocked_resumed_result, "Historical first prompt");
-    auto second = seed_committed_ordinary_turn(*unlocked_resumed_result, "Current resumed prompt");
-    expect(first && second, "resumed-history exclusion seeds prior committed turns");
-    coordinator->schedule(*unlocked_resumed_result, "Current resumed prompt", second ? *second : "missing_commit", options);
-    expect(coordinator->wait_until_idle(3s), "resumed-history exclusion check becomes idle");
-  }
-
-  auto unlocked_sessionless_result = open_title_session(root / "sessionless", coordinator, true);
-  expect(unlocked_sessionless_result.has_value(), "sessionless exclusion session opens");
-  if (unlocked_sessionless_result)
-  {
-    auto committed = seed_committed_ordinary_turn(*unlocked_sessionless_result, "Prompt without persistent session state");
-    if (!ava::tests::require(committed.has_value(), "sessionless exclusion has an otherwise eligible committed turn"))
-      return;
-    coordinator->schedule(*unlocked_sessionless_result, "Prompt without persistent session state", *committed, options);
-    coordinator->schedule(*unlocked_sessionless_result, "Prompt without persistent session state", "missing_commit", options);
-  }
-  if (!ava::tests::require(coordinator->wait_until_idle(3s), "sessionless exclusion check becomes idle"))
+  if (!coordinator)
     return;
+  std::string const source = "Otherwise eligible first prompt for automatic titles";
+  auto expect_excluded = [&](ava::app::SessionTitleCoordinator& titles, GeneratorState& generator, ava::app::runtime::session_ts& unlocked_session,
+                             std::string_view commit, std::string const& label) {
+    auto authority = ava::app::runtime::session_ts::rat(unlocked_session)->read_authority_1();
+    if (!ava::tests::require(authority.has_value(), label + " acquires read authority"))
+      return;
+    auto before = authority->load();
+    if (!ava::tests::require(before.has_value(), label + " reads history before scheduling"))
+      return;
+    auto before_metadata = ava::session::session_metadata_from_entries(authority->session_id(), *before);
+    if (!ava::tests::require(before_metadata.has_value(), label + " reads metadata before scheduling"))
+      return;
+    auto const catalog_generation = titles.catalog_generation();
 
-  expect(state->calls == 0, "manual, child, generated, resumed-history, and sessionless sessions make no title-provider attempt");
+    titles.schedule(unlocked_session, source, commit, ava::app::runtime::RunOptions{});
+    if (!ava::tests::require(titles.wait_until_idle(3s), label + " becomes idle"))
+      return;
+    auto after = authority->load();
+    if (!ava::tests::require(after.has_value(), label + " reads history after scheduling"))
+      return;
+    auto after_metadata = ava::session::session_metadata_from_entries(authority->session_id(), *after);
+    expect(after_metadata && ava::session::session_metadata_json(*before_metadata) == ava::session::session_metadata_json(*after_metadata) &&
+               after->size() == before->size() && titles.catalog_generation() == catalog_generation,
+           label + " preserves metadata, history length and catalog generation");
+    std::lock_guard lock(generator.mutex);
+    expect(generator.calls == 0, label + " makes no title-provider attempt");
+  };
+
+  struct MetadataCase
+  {
+    char const* name;
+    ava::session::SessionMetadataUpdate update;
+  };
+  MetadataCase cases[] = {
+      {"manual", {.name = "Manual Session Title", .actor = "test"}},
+      {"child", {.parent_session_id = "session_parent", .actor = "subagent"}},
+      {"generated", {.actor = "auto-title", .generated_title = "Existing Generated Session Title"}},
+  };
+  for (auto& test : cases)
+  {
+    std::string const label = std::string(test.name) + " title exclusion";
+    auto opened = open_title_session(root / test.name, coordinator);
+    if (!ava::tests::require(opened.has_value(), label + " opens a persistent session"))
+      continue;
+    auto marked = ava::app::runtime::session_ts::wat(*opened)->append_metadata_1(std::move(test.update));
+    if (!ava::tests::require(marked.has_value(), label + " seeds its exclusion metadata"))
+      continue;
+    auto first = seed_committed_ordinary_turn(*opened, source);
+    if (ava::tests::require(first.has_value(), label + " commits the first ordinary turn"))
+      expect_excluded(*coordinator, *state, *opened, *first, label);
+  }
+
+  {
+    auto const resume_root = root / "resumed";
+    std::string session_id;
+    std::string commit;
+    {
+      auto created = open_title_session(resume_root, coordinator);
+      if (!ava::tests::require(created.has_value(), "resume exclusion creates a persistent session"))
+        return;
+      auto first = seed_committed_ordinary_turn(*created, source);
+      if (!ava::tests::require(first.has_value(), "resume exclusion commits the first ordinary turn before closing"))
+        return;
+      commit = std::move(*first);
+      session_id = ava::app::runtime::session_ts::rat(*created)->store.options_session_id_copy();
+    }
+    auto resumed = open_title_session(resume_root, coordinator, false, std::move(session_id));
+    if (ava::tests::require(resumed.has_value(), "resume exclusion reopens the persisted session"))
+    {
+      expect(!ava::app::runtime::session_ts::rat(*resumed)->created, "resume exclusion opens an existing session rather than creating one");
+      expect_excluded(*coordinator, *state, *resumed, commit, "resumed title exclusion");
+    }
+  }
+
+  auto sessionless = open_title_session(root / "sessionless", coordinator, true);
+  if (ava::tests::require(sessionless.has_value(), "sessionless title exclusion opens an ephemeral session"))
+  {
+    auto first = seed_committed_ordinary_turn(*sessionless, source);
+    if (ava::tests::require(first.has_value(), "sessionless title exclusion commits the first ordinary turn"))
+      expect_excluded(*coordinator, *state, *sessionless, *first, "sessionless title exclusion");
+  }
   coordinator->shutdown();
 
   auto disabled_state = std::make_shared<GeneratorState>();
   auto disabled_coordinator = make_coordinator(disabled_state, {.enabled = false});
-  auto unlocked_disabled_result = open_title_session(root / "disabled", disabled_coordinator);
-  expect(unlocked_disabled_result.has_value(), "strict-disable title session opens");
-  if (unlocked_disabled_result)
+  auto disabled = open_title_session(root / "disabled", disabled_coordinator);
+  if (disabled_coordinator && ava::tests::require(disabled.has_value(), "strict-disable title exclusion opens a persistent session"))
   {
-    disabled_coordinator->schedule(*unlocked_disabled_result, "Prompt while titles are disabled", "missing_commit", options);
-    expect(disabled_coordinator->wait_until_idle(100ms) && disabled_state->calls == 0, "strict title disable starts no worker or provider attempt");
+    auto first = seed_committed_ordinary_turn(*disabled, source);
+    if (ava::tests::require(first.has_value(), "strict-disable title exclusion commits the first ordinary turn"))
+      expect_excluded(*disabled_coordinator, *disabled_state, *disabled, *first, "strict-disable title exclusion");
+    disabled_coordinator->shutdown();
   }
-  disabled_coordinator->shutdown();
 }
 
 void test_generator_barrier_requires_release_or_stop()

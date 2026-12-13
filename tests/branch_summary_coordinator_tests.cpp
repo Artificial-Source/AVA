@@ -160,7 +160,7 @@ struct BranchFixture
   }
 };
 
-std::unique_ptr<BranchFixture> make_fixture(std::string_view name, bool append_suffix = true)
+std::unique_ptr<BranchFixture> make_fixture(std::string_view name, bool append_suffix = true, ava::session::SessionReadLimits authority_limits = kReadLimits)
 {
   auto const root = create_empty_root("branch-summary-" + std::string(name) + "-" + ava::core::make_id("test"));
   auto const workspace = root / "workspace";
@@ -212,7 +212,7 @@ std::unique_ptr<BranchFixture> make_fixture(std::string_view name, bool append_s
   }
   source_lease = ava::session::SessionLease{};
 
-  auto target = ava::session::SessionAppendTarget::create_persistent(branched->store, branched->lease, kReadLimits);
+  auto target = ava::session::SessionAppendTarget::create_persistent(branched->store, branched->lease, authority_limits);
   expect(target.has_value(), target ? "branch summary fixture creates current append target" : target.error().format());
   if (!target)
     return nullptr;
@@ -1332,8 +1332,9 @@ void test_confirmation_binds_exact_source_fingerprint()
 
 void test_coordinator_enforces_hard_read_policy()
 {
+  auto const wide_limits = ava::session::legacy_unbounded_session_read_limits();
   {
-    auto fixture = make_fixture("legacy-unbounded-request");
+    auto fixture = make_fixture("legacy-unbounded-request", true, wide_limits);
     auto state = std::make_shared<BlockingGenerator>();
     auto coordinator = ava::app::BranchSummaryCoordinator::create();
     if (fixture && coordinator_ready(coordinator, "hard entry policy"))
@@ -1352,7 +1353,7 @@ void test_coordinator_enforces_hard_read_policy()
       if (!appended)
         return;
       auto request = fixture->request(generator_for(state));
-      request.read_limits = ava::session::legacy_unbounded_session_read_limits();
+      request.read_limits = wide_limits;
       auto generation = prepare_checked(*coordinator, std::move(request), "hard entry policy");
       if (generation)
       {
@@ -1367,27 +1368,32 @@ void test_coordinator_enforces_hard_read_policy()
     }
   }
   {
-    auto fixture = make_fixture("legacy-unbounded-file-request");
+    auto fixture = make_fixture("legacy-unbounded-file-request", true, wide_limits);
     auto state = std::make_shared<BlockingGenerator>();
     auto coordinator = ava::app::BranchSummaryCoordinator::create();
     if (fixture && coordinator_ready(coordinator, "hard file policy"))
     {
-      std::vector<ava::session::SessionEntry> additions;
-      additions.reserve(9000);
-      std::string parent = fixture->branch_tip_entry_id;
-      for (std::size_t index = 0; index < 9000; ++index)
+      constexpr std::size_t payload_bytes = 768U * 1024U;
+      constexpr std::size_t record_count = ava::app::kBranchSummaryHardReadLimits.max_file_bytes / payload_bytes + 1;
+      auto padded = entry("", fixture->branch_tip_entry_id, ava::session::EntryType::Error, "{\"message\":\"" + std::string(payload_bytes, 'f') + "\"}");
+      std::ofstream out(fixture->source_store.session_path(), std::ios::binary | std::ios::app);
+      for (std::size_t index = 0; index < record_count; ++index)
       {
-        auto const id = "legacy-hard-file-" + std::to_string(index);
-        additions.push_back(entry(id, parent, ava::session::EntryType::Error, "{\"message\":\"" + std::string(1000, 'f') + "\"}"));
-        parent = id;
+        padded.id = "legacy-hard-file-" + std::to_string(index);
+        auto line = ava::session::serialize_session_entry_line(padded);
+        if (!ava::tests::require(line.has_value(), "hard file fixture serializes an individually bounded record"))
+          return;
+        out << *line << '\n';
+        padded.parent_id = std::move(padded.id);
       }
-      bool const appended = raw_append_all(fixture->source_store.session_path(), additions);
+      out.close();
+      bool const appended = out.good();
       expect(appended && std::filesystem::file_size(fixture->source_store.session_path()) > ava::app::kBranchSummaryHardReadLimits.max_file_bytes,
              "legacy-unbounded fixture creates a valid-record file beyond the coordinator byte cap");
       if (!appended)
         return;
       auto request = fixture->request(generator_for(state));
-      request.read_limits = ava::session::legacy_unbounded_session_read_limits();
+      request.read_limits = wide_limits;
       auto generation = prepare_checked(*coordinator, std::move(request), "hard file policy");
       if (generation)
       {
@@ -1400,28 +1406,32 @@ void test_coordinator_enforces_hard_read_policy()
     }
   }
   {
-    auto fixture = make_fixture("legacy-unbounded-line-request");
+    auto fixture = make_fixture("legacy-unbounded-line-request", true, wide_limits);
     auto state = std::make_shared<BlockingGenerator>();
     auto coordinator = ava::app::BranchSummaryCoordinator::create();
     if (fixture && coordinator_ready(coordinator, "hard line policy"))
     {
+      // Persistent read authority shares the coordinator's 1 MiB line ceiling.
+      // Only the caller can request more; the source must still obey that ceiling.
+      constexpr auto oversized_line_bytes = ava::app::kBranchSummaryHardReadLimits.max_line_bytes + 1;
       auto oversized_line = ava::session::serialize_session_entry_line(
           entry("legacy-hard-line", fixture->branch_tip_entry_id, ava::session::EntryType::Error, R"({"message":"line limit"})"));
       bool appended = false;
-      if (oversized_line)
+      if (oversized_line && oversized_line->size() < oversized_line_bytes)
       {
-        oversized_line->insert(oversized_line->size() - 1, ava::app::kBranchSummaryHardReadLimits.max_line_bytes, ' ');
+        oversized_line->insert(oversized_line->size() - 1, oversized_line_bytes - oversized_line->size(), ' ');
         std::ofstream out(fixture->source_store.session_path(), std::ios::binary | std::ios::app);
         out << *oversized_line << '\n';
         out.flush();
         appended = out.good();
       }
       expect(appended && std::filesystem::file_size(fixture->source_store.session_path()) < ava::app::kBranchSummaryHardReadLimits.max_file_bytes,
-             "legacy-unbounded fixture creates one valid JSON record beyond only the coordinator line cap");
+             "legacy-unbounded fixture creates one valid JSON record above the shared line ceiling and below the file cap");
       if (!appended)
         return;
       auto request = fixture->request(generator_for(state));
-      request.read_limits = ava::session::legacy_unbounded_session_read_limits();
+      request.read_limits = wide_limits;
+      request.read_limits.max_line_bytes = oversized_line_bytes;
       auto generation = prepare_checked(*coordinator, std::move(request), "hard line policy");
       if (generation)
       {

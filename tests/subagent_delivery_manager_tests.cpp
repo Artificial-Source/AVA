@@ -778,23 +778,22 @@ void test_capsule_generation_release_and_active_retention()
   auto released = fixture.manager->retained_session(fixture_session_id, fixture_workspace_dir, released_found, {.exact_session_id = true});
   expect(!released_found && !released, "the exact current inactive generation releases when no live or pending job needs it");
 
-  auto third = fixture.manager->refresh_parent(unlocked_fixture_session, first_options);
-  auto fourth = fixture.manager->refresh_parent(unlocked_fixture_session, second_options);
+  auto live_generation = fixture.manager->refresh_parent(unlocked_fixture_session, second_options);
 
   auto blocking = std::make_shared<DeliveryBlockingJob>();
-  auto job = fixture.coordinator->start_background(fixture_session_id, {.title = "generation race", .child_session_id = "child_generation_race"},
+  auto job = fixture.coordinator->start_background(fixture_session_id, {.title = "retain live job", .child_session_id = "child_live_retention"},
                                                    [blocking](auto const& context) { return blocking->run(context); });
   bool job_started = false;
   {
     std::unique_lock lock(blocking->mutex);
     job_started = blocking->changed.wait_until(lock, ava::tests::now_plus_seconds(3), [&] { return blocking->started; });
   }
-  if (third)
-    fixture.manager->release_parent_if_unused(fixture_session_id, *third);
+  if (live_generation)
+    fixture.manager->release_parent_if_unused(fixture_session_id, *live_generation);
   bool retained_for_job_found = false;
   auto retained_for_job = fixture.manager->retained_session(fixture_session_id, fixture_workspace_dir, retained_for_job_found, {.exact_session_id = true});
-  expect(third && fourth && job && job_started && retained_for_job_found && retained_for_job,
-         "deterministic old-release versus newer-refresh/job-start keeps the current generation");
+  expect(live_generation && job && job_started && !parent_controller->snapshot().active && retained_for_job_found && retained_for_job,
+         "releasing the exact inactive capsule while its job is running leaves it usable");
   {
     std::lock_guard lock(blocking->mutex);
     blocking->release = true;
