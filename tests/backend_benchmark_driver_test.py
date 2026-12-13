@@ -148,6 +148,7 @@ def _run_live_group(names, check_isolation, seed, revisions, commits):
                         changed.write_bytes(original + b"\nprivate fixture mutation\n")
                         comparison = self.compare_with_live_provenance(*documents[:2])
                         self.assertEqual(comparison["status"], "unsupported")
+                        self.assertEqual(comparison["reason_code"], "comparison_provenance_required")
                         self.assertIn("before.measured_checkout.current_dirty", comparison["mismatches"])
                         self.assertIn(
                             "before.runtime_reference.current_production_path_equality",
