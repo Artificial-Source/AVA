@@ -1262,19 +1262,23 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(ava_tests.acp_interop_manifest PROPERTIES TIMEOUT 15 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1" LABELS "acp;interop;offline")
 
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_test(
-      NAME ava_tests.live_acp_dogfood_launcher
-      COMMAND ${Python3_EXECUTABLE}
-              ${CMAKE_CURRENT_SOURCE_DIR}/live_acp_dogfood_test.py
-              --source ${CMAKE_SOURCE_DIR})
-    set_tests_properties(ava_tests.live_acp_dogfood_launcher PROPERTIES TIMEOUT 30 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1" LABELS "acp;interop;offline")
+    # Each scenario owns a private fixture tree. Let CTest overlap independent
+    # startup and shutdown waits within the caller's existing parallelism limit.
+    foreach(scenario IN ITEMS display startup_exit file_limit capture_limit cancellation_gate missing_request)
+      add_test(NAME ava_tests.live_acp_dogfood_launcher.${scenario}
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/live_acp_dogfood_test.py
+                --source ${CMAKE_SOURCE_DIR} --scenario ${scenario})
+      set_tests_properties(ava_tests.live_acp_dogfood_launcher.${scenario} PROPERTIES
+        TIMEOUT 30 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1" LABELS "acp;interop;offline")
+    endforeach()
 
-    add_test(
-      NAME ava_tests.live_dogfood_launchers
-      COMMAND ${Python3_EXECUTABLE}
-              ${CMAKE_CURRENT_SOURCE_DIR}/live_dogfood_launcher_test.py
-              --source ${CMAKE_SOURCE_DIR})
-    set_tests_properties(ava_tests.live_dogfood_launchers PROPERTIES TIMEOUT 30 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1" LABELS "provider;offline")
+    foreach(scenario IN ITEMS checks model_signal coding_signal)
+      add_test(NAME ava_tests.live_dogfood_launchers.${scenario}
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/live_dogfood_launcher_test.py
+                --source ${CMAKE_SOURCE_DIR} --scenario ${scenario})
+      set_tests_properties(ava_tests.live_dogfood_launchers.${scenario} PROPERTIES
+        TIMEOUT 30 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1" LABELS "provider;offline")
+    endforeach()
   endif()
 
   if(AVA_ENABLE_ACPX_INTEROP)

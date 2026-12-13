@@ -47,22 +47,26 @@ def clean_environment(root):
 
 def run_launcher(script, arguments, root, stdin=""):
     (root / "launcher-home").mkdir(exist_ok=True)
-    return run_owned([str(script), *arguments],
-    input=stdin,
-    text=True,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    timeout=test_timeout(30),
-    check=False,
-    env=clean_environment(root),)
+    return run_owned(
+        [str(script), *arguments],
+        input=stdin,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=test_timeout(30),
+        check=False,
+        env=clean_environment(root),
+    )
 
 
-def common_arguments(ava, provider, zed, root_parent, preflight):
+def common_arguments(provider, zed, root):
+    preflight = root / "preflight.txt"
+    preflight.write_text("reviewed test boundary\n", encoding="utf-8")
     return [
         "zed",
         "run",
         "--ava",
-        str(ava),
+        "/bin/true",
         "--fake-provider",
         str(provider),
         "--zed",
@@ -75,10 +79,17 @@ def common_arguments(ava, provider, zed, root_parent, preflight):
         "--preflight-evidence",
         str(preflight),
         "--root-parent",
-        str(root_parent),
+        str(root),
         "--operator-timeout-seconds",
         "60",
     ]
+
+
+def run_zed(script, root, provider, zed, stdin=""):
+    # Concurrent CTest drivers have distinct PIDs. Only the fake Zed sees
+    # this display identifier; it never connects to a display server.
+    arguments = [*common_arguments(provider, zed, root), "--display", f":{os.getpid()}"]
+    return run_launcher(script, arguments, root, stdin)
 
 
 def assert_display_validation(script, root):
@@ -86,11 +97,9 @@ def assert_display_validation(script, root):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(socket_path))
         listener.listen(1)
-        preflight = root / "preflight.txt"
-        preflight.write_text("reviewed test boundary\n", encoding="utf-8")
-        base = common_arguments(Path("/bin/true"), Path("/bin/true"), Path("/bin/true"), root, preflight)
+        base = common_arguments("/bin/true", "/bin/true", root)
 
-        both = run_launcher(script, [*base, "--display", ":98", "--wayland-display", str(socket_path)], root)
+        both = run_launcher(script, [*base, "--display", f":{os.getpid()}", "--wayland-display", str(socket_path)], root)
         assert both.returncode != 0
         assert "declare exactly one of --display or --wayland-display" in both.stderr
 
@@ -116,8 +125,7 @@ def assert_display_validation(script, root):
         assert "could not parse a Zed version" in valid.stderr
 
 
-def assert_startup_and_file_limit(script, root):
-    ava = Path("/bin/true")
+def create_startup_provider(root):
     provider_release = root / "startup-provider-release"
     os.mkfifo(provider_release, 0o600)
     provider = root / "fake-provider.py"
@@ -138,9 +146,23 @@ if len(sys.argv) > 4 and sys.argv[4] == "text-delayed":
 signal.pause()
 """.replace("RELEASE_FIFO", repr(str(provider_release))),
     )
-    preflight = root / "preflight.txt"
-    preflight.write_text("reviewed test boundary\n", encoding="utf-8")
+    return provider, provider_release
 
+
+def assert_bounded_logs(root, *, expect_tail):
+    phase_roots = list(root.glob("ava-zed-dogfood.*/phases/*"))
+    assert phase_roots
+    for phase_root in phase_roots:
+        for log_name in ("zed.stdout", "zed.stderr"):
+            log = phase_root / "raw" / log_name
+            if log.exists():
+                assert log.stat().st_size <= 16 * 1024 * 1024
+        if expect_tail:
+            assert "tail-on-term" in (phase_root / "raw/zed.stdout").read_text(encoding="utf-8")
+
+
+def assert_startup_exit(script, root):
+    provider, _ = create_startup_provider(root)
     exit_zed = root / "zed-exit.py"
     write_executable(
         exit_zed,
@@ -152,17 +174,15 @@ if len(sys.argv) > 1 and sys.argv[1] == "--version":
 raise SystemExit(0)
 """,
     )
-    exit_root = root / "exit-root"
-    exit_root.mkdir()
-    exited = run_launcher(
-        script,
-        [*common_arguments(ava, provider, exit_zed, exit_root, preflight), "--display", ":98"],
-        root,
-    )
+    exited = run_zed(script, root, provider, exit_zed)
     assert exited.returncode != 0
-    assert "exited or became a zombie during startup" in exited.stderr
-    assert "raw/zed.stderr" in exited.stderr
+    assert "exited or became a zombie during startup" in exited.stderr, exited.stderr
+    assert "raw/zed.stderr" in exited.stderr, exited.stderr
+    assert_bounded_logs(root, expect_tail=False)
 
+
+def assert_file_limit(script, root):
+    provider, provider_release = create_startup_provider(root)
     limit_file = root / "zed-limit.txt"
     limit_zed = root / "zed-limit.py"
     write_executable(
@@ -189,29 +209,15 @@ if Path(os.environ["AVA_ZED_DOGFOOD_PHASE_ROOT"]).name == "cancellation":
 signal.pause()
 """,
     )
-    limit_root = root / "limit-root"
-    limit_root.mkdir()
-    limited = run_launcher(
-        script,
-        [*common_arguments(ava, provider, limit_zed, limit_root, preflight), "--display", ":98"],
-        root,
-        stdin="incomplete\n",
-    )
+    limited = run_zed(script, root, provider, limit_zed, stdin="incomplete\n")
     assert limited.returncode != 0
     limits = [int(value) for value in limit_file.read_text(encoding="utf-8").splitlines()]
     assert limits == [EXPECTED_ZED_FILE_LIMIT, EXPECTED_ZED_FILE_LIMIT], limits
+    assert_bounded_logs(root, expect_tail=True)
 
-    for run_root in (exit_root, limit_root):
-        phase_roots = list(run_root.glob("ava-zed-dogfood.*/phases/*"))
-        assert phase_roots
-        for phase_root in phase_roots:
-            for log_name in ("zed.stdout", "zed.stderr"):
-                log = phase_root / "raw" / log_name
-                if log.exists():
-                    assert log.stat().st_size <= 16 * 1024 * 1024
-            if run_root == limit_root:
-                assert "tail-on-term" in (phase_root / "raw/zed.stdout").read_text(encoding="utf-8")
 
+def assert_capture_limit(script, root):
+    provider, _ = create_startup_provider(root)
     capped_zed = root / "zed-capped.py"
     write_executable(
         capped_zed,
@@ -226,22 +232,14 @@ sys.stdout.flush()
 signal.pause()
 """,
     )
-    capped_root = root / "capped-root"
-    capped_root.mkdir()
-    capped = run_launcher(
-        script,
-        [*common_arguments(ava, provider, capped_zed, capped_root, preflight), "--display", ":98"],
-        root,
-    )
+    capped = run_zed(script, root, provider, capped_zed)
     assert capped.returncode != 0
-    assert "capture exited nonzero" in capped.stderr
-    capped_logs = list(capped_root.glob("ava-zed-dogfood.*/phases/*/raw/zed.stdout"))
+    assert "capture exited nonzero" in capped.stderr, capped.stderr
+    capped_logs = list(root.glob("ava-zed-dogfood.*/phases/*/raw/zed.stdout"))
     assert capped_logs and all(log.stat().st_size <= 16 * 1024 * 1024 for log in capped_logs)
 
 
 def assert_cancellation_waits_for_provider_gate(script, root):
-    preflight = root / "preflight.txt"
-    preflight.write_text("reviewed test boundary\n", encoding="utf-8")
     provider = root / "gated-provider.py"
     write_executable(
         provider,
@@ -296,12 +294,11 @@ def assert_cancellation_waits_for_provider_gate(script, root):
             """
         ),
     )
-    success_root = root / "gated-success"
-    success_root.mkdir()
-    completed = run_launcher(
+    completed = run_zed(
         script,
-        [*common_arguments(Path("/bin/true"), provider, zed, success_root, preflight), "--display", ":98"],
         root,
+        provider,
+        zed,
         stdin="fail\nlifecycle intentionally skipped\npass\ncancellation observed after provider gate\n",
     )
     submission = completed.stderr.index("Send exactly: cancel this delayed deterministic M6 turn")
@@ -309,10 +306,12 @@ def assert_cancellation_waits_for_provider_gate(script, root):
     cancellation = completed.stderr.index("Cancel the in-flight turn from Zed")
     outcome = completed.stderr.index("Record cancellation phase outcome")
     assert submission < confirmation < cancellation < outcome, completed.stderr
-    reports = list(success_root.glob("ava-zed-dogfood.*/operator-observations.tsv"))
+    reports = list(root.glob("ava-zed-dogfood.*/operator-observations.tsv"))
     assert len(reports) == 1
     assert "cancellation\tpass\tcancellation observed after provider gate" in reports[0].read_text(encoding="utf-8")
 
+
+def assert_missing_request_blocks_cancellation(script, root):
     missing_release = root / "missing-request-release"
     os.mkfifo(missing_release, 0o600)
     no_request_provider = root / "no-request-provider.py"
@@ -358,44 +357,45 @@ def assert_cancellation_waits_for_provider_gate(script, root):
             """
         ),
     )
-    missing_root = root / "missing-request"
-    missing_root.mkdir()
-    missing = run_launcher(
+    missing = run_zed(
         script,
-        [*common_arguments(Path("/bin/true"), no_request_provider, idle_zed, missing_root, preflight), "--display", ":98"],
         root,
+        no_request_provider,
+        idle_zed,
         stdin="fail\nlifecycle intentionally skipped\npass\nthis pass must not be recorded\n",
     )
     assert missing.returncode != 0
-    assert "no cancellation outcome was requested" in missing.stderr
+    assert "no cancellation outcome was requested" in missing.stderr, missing.stderr
     assert "PROVIDER REQUEST 0 CONFIRMED" not in missing.stderr
     assert "Record cancellation phase outcome" not in missing.stderr
-    reports = list(missing_root.glob("ava-zed-dogfood.*/operator-observations.tsv"))
+    reports = list(root.glob("ava-zed-dogfood.*/operator-observations.tsv"))
     assert len(reports) == 1
     assert "cancellation\tpass" not in reports[0].read_text(encoding="utf-8")
+
+
+SCENARIOS = {
+    "display": assert_display_validation,
+    "startup_exit": assert_startup_exit,
+    "file_limit": assert_file_limit,
+    "capture_limit": assert_capture_limit,
+    "cancellation_gate": assert_cancellation_waits_for_provider_gate,
+    "missing_request": assert_missing_request_blocks_cancellation,
+}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", required=True)
+    parser.add_argument("--scenario", choices=SCENARIOS, help="run one scenario (default: all)")
     args = parser.parse_args()
     source = Path(args.source).absolute()
     script = source / "scripts/live-acp-dogfood.sh"
     assert script.is_file() and os.access(script, os.X_OK)
 
-    with tempfile.TemporaryDirectory(prefix="ava-live-acp-dogfood-test-") as temporary:
-        root = Path(temporary).absolute()
-        display_root = root / "display"
-        display_root.mkdir()
-        assert_display_validation(script, display_root)
-        startup_root = root / "startup"
-        startup_root.mkdir()
-        assert_startup_and_file_limit(script, startup_root)
-        cancellation_root = root / "cancellation"
-        cancellation_root.mkdir()
-        assert_cancellation_waits_for_provider_gate(script, cancellation_root)
-
-    print("live ACP dogfood launcher display, startup, file-limit, and cancellation-gate tests passed")
+    for name in (args.scenario,) if args.scenario else SCENARIOS:
+        with tempfile.TemporaryDirectory(prefix=f"ava-live-acp-dogfood-test-{name}-") as temporary:
+            SCENARIOS[name](script, Path(temporary).absolute())
+        print(f"live ACP dogfood launcher {name} passed")
     return 0
 
 

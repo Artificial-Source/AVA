@@ -394,9 +394,27 @@ while True:
                 pass
 
 
+def assert_launcher_checks(source, root):
+    fake_ava = root / "fake-ava.py"
+    create_fake_ava(fake_ava)
+    for launcher in LAUNCHERS:
+        assert_success_and_parent_survival(source, fake_ava, root, launcher)
+        assert_rejections_precede_execution(source, fake_ava, root, launcher)
+        assert_setup_failure_stops_execution(source, fake_ava, root, launcher)
+    assert_parallel_matrix_integration(source, fake_ava, root)
+    shutil.rmtree(root / "matrix", ignore_errors=False)
+
+
+# Each stubborn process group exercises the launcher's full shutdown grace
+# period. Let CTest schedule those waits independently of the other checks.
+SIGNAL_SCENARIOS = {f"{launcher[0]}_signal": launcher for launcher in LAUNCHERS}
+SCENARIOS = ("checks", *SIGNAL_SCENARIOS)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", required=True)
+    parser.add_argument("--scenario", choices=SCENARIOS, help="run one scenario (default: all)")
     args = parser.parse_args()
     source = Path(args.source).resolve()
 
@@ -404,20 +422,15 @@ def main():
         script = source / "scripts" / script_name
         assert script.is_file()
 
-    with tempfile.TemporaryDirectory(prefix="ava-live-dogfood-launcher-test-") as temporary_name:
-        root = Path(temporary_name).resolve()
-        root.chmod(0o700)
-        fake_ava = root / "fake-ava.py"
-        create_fake_ava(fake_ava)
-        for launcher in LAUNCHERS:
-            assert_success_and_parent_survival(source, fake_ava, root, launcher)
-            assert_rejections_precede_execution(source, fake_ava, root, launcher)
-            assert_setup_failure_stops_execution(source, fake_ava, root, launcher)
-            assert_signal_reaps_process_group(source, root, launcher)
-        assert_parallel_matrix_integration(source, fake_ava, root)
-        shutil.rmtree(root / "matrix", ignore_errors=False)
-
-    print("live dogfood launcher private-parent, cleanup, mode, rejection, and matrix tests passed")
+    for name in (args.scenario,) if args.scenario else SCENARIOS:
+        with tempfile.TemporaryDirectory(prefix=f"ava-live-dogfood-launcher-test-{name}-") as temporary:
+            root = Path(temporary).resolve()
+            root.chmod(0o700)
+            if name == "checks":
+                assert_launcher_checks(source, root)
+            else:
+                assert_signal_reaps_process_group(source, root, SIGNAL_SCENARIOS[name])
+        print(f"live dogfood launcher {name} passed")
     return 0
 
 
