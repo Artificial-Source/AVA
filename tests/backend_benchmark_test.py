@@ -213,8 +213,10 @@ def _clone_comparison_seed(source: pathlib.Path, seed: pathlib.Path) -> None:
     run_fixture_git(source, "clone", "--no-local", *args)
 
 
-def _checkout_comparison_tree(path: pathlib.Path, revision: str, commit_time: int) -> None:
-    run_fixture_git(path, "checkout", "--detach", revision)
+def _checkout_comparison_tree(path: pathlib.Path, commit_time: int) -> None:
+    # worktree add already detached HEAD at the requested commit. Populate
+    # the index and sparse checkout without another branch switch.
+    run_fixture_git(path, "read-tree", "--reset", "-u", "HEAD")
     # Use the commit's timestamp, as git archive does. With second-resolution
     # Git stat checks, freshly checked-out files otherwise look racy and every
     # read-only status/diff hashes the entire tree again. Refresh from the real
@@ -259,14 +261,14 @@ class BenchmarkHarnessTests(unittest.TestCase):
             families, shared = self.module.process_source_scope_identities(
                 self._comparison_seed, revision
             )
-            self._comparison_commits[revision] = {
+            self._comparison_commits[revision] = self.module.json.dumps({
                 "family_sources": families,
                 "shared_process_source": shared,
                 "family_authorities": self.module.family_authority_source_identity(
                     self._comparison_seed, revision
                 ),
-            }
-        return copy.deepcopy(self._comparison_commits[revision])
+            })
+        return self.module.json.loads(self._comparison_commits[revision])
 
     def setUp(self) -> None:
         # Most comparator unit tests use synthetic paths; dedicated requalification
@@ -683,7 +685,11 @@ class BenchmarkHarnessTests(unittest.TestCase):
         with benchmark_temporary_directory() as temporary:
             root = pathlib.Path(temporary)
             repository = root / "repository"
-            run_fixture_git(root, "clone", "--shared", "--no-checkout", str(seed), str(repository))
+            # Compress repeated path prefixes in each worktree's private index.
+            run_fixture_git(
+                root, "clone", "--shared", "--no-checkout", "--config", "index.version=4",
+                str(seed), str(repository),
+            )
 
             def git(*arguments: str) -> str:
                 return run_fixture_git(repository, *arguments)
@@ -707,7 +713,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 # including when a sibling checkout failed.
                 with concurrent.futures.ThreadPoolExecutor(max_workers=len(worktrees)) as pool:
                     checkouts = [
-                        pool.submit(_checkout_comparison_tree, path, revision, commit_times[revision])
+                        pool.submit(_checkout_comparison_tree, path, commit_times[revision])
                         for path, revision in worktrees
                     ]
                     before, after = self.comparison_documents()

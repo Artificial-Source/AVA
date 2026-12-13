@@ -2087,6 +2087,7 @@ def _scope_index(repository: Path, revision: str) -> Iterator[dict[str, str]]:
         index_path = Path(temporary) / "index"
         environment = _read_only_git_environment()
         environment["GIT_INDEX_FILE"] = str(index_path)
+        environment["GIT_INDEX_VERSION"] = "4"  # Compress repeated path prefixes in this temporary index.
         try:
             read_tree = subprocess.run(
                 _read_only_git_command(repository, "read-tree", revision),
@@ -2171,11 +2172,21 @@ def _source_scope_identity(
     repository: Path,
     index_environment: dict[str, str],
     declaration: dict[str, Any],
+    production_entries: Sequence[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     scope_kind = declaration["scope_kind"]
     canonical_paths = declaration["canonical_paths"]
     canonical_pathspecs = declaration["canonical_pathspecs"]
-    entries = _scope_entries_from_index(repository, index_environment, canonical_paths, canonical_pathspecs)
+    if scope_kind == "recursive_tree" and production_entries is not None:
+        # Literal module trees are subsets of the sorted production listing.
+        # Leave every glob and exclusion, including the shared scope, to Git.
+        prefixes = tuple(f"{root}/" for root in canonical_paths)
+        entries = [
+            entry for entry in production_entries
+            if entry["path"] in canonical_paths or entry["path"].startswith(prefixes)
+        ]
+    else:
+        entries = _scope_entries_from_index(repository, index_environment, canonical_paths, canonical_pathspecs)
     if not entries:
         raise RuntimeError(f"source scope {scope_kind} resolved no entries")
     return {
@@ -2194,20 +2205,20 @@ def process_source_scope_identities(
     repository: Path, revision: str = "HEAD"
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     with _scope_index(repository, revision) as index:
-        families = {
-            family: _source_scope_identity(repository, index, declaration)
-            for family, declaration in PROCESS_FAMILY_SOURCE_SCOPES.items()
-        }
-        shared = _source_scope_identity(repository, index, PROCESS_SHARED_SOURCE_SCOPE)
         production_entries = _scope_entries_from_index(
             repository, index, PROCESS_PRODUCTION_SOURCE_PATHS, ()
         )
+        families = {
+            family: _source_scope_identity(repository, index, declaration, production_entries)
+            for family, declaration in PROCESS_FAMILY_SOURCE_SCOPES.items()
+        }
+        shared = _source_scope_identity(repository, index, PROCESS_SHARED_SOURCE_SCOPE)
     scopes = [*families.values(), shared]
-    selected_paths = [entry["path"] for scope in scopes for entry in scope["entries"]]
-    if len(set(selected_paths)) != len(selected_paths):
+    selected_paths = {entry["path"] for scope in scopes for entry in scope["entries"]}
+    if len(selected_paths) != sum(scope["entry_count"] for scope in scopes):
         raise RuntimeError("process source ownership scopes overlap")
 
-    if {entry["path"] for entry in production_entries} != set(selected_paths):
+    if {entry["path"] for entry in production_entries} != selected_paths:
         raise RuntimeError("process source ownership scopes do not cover the production source paths")
     return families, shared
 
@@ -2215,43 +2226,33 @@ def process_source_scope_identities(
 def _git_blob_at_path(repository: Path, revision: str, path: str) -> tuple[str, bytes]:
     if revision != "HEAD" and not _is_full_git_object_id(revision):
         raise RuntimeError("Git blob revision must be HEAD or a full commit ID")
-    environment = _read_only_git_environment()
-    try:
-        listed = subprocess.run(
-            _read_only_git_command(repository, "ls-tree", "-z", revision, "--", path),
-            env=environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=15,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError("cannot resolve benchmark family authority source") from error
-    records = [record for record in listed.stdout.split(b"\0") if record]
-    if listed.returncode != 0 or len(records) != 1:
-        raise RuntimeError("cannot resolve benchmark family authority source")
-    try:
-        metadata, raw_path = records[0].split(b"\t", 1)
-        _mode, object_type, raw_object = metadata.decode("ascii").split()
-        resolved_path = raw_path.decode("utf-8")
-    except (UnicodeDecodeError, ValueError) as error:
-        raise RuntimeError("cannot resolve benchmark family authority source") from error
-    if object_type != "blob" or resolved_path != path or not _is_full_git_object_id(raw_object):
-        raise RuntimeError("cannot resolve benchmark family authority source")
+    # One batch record returns the resolved object ID and those exact bytes.
+    failure = "cannot resolve benchmark family authority source"
+    if not _canonical_scope_entry_path(path) or any(char in path for char in "\r\n\0"):
+        raise RuntimeError(failure)
     try:
         loaded = subprocess.run(
-            _read_only_git_command(repository, "cat-file", "blob", raw_object),
-            env=environment,
+            _read_only_git_command(repository, "cat-file", "--batch"),
+            input=f"{revision}:{path}\n".encode("utf-8"),
+            env=_read_only_git_environment(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=15,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError("cannot resolve benchmark family authority source") from error
-    if loaded.returncode != 0:
-        raise RuntimeError("cannot resolve benchmark family authority source")
-    return raw_object, loaded.stdout
+        header, _, contents = loaded.stdout.partition(b"\n")
+        raw_object, object_type, size = header.decode("ascii").split()
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(failure) from error
+    if (
+        loaded.returncode != 0
+        or object_type != "blob"
+        or not _is_full_git_object_id(raw_object)
+        or not contents.endswith(b"\n")
+        or size != str(len(contents) - 1)
+    ):
+        raise RuntimeError(failure)
+    return raw_object, contents[:-1]
 
 
 def family_authority_source_identity(repository: Path, revision: str = "HEAD") -> dict[str, Any]:
@@ -3291,7 +3292,7 @@ def _comparison_git(repository: Path, *arguments: str) -> tuple[int, str] | None
     return completed.returncode, completed.stdout.strip()
 
 
-def _comparison_worktree(repository_value: Any) -> Path | None:
+def _comparison_worktree(repository_value: Any) -> tuple[Path, tuple[str, str] | None] | None:
     if not _is_resolved_text(repository_value):
         return None
     try:
@@ -3301,19 +3302,24 @@ def _comparison_worktree(repository_value: Any) -> Path | None:
     except (OSError, RuntimeError, ValueError):
         return None
     identity = _comparison_git(
-        repository, "rev-parse", "--show-toplevel", "--is-inside-work-tree"
+        repository, "rev-parse", "--show-toplevel", "--is-inside-work-tree",
+        "--revs-only", "--end-of-options", "HEAD^{commit}", "HEAD^{tree}",
     )
     if identity is None or identity[0] != 0:
         return None
     lines = identity[1].splitlines()
-    if len(lines) != 2 or lines[1] != "true":
+    if len(lines) < 2 or lines[1] != "true":
         return None
     try:
         if Path(lines[0]).resolve() != repository:
             return None
     except (OSError, RuntimeError, ValueError):
         return None
-    return repository
+    # An unborn HEAD still has a valid worktree. Report the missing current
+    # commit/tree separately from a missing repository, as for a moved HEAD.
+    if len(lines) != 4 or not _is_full_git_object_id(lines[2]) or not _is_full_git_object_id(lines[3]):
+        return repository, None
+    return repository, (lines[2], lines[3])
 
 
 def _comparison_resolved_revision(repository: Path, revision: Any) -> tuple[str, str] | None:
@@ -3373,25 +3379,27 @@ def _live_comparison_provenance_mismatches(
                 revisions[key] = resolved
         return resolved
 
-    def resolve_head(root: Path) -> tuple[str, str] | None:
-        head = _comparison_git(root, "rev-parse", "--verify", "HEAD^{commit}")
-        if head is None or head[0] != 0:
-            return None
-        return resolve_revision(root, head[1])
+    def resolve_worktree(value: Any) -> tuple[Path, tuple[str, str] | None] | None:
+        worktree = _comparison_worktree(value)
+        if worktree is not None:
+            root, head = worktree
+            if head is not None:
+                revisions[root, head[0]] = head
+        return worktree
 
     measured = provenance["measured_checkout"]
-    repository = _comparison_worktree(measured.get("repository"))
-    if repository is None:
+    measured_worktree = resolve_worktree(measured.get("repository"))
+    if measured_worktree is None:
         mismatch("measured_checkout.repository_worktree")
         return mismatches
 
+    repository, current_revision = measured_worktree
     measured_revision = resolve_revision(repository, measured.get("commit"))
     if measured_revision is None:
         mismatch("measured_checkout.commit_resolution")
     elif measured_revision[1] != measured.get("tree"):
         mismatch("measured_checkout.tree_matches_commit")
 
-    current_revision = resolve_head(repository)
     if current_revision is None or current_revision[0] != measured.get("commit"):
         mismatch("measured_checkout.current_commit")
     if current_revision is None or current_revision[1] != measured.get("tree"):
@@ -3471,18 +3479,18 @@ def _live_comparison_provenance_mismatches(
         mismatch("runtime_reference.current_production_paths_dirty")
 
     harness = provenance["harness"]
-    harness_repository = _comparison_worktree(harness.get("repository"))
-    if harness_repository is None:
+    harness_worktree = resolve_worktree(harness.get("repository"))
+    if harness_worktree is None:
         mismatch("harness.repository_worktree")
         return mismatches
 
+    harness_repository, current_harness_revision = harness_worktree
     harness_revision = resolve_revision(harness_repository, harness.get("commit"))
     if harness_revision is None:
         mismatch("harness.commit_resolution")
     elif harness_revision[1] != harness.get("tree"):
         mismatch("harness.tree_matches_commit")
 
-    current_harness_revision = resolve_head(harness_repository)
     if current_harness_revision is None or current_harness_revision[0] != harness.get("commit"):
         mismatch("harness.current_commit")
     if current_harness_revision is None or current_harness_revision[1] != harness.get("tree"):
