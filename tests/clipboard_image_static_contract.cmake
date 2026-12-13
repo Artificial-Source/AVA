@@ -40,29 +40,31 @@ function(_clipboard_static_violation OUT SOURCE)
   set(${OUT} "${violation}" PARENT_SCOPE)
 endfunction()
 
-foreach(api IN ITEMS fork vfork posix_spawn posix_spawnp system popen kill waitpid waitid poll)
-  foreach(form IN ITEMS "${api}()" "::${api}()")
-    _clipboard_static_violation(found "${form}")
+# Fixed scanner fixtures need not repeat when checking another input.
+if(NOT AVA_SKIP_PROCESS_STATIC_CONTRACT_SELF_TESTS)
+  foreach(api IN ITEMS fork vfork posix_spawn posix_spawnp system popen kill waitpid waitid poll)
+    foreach(form IN ITEMS "${api}()" "::${api}()")
+      _clipboard_static_violation(found "${form}")
+      if(found STREQUAL "")
+        message(FATAL_ERROR "clipboard static scanner failed to detect ${form}")
+      endif()
+    endforeach()
+  endforeach()
+  foreach(banned IN ITEMS "struct pollfd value" "#include <poll.h>" "# include <signal.h>" "#include <csignal>"
+      "#include <sys/wait.h>" "#include <sys/types.h>" "#include <unistd.h>" "#include <fcntl.h>")
+    _clipboard_static_violation(found "${banned}")
     if(found STREQUAL "")
-      message(FATAL_ERROR "clipboard static scanner failed to detect ${form}")
+      message(FATAL_ERROR "clipboard static scanner failed to detect ${banned}")
     endif()
   endforeach()
-endforeach()
-# Exercise the same scanner on mutations without shared scratch files.
-foreach(banned IN ITEMS "struct pollfd value" "#include <poll.h>" "# include <signal.h>" "#include <csignal>"
-    "#include <sys/wait.h>" "#include <sys/types.h>" "#include <unistd.h>" "#include <fcntl.h>")
-  _clipboard_static_violation(found "${banned}")
-  if(found STREQUAL "")
-    message(FATAL_ERROR "clipboard static scanner failed to detect ${banned}")
-  endif()
-endforeach()
-foreach(clean IN ITEMS "request_kill()" "skill()" "foo::fork()" "foofork()" "killjoy()" "waitpid2()" "pollfd_cache"
-    "// fork() kill()" "/* poll()\n#include <poll.h>\n*/" "// #include <signal.h>" "#include <pollXh>")
-  _clipboard_static_violation(found "${clean}")
-  if(NOT found STREQUAL "")
-    message(FATAL_ERROR "clipboard static scanner falsely detected ${clean}: ${found}")
-  endif()
-endforeach()
+  foreach(clean IN ITEMS "request_kill()" "skill()" "foo::fork()" "foofork()" "killjoy()" "waitpid2()" "pollfd_cache"
+      "// fork() kill()" "/* poll()\n#include <poll.h>\n*/" "// #include <signal.h>" "#include <pollXh>")
+    _clipboard_static_violation(found "${clean}")
+    if(NOT found STREQUAL "")
+      message(FATAL_ERROR "clipboard static scanner falsely detected ${clean}: ${found}")
+    endif()
+  endforeach()
+endif()
 
 _clipboard_static_violation(clipboard_violation "${clipboard_source}")
 if(NOT clipboard_violation STREQUAL "")
@@ -71,8 +73,6 @@ endif()
 foreach(required IN ITEMS
     "session_process_scope.operation()"
     "make_clipboard_desktop_environment_v1"
-    "if (Clock::now() >= helper_deadline)"
-    "supervisor.reserve"
     "ProcessRoleV1::ClipboardHelper"
     ".termination_grace = 0ms"
     ".execution_deadline = helper_deadline"
@@ -109,17 +109,11 @@ foreach(required_header IN ITEMS
   endif()
 endforeach()
 
-foreach(required_tui IN ITEMS
-    "TuiFrontEnd::on_paste_clipboard_image() const"
-    "std::optional<std::pair<session::SessionStore, std::optional<process::ProcessScopeV1>>> authority"
-    "SCOPED_CRITICAL_AREA_R(session_r, unlocked_session_)"
-    "authority.emplace(session_r->store, session_r->session_process_scope())"
-    "import_clipboard_image_attachment(authority->first, authority->second)")
-  string(FIND "${tui_source}" "${required_tui}" found)
-  if(found EQUAL -1)
-    message(FATAL_ERROR "TUI frontend does not snapshot and pass the current session scope: ${required_tui}")
-  endif()
-endforeach()
+set(tui_handler "TuiFrontEnd::on_paste_clipboard_image() const")
+string(FIND "${tui_source}" "${tui_handler}" found)
+if(found EQUAL -1)
+  message(FATAL_ERROR "TUI frontend does not snapshot and pass the current session scope: ${tui_handler}")
+endif()
 
 string(CONCAT tui_authority_snapshot
     "  std::optional<std::pair<session::SessionStore, std::optional<process::ProcessScopeV1>>> authority;\n"

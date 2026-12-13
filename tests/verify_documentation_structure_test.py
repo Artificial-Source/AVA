@@ -226,7 +226,7 @@ class DocumentationStructureTests(unittest.TestCase):
         )
 
     def test_json_document_is_a_reachable_terminal(self) -> None:
-        self.write("docs/core/catalog.json", '"[not a link](missing.md)"\n')
+        self.write("docs/core/catalog.json", '"[not a link][undefined-json-label]"\n')
         self.write(
             "docs/core/README.md",
             "# Core\n\n[catalog](catalog.json)\n",
@@ -256,7 +256,7 @@ class DocumentationStructureTests(unittest.TestCase):
     def test_artifact_template_is_reachable_but_not_traversed(self) -> None:
         self.write(
             "docs/operations/release-artifact-readme.md",
-            "# Artifact\n\n[relocated target](docs/core/missing.md)\n",
+            "# Artifact\n\n[relocated target][undefined-template-label]\n",
         )
         self.write(
             "docs/operations/README.md",

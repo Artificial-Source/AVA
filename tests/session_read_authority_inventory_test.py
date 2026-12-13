@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grep inventory for runtime session-history authority boundaries.
+"""Source inventory for runtime session-history authority boundaries.
 
 Intentional pathname reads are limited to observational/noncurrent surfaces:
   * SessionStore listing inspection;
@@ -19,22 +19,66 @@ from __future__ import annotations
 
 import argparse
 import pathlib
-import subprocess
+import re
 import sys
 
 
-def grep(source: pathlib.Path, pattern: str, paths: list[str]) -> list[str]:
-    command = ["grep", "-RInE", "--include=*.cpp", "--include=*.h", pattern, *paths]
-    completed = subprocess.run(command, cwd=source, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    if completed.returncode not in (0, 1):
-        raise RuntimeError(f"grep failed ({completed.returncode}): {completed.stderr.strip()}")
-    return [line for line in completed.stdout.splitlines() if line]
+# A suffix match on "store." also covers named stores such as session_store.
+DIRECT_READ = re.compile(r"store[.](load|load_bounded|inspect_bounded|visit_entries|visit_entries_leased)[ \t\r\v\f]*[(]")
+LEGACY_METADATA = re.compile(r"load_session_metadata[ \t\r\v\f]*[(]")
+RUNTIME_BOUNDARIES = {
+    "src/ava/agent/message_builder.h": (
+        "build_messages(ava::session::SessionReadAuthority read_authority",
+    ),
+    "src/ava/app/runtime_compaction.h": (
+        "compact_runtime_context(session_ts& unlocked_session, ava::session::SessionReadAuthority read_authority",
+    ),
+    "src/ava/agent/agent_loop.h": (
+        "std::optional<ava::session::SessionReadAuthority> session_read_authority",
+    ),
+    "src/ava/app/runtime/Session.h": (
+        "create_ephemeral(store, invocation_inputs_.session_read_limits)",
+        "create_persistent(store, resources_.lease, invocation_inputs_.session_read_limits)",
+    ),
+}
 
 
-def require_text(source: pathlib.Path, relative: str, needle: str, failures: list[str]) -> None:
+def require_text(relative: str, text: str, failures: list[str], *needles: str) -> None:
+    for needle in needles:
+        if needle not in text:
+            failures.append(f"missing authority boundary in {relative}: {needle}")
+
+
+def read_required(source: pathlib.Path, relative: str, failures: list[str], *needles: str) -> str:
     text = (source / relative).read_text(encoding="utf-8")
-    if needle not in text:
-        failures.append(f"missing authority boundary in {relative}: {needle}")
+    require_text(relative, text, failures, *needles)
+    return text
+
+
+def check_runtime_sources(source: pathlib.Path, failures: list[str]) -> None:
+    direct_reads: list[str] = []
+    legacy_reads: list[str] = []
+    runtime_boundaries: dict[str, str] = {}
+    for module in ("app", "agent"):
+        for path in sorted((source / "src" / "ava" / module).rglob("*")):
+            if path.suffix not in {".cpp", ".h"} or not path.is_file():
+                continue
+            relative = path.relative_to(source).as_posix()
+            with path.open(encoding="utf-8", newline="\n") as stream:
+                text = stream.read()
+            if relative in RUNTIME_BOUNDARIES:
+                runtime_boundaries[relative] = text
+            for number, line in enumerate(text.split("\n"), 1):
+                if DIRECT_READ.search(line):
+                    direct_reads.append(f"{relative}:{number}:{line}")
+                if LEGACY_METADATA.search(line):
+                    legacy_reads.append(f"{relative}:{number}:{line}")
+    if direct_reads:
+        failures.append("authority-sensitive runtime code still performs direct SessionStore history reads:\n  " + "\n  ".join(direct_reads))
+    if legacy_reads:
+        failures.append("runtime code still uses pathname/lease metadata adapters instead of SessionReadAuthority:\n  " + "\n  ".join(legacy_reads))
+    for relative, needles in RUNTIME_BOUNDARIES.items():
+        require_text(relative, runtime_boundaries.get(relative, ""), failures, *needles)
 
 
 def main() -> int:
@@ -44,42 +88,29 @@ def main() -> int:
     source = args.source.absolute()
     failures: list[str] = []
 
-    direct_read_pattern = (
-        r"([[:alnum:]_]*store|[.]store)[.]"
-        r"(load|load_bounded|inspect_bounded|visit_entries|visit_entries_leased)[[:space:]]*[(]"
+    check_runtime_sources(source, failures)
+    authority_source = read_required(
+        source, "src/ava/session/session_store_authority.cpp", failures,
+        "struct SessionReadAuthority::State",
+        "state_->store.load_bounded(*state_->lease, state_->limits)",
+        "state_->store.load_bounded(state_->limits)",
+        "store.load_bounded(lease, read_limits",
+        "store_.load_bounded(*lease_, read_limits_",
     )
-    runtime_paths = ["src/ava/app", "src/ava/agent"]
-    direct_runtime_reads = grep(source, direct_read_pattern, runtime_paths)
-    if direct_runtime_reads:
-        failures.append("authority-sensitive runtime code still performs direct SessionStore history reads:\n  " + "\n  ".join(direct_runtime_reads))
-
-    legacy_metadata_reads = grep(source, r"load_session_metadata[[:space:]]*[(]", runtime_paths)
-    if legacy_metadata_reads:
-        failures.append("runtime code still uses pathname/lease metadata adapters instead of SessionReadAuthority:\n  " + "\n  ".join(legacy_metadata_reads))
-
-    require_text(source, "src/ava/agent/message_builder.h", "build_messages(ava::session::SessionReadAuthority read_authority", failures)
-    require_text(source, "src/ava/app/runtime_compaction.h", "compact_runtime_context(session_ts& unlocked_session, ava::session::SessionReadAuthority read_authority", failures)
-    require_text(source, "src/ava/agent/agent_loop.h", "std::optional<ava::session::SessionReadAuthority> session_read_authority", failures)
-    require_text(source, "src/ava/app/runtime/Session.h", "create_ephemeral(store, invocation_inputs_.session_read_limits)", failures)
-    require_text(source, "src/ava/app/runtime/Session.h", "create_persistent(store, resources_.lease, invocation_inputs_.session_read_limits)", failures)
-    require_text(source, "src/ava/session/session_store_authority.cpp", "struct SessionReadAuthority::State", failures)
-    require_text(source, "src/ava/session/session_store_authority.cpp", "state_->store.load_bounded(*state_->lease, state_->limits)", failures)
-    require_text(source, "src/ava/session/session_store_authority.cpp", "state_->store.load_bounded(state_->limits)", failures)
-    require_text(source, "src/ava/session/session_store_authority.cpp", "store.load_bounded(lease, read_limits", failures)
-    require_text(source, "src/ava/session/session_store_authority.cpp", "store_.load_bounded(*lease_, read_limits_", failures)
-    require_text(source, "src/ava/session/session_branch.cpp", "source->load_bounded(*source_lease, *options.read_limits", failures)
-    branch_source = (source / "src/ava/session/session_branch.cpp").read_text(encoding="utf-8")
-    authority_source = (source / "src/ava/session/session_store_authority.cpp").read_text(encoding="utf-8")
+    branch_source = read_required(
+        source, "src/ava/session/session_branch.cpp", failures,
+        "source->load_bounded(*source_lease, *options.read_limits",
+    )
     if "source->load(*source_lease)" in branch_source:
         failures.append("branch-summary preparation still contains an unbounded exact-lease source load")
     if "store.load(lease)" in authority_source or "store_.load(*lease_)" in authority_source:
         failures.append("persistent append-target preflight/revalidation still contains an unbounded exact-lease load")
 
     # Keep the small observational pathname inventory visible and intentional.
-    require_text(source, "src/ava/session/session_tree.cpp", "load_session_metadata(*store)", failures)
-    require_text(source, "src/ava/session/session_metadata.cpp", "auto entries = store.load();", failures)
-    require_text(source, "src/ava/session/transcript.cpp", "auto entries = store.load_bounded(", failures)
-    require_text(source, "src/ava/session/session_store_read.cpp", "inspect_bounded_for_listing", failures)
+    read_required(source, "src/ava/session/session_tree.cpp", failures, "load_session_metadata(*store)")
+    read_required(source, "src/ava/session/session_metadata.cpp", failures, "auto entries = store.load();")
+    read_required(source, "src/ava/session/transcript.cpp", failures, "auto entries = store.load_bounded(")
+    read_source = read_required(source, "src/ava/session/session_store_read.cpp", failures, "inspect_bounded_for_listing")
 
     # Snapshot sort keys before comparison: filesystem changes/removal must
     # never change the relation while std::sort is using it.
@@ -89,7 +120,6 @@ def main() -> int:
         if "std::filesystem::" in comparator or "last_write_time(" in comparator:
             failures.append("session catalog comparator still queries mutable filesystem state")
 
-    read_source = (source / "src/ava/session/session_store_read.cpp").read_text(encoding="utf-8")
     if "std::ifstream" in read_source:
         failures.append("session compatibility loader still reopens a pathname stream")
 

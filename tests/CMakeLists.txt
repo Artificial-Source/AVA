@@ -1195,7 +1195,7 @@ if(Python3_Interpreter_FOUND)
     endif()
     add_test(NAME ava_tests.${_ava_contract}_static_contract_negative
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verify_process_static_contract_test.py
-        --cmake ${CMAKE_COMMAND} --family ${_ava_contract}
+        --cmake ${CMAKE_COMMAND} --family ${_ava_contract} --skip-scanner-self-tests
         --scanner ${CMAKE_CURRENT_SOURCE_DIR}/${_ava_contract}_static_contract.cmake
         --source ${CMAKE_SOURCE_DIR}/src/ava/${_ava_contract_directory}/${_ava_contract}.cpp
         --header ${CMAKE_SOURCE_DIR}/src/ava/${_ava_contract_directory}/${_ava_contract}.h
