@@ -112,7 +112,7 @@ import stat
 import statistics
 import tempfile
 import threading
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
 SCHEMA_VERSION = "ava.backend-benchmark.v2"
@@ -244,6 +244,7 @@ PROCESS_PROVENANCE_SPLIT_FIELDS = (
 FULL_GIT_OBJECT_ID = re.compile(r"^[0-9a-f]{40}$")
 FULL_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 GIT_ENTRY_MODE = re.compile(r"^[0-7]{6}$")
+NONCANONICAL_SCOPE_COMPONENT = re.compile(r"(?:^|/)\.{0,2}(?:/|\Z)")
 
 
 def positive_int(value: str) -> int:
@@ -2811,15 +2812,9 @@ def _has_complete_process_source_scopes(provenance: dict[str, Any]) -> bool:
 
 
 def _canonical_scope_entry_path(value: Any) -> bool:
-    if not isinstance(value, str) or not value:
-        return False
-    path = PurePosixPath(value)
-    return (
-        not path.is_absolute()
-        and path.as_posix() == value
-        and value != "."
-        and all(part not in ("", ".", "..") for part in path.parts)
-    )
+    # Reject ".", ".." and empty components (including leading/trailing slashes)
+    # without constructing and normalizing a path for every Git entry.
+    return isinstance(value, str) and NONCANONICAL_SCOPE_COMPONENT.search(value) is None
 
 
 def _validate_source_scope_identity(
@@ -3351,6 +3346,12 @@ def _exact_json_identity_equal(first: Any, second: Any) -> bool:
         return False
 
 
+def _validated_source_scopes_equal(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    # The closed scope schema has only string leaves except entry_count.
+    # Distinguish 1, 1.0 and True just as canonical JSON does.
+    return first == second and type(first["entry_count"]) is type(second["entry_count"])
+
+
 def _live_comparison_provenance_mismatches(
     document: dict[str, Any], cohort: str
 ) -> list[str]:
@@ -3421,11 +3422,11 @@ def _live_comparison_provenance_mismatches(
         else:
             recorded_families = provenance["family_sources"]
             for family in PROCESS_FAMILY_NAMES:
-                if not _exact_json_identity_equal(
+                if not _validated_source_scopes_equal(
                     regenerated_families[family], recorded_families[family]
                 ):
                     mismatch(f"family_sources.{family}")
-            if not _exact_json_identity_equal(
+            if not _validated_source_scopes_equal(
                 regenerated_shared, provenance["shared_process_source"]
             ):
                 mismatch("shared_process_source")
