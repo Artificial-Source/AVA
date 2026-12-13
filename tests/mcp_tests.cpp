@@ -625,7 +625,9 @@ void test_mcp_stdio_client_lists_and_calls_tools()
     expect(global_shutdown.has_value(), "MCP global cwd test server shuts down cleanly");
   }
 
-  auto client = ava::mcp::McpStdioClient::start(fake_server_config(root), fake_client_options(workspace));
+  auto echo_server = fake_server_config(root);
+  echo_server.args = {"echo-tool-argument"};
+  auto client = ava::mcp::McpStdioClient::start(echo_server, fake_client_options(workspace));
   expect(client.has_value(), client ? "MCP stdio client initializes fake server" : "MCP stdio client initializes fake server: " + client.error().format());
   if (!client)
     return;
@@ -638,7 +640,7 @@ void test_mcp_stdio_client_lists_and_calls_tools()
   expect(!pre_canceled && pre_canceled.error().code() == ava::core::ErrorCode::Canceled && pre_canceled.error().message().find("canceled") != std::string::npos,
          "MCP stdio client maps cancellation before tools/call to a deterministic typed canceled error");
   auto result = (*client)->call_tool("echo", "{\n  \"text\": \"hello\"\n}");
-  expect(result && !result->is_error && result->content == "MCP call ok",
+  expect(result && !result->is_error && result->content == "hello",
          result ? "MCP stdio client sends newline-delimited compact JSON to standard stdio servers"
                 : "MCP stdio client sends newline-delimited compact JSON to standard stdio servers: " + result.error().format());
   for (std::string_view const invalid : {"{\"text\":\"raw\nline\"}", "{\"text\":\"raw\rline\"}"})
@@ -648,8 +650,8 @@ void test_mcp_stdio_client_lists_and_calls_tools()
            "MCP rejects raw line breaks in JSON strings before writing a frame");
   }
   auto escaped = (*client)->call_tool("echo", " \r\n{\t\"text\": \"space \\\\ slash \\\" quote \\n escaped newline\"\r\n}\t");
-  expect(escaped && !escaped->is_error && escaped->content == "MCP call ok",
-         "MCP framing preserves escaped string bytes and remains usable after invalid arguments");
+  expect(escaped && !escaped->is_error && escaped->content == "space \\ slash \" quote \n escaped newline",
+         "MCP peer receives the decoded backslash, quote, and newline after invalid arguments");
   auto resources = (*client)->list_resources();
   expect(resources && resources->size() == 1 && resources->front().uri == "file:///workspace/notes.md" && resources->front().mime_type == "text/markdown",
          resources ? "MCP stdio client lists resources" : "MCP stdio client lists resources: " + resources.error().format());

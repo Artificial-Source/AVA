@@ -240,6 +240,16 @@ int main(int argc, char** argv)
                                "{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"MCP slow "
                                "call ok\"}]}"));
       }
+      else if (mode == "echo-tool-argument")
+      {
+        auto const params = ava::core::json::object_field(*message, "params");
+        auto const arguments = params ? ava::core::json::object_field(*params, "arguments") : std::nullopt;
+        auto const text = arguments ? ava::core::json::string_field(*arguments, "text") : std::nullopt;
+        if (text)
+          write_message(response(*id, "{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":" + json_string(*text) + "}]}"));
+        else
+          write_message(error_response(*id, "expected a string text argument"));
+      }
       else
       {
         write_message(response(*id,
