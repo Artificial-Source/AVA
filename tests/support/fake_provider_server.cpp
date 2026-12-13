@@ -415,24 +415,22 @@ std::string mcp_tool_body()
 
 std::string parallel_read_search_body(int request_index)
 {
-  if (request_index == 0)
-  {
-    auto const read_args = std::string("{\"path\":\"notes.txt\"}");
-    auto const list_args = std::string("{\"path\":\".\",\"max_entries\":20}");
-    auto const glob_args = std::string("{\"pattern\":\"*.txt\"}");
-    auto const grep_args = std::string("{\"pattern\":\"alpha\",\"include\":\"*.txt\",\"max_matches\":10,\"literal\":true}");
-    return std::string("{\"choices\":[{\"message\":{\"tool_calls\":[") +
-           "{\"id\":\"call_read\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"" + json_escape(read_args) + "\"}}," +
-           "{\"id\":\"call_list\",\"type\":\"function\",\"function\":{\"name\":\"list_directory\",\"arguments\":\"" + json_escape(list_args) + "\"}}," +
-           "{\"id\":\"call_glob\",\"type\":\"function\",\"function\":{\"name\":\"glob\",\"arguments\":\"" + json_escape(glob_args) + "\"}}," +
-           "{\"id\":\"call_grep\",\"type\":\"function\",\"function\":{\"name\":\"grep\",\"arguments\":\"" + json_escape(grep_args) + "\"}}" +
-           "]},\"finish_reason\":\"tool_calls\"}]}";
-  }
   if (request_index == 1)
-    return tool_body("call_write", "write_file", "{\"path\":\"notes.txt\",\"content\":\"mutated-visible\\n\"}");
+    return tool_body("call_followup_write", "write_file", R"({"path":"extra.txt","content":"follow-up-visible\n"})");
   if (request_index == 2)
-    return read_tool_body("notes.txt", "call_post_read");
-  return text_body("parallel-read-search complete");
+    return read_tool_body("extra.txt", "call_followup_read");
+  if (request_index != 0)
+    return text_body("parallel-read-search complete");
+
+  // The scheduler only sees one assistant turn at a time. Keep both read epochs and the write in the same batch.
+  return R"({"choices":[{"message":{"tool_calls":[
+    {"id":"call_read","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}},
+    {"id":"call_list","type":"function","function":{"name":"list_directory","arguments":"{\"path\":\".\",\"max_entries\":20}"}},
+    {"id":"call_glob","type":"function","function":{"name":"glob","arguments":"{\"pattern\":\"*.txt\"}"}},
+    {"id":"call_grep","type":"function","function":{"name":"grep","arguments":"{\"pattern\":\"alpha\",\"include\":\"*.txt\",\"max_matches\":10,\"literal\":true}"}},
+    {"id":"call_write","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"notes.txt\",\"content\":\"mutated-visible\\n\"}"}},
+    {"id":"call_post_read","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"notes.txt\"}"}}
+  ]},"finish_reason":"tool_calls"}]})";
 }
 
 std::string e2e_tool_body(int request_index, std::string_view target_path)

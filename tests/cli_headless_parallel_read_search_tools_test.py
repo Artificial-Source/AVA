@@ -19,7 +19,8 @@ import threading
 from fake_provider import launch_fake_provider
 from timeout_support import test_timeout
 
-CALL_ORDER = ("call_read", "call_list", "call_glob", "call_grep", "call_write", "call_post_read")
+BARRIER_CALLS = ("call_read", "call_list", "call_glob", "call_grep", "call_write", "call_post_read")
+CALL_ORDER = (*BARRIER_CALLS, "call_followup_write", "call_followup_read")
 
 
 def write_models(config_dir: pathlib.Path) -> None:
@@ -107,18 +108,49 @@ def assert_provider_order(records: list[dict[object, object]], session_text: str
     results = event_call_ids(records, "tool_result")
     require(starts == list(CALL_ORDER), f"tool_start order {starts} != {list(CALL_ORDER)}")
     require(results == list(CALL_ORDER), f"tool_result order {results} != {list(CALL_ORDER)}")
-    for call_id in CALL_ORDER[:4]:
+    for call_id in BARRIER_CALLS[:4]:
         result = payload_for_call(records, "tool_result", call_id)
         require(result is not None and result.get("status") == "success",
                 f"read/search tool {call_id} did not succeed: {result}")
     first_read = payload_for_call(records, "tool_result", "call_read")
-    require("alpha original" in json.dumps(first_read), f"first read did not return fixture bytes: {first_read}")
-    for call_id in CALL_ORDER:
-        require(call_id in session_text, f"session replay is missing tool id {call_id}")
-        start = session_text.find(call_id)
-        require(start != -1, f"session replay missing {call_id}")
-    positions = [session_text.find(call_id) for call_id in CALL_ORDER]
-    require(positions == sorted(positions), f"session replay tool ids are not in provider order: {positions}")
+    require(first_read["result"]["content"] == "alpha original\n", f"first read did not return fixture bytes: {first_read}")
+    grep = payload_for_call(records, "tool_result", "call_grep")
+    require({match["line"] for match in grep["result"]["matches"]} == {"alpha original", "alpha extra"},
+            f"pre-write search did not see both original files: {grep}")
+
+    entries = jsonl_records(session_text)
+    calls = [entry["data"] for entry in entries
+             if entry["type"] == "assistant_output_item" and entry["data"]["kind"] == "function_call"]
+    require([call["call_id"] for call in calls] == starts, "session calls are not in provider order")
+    turns = [call["assistant_turn_id"] for call in calls]
+    require(len(set(turns[:len(BARRIER_CALLS)])) == 1,
+            "read/search, write and post-read must share one assistant turn")
+    require(len(set(turns)) == 3, "follow-up write and read must each run in a distinct later turn")
+    replayed = [entry["data"]["call_id"] for entry in entries if entry["type"] == "tool_result"]
+    require(replayed == results, f"session results are not in provider order: {replayed}")
+
+
+def assert_file_effects(records: list[dict[object, object]], workspace: pathlib.Path, *, denied: bool) -> None:
+    # A separate follow-up target leaves both writes independently observable on disk.
+    for write_id, read_id, filename, original, replacement in (
+        ("call_write", "call_post_read", "notes.txt", "alpha original\n", "mutated-visible\n"),
+        ("call_followup_write", "call_followup_read", "extra.txt", "alpha extra\n", "follow-up-visible\n"),
+    ):
+        write = payload_for_call(records, "tool_result", write_id)
+        require(write is not None, f"missing tool result for {write_id}")
+        if denied:
+            require(write.get("status") == "error" and write.get("category") == "permission_denied",
+                    f"plan-mode print did not deny {write_id}: {write}")
+        else:
+            require(write.get("status") == "success", f"RPC {write_id} did not succeed: {write}")
+        read = payload_for_call(records, "tool_result", read_id)
+        require(read is not None and read.get("status") == "success", f"{read_id} did not succeed: {read}")
+        expected = original if denied else replacement
+        require(read["result"]["content"] == expected, f"{read_id} did not observe {expected!r}: {read}")
+        if denied:
+            require(replacement.rstrip("\n") not in json.dumps(read), f"{read_id} exposed denied content: {read}")
+        actual = (workspace / filename).read_text(encoding="utf-8")
+        require(actual == expected, f"{filename} after {write_id}: expected {expected!r}, got {actual!r}")
 
 
 def run_print_case(ava: pathlib.Path, provider_exe: pathlib.Path, root: pathlib.Path) -> None:
@@ -161,19 +193,7 @@ def run_print_case(ava: pathlib.Path, provider_exe: pathlib.Path, root: pathlib.
         records = jsonl_records(stdout)
         session_text = session_jsonl_text(pathlib.Path(environment["XDG_STATE_HOME"]))
         assert_provider_order(records, session_text)
-        write_payload = payload_for_call(records, "tool_result", "call_write")
-        require(write_payload is not None, "print run missing write tool_result")
-        require(
-            write_payload.get("status") == "error" and write_payload.get("category") == "permission_denied",
-            f"plan-mode print write was not permission-denied: {write_payload}",
-        )
-        post_payload = payload_for_call(records, "tool_result", "call_post_read")
-        require(post_payload is not None, "print run missing post-mutation tool_result")
-        post_blob = json.dumps(post_payload)
-        require("alpha original" in post_blob, f"denied write must leave original post-read content visible: {post_payload}")
-        require("mutated-visible" not in post_blob, f"denied write must not expose mutated content: {post_payload}")
-        require((workspace / "notes.txt").read_text(encoding="utf-8") == "alpha original\n",
-                "denied print write changed the workspace file")
+        assert_file_effects(records, workspace, denied=True)
         require("permrule_" not in session_text, "print parallel opt-in must not persist new permission grants")
         provider.finish(test_timeout(8))
     finally:
@@ -301,12 +321,7 @@ def run_rpc_case(ava: pathlib.Path, provider_exe: pathlib.Path, root: pathlib.Pa
                 f"missing or unsolicited RPC terminal response: {responses}")
         session_text = session_jsonl_text(pathlib.Path(environment["XDG_STATE_HOME"]))
         assert_provider_order(records, session_text)
-        post_payload = payload_for_call(records, "tool_result", "call_post_read")
-        require(post_payload is not None, "RPC run missing post-mutation tool_result")
-        require("mutated-visible" in json.dumps(post_payload),
-                f"RPC post-mutation read did not observe barrier-visible content: {post_payload}")
-        notes = (workspace / "notes.txt").read_text(encoding="utf-8")
-        require(notes == "mutated-visible\n", f"workspace notes.txt was not mutated exactly: {notes!r}")
+        assert_file_effects(records, workspace, denied=False)
         provider.finish(test_timeout(8))
 
 
