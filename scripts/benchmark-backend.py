@@ -2704,6 +2704,14 @@ def process_smoke_checks(results: Sequence[dict[str, Any]], capabilities: dict[s
 
 
 def execute_process(args: argparse.Namespace) -> dict[str, Any]:
+    document = _collect_process_document(args)
+    if args.suite == "process-smoke":
+        document["checks"] = process_smoke_checks(document["results"], document["capabilities"])
+    validate_process_document(document)
+    return document
+
+
+def _collect_process_document(args: argparse.Namespace) -> dict[str, Any]:
     harness_repository = Path(__file__).resolve().parents[1]
     measured_source_root = args.measured_source_root
     driver_commands: list[dict[str, Any]] = []
@@ -2824,7 +2832,7 @@ def execute_process(args: argparse.Namespace) -> dict[str, Any]:
             "clock": "monotonic_ns_and_steady_clock",
             "environment_policy": "fixed_allowlist_no_host_environment_inheritance",
         }
-        document: dict[str, Any] = {
+        return {
             "schema_version": PROCESS_SCHEMA_VERSION,
             "contract_version": PROCESS_CONTRACT_VERSION,
             "generated_at_utc": started_at,
@@ -2836,9 +2844,6 @@ def execute_process(args: argparse.Namespace) -> dict[str, Any]:
             "results": results,
             "checks": [],
         }
-        document["checks"] = process_smoke_checks(results, capabilities) if args.suite == "process-smoke" else []
-        validate_process_document(document)
-        return document
 
 
 def _statistics_equal(actual: Any, expected: Any) -> bool:

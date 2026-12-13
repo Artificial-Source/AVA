@@ -1579,6 +1579,108 @@ class BenchmarkHarnessTests(unittest.TestCase):
         checks = {check["name"]: check["passed"] for check in self.module.process_smoke_checks(document["results"], capabilities)}
         self.assertFalse(checks["application_startup_not_catastrophic"])
 
+    def test_process_smoke_cli_enforces_every_gate(self) -> None:
+        # Substitute only measurement collection. Exercise real scoring,
+        # validation, JSON output, diagnostics and exit status on every run.
+        document = self.valid_process_document()
+        document["suite"] = "process-smoke"
+        document["capabilities"].update(process_supervisor=True, platform_backend="posix")
+        results = {}
+        for key, spec in self.module.PROCESS_RESULT_SPECS.items():
+            case = spec.get("case", key)
+            metadata = {}
+            metrics = {"helper_invocation_ns": 10}
+            if "records" in spec:
+                metrics["record_count"] = spec["records"]
+            if spec["family"] == "monitor":
+                checks = self.module._MONITOR_CHECKS
+                metadata["monitor_backend"] = "automatic_pidfd" if "pidfd" in key else "posix_fallback"
+                metrics.update(hold_milliseconds=500, wall_time_ns=500_000_000, fallback_probes_delta=0)
+            elif key.startswith("family_"):
+                results[key] = self.measured_process_result(key)
+                continue
+            else:
+                checks = self.module._SMOKE_CASE_CHECKS[case]
+            if case == "process-idle-scope":
+                metrics["rss_delta_kib"] = 1
+            elif case == "process-warm-sequential":
+                metrics.update(warmup_count=1, iteration_count=1)
+            elif case == "process-concurrent":
+                metrics["batch_spawn_commit_ns"] = 1
+            count = spec["records"] if case == "process-concurrent" else 1
+            samples = [
+                {"run": 1, "observation": n, "value": 1, "metrics": metrics.copy(),
+                 "checks": dict.fromkeys(checks, True)}
+                for n in range(1, count + 1)
+            ]
+            results[key] = self.module.process_measured_result(key, samples, 1, metadata)
+        document["results"] = [results[key] for key in self.module.PROCESS_EXPECTED_RESULT_IDS]
+
+        # Each row corrupts one piece of evidence at the admission boundary.
+        # None means the helper returned a structured unsupported result.
+        breaches = {
+            "application_startup_not_catastrophic": ("application_warm_startup", "value", 30_000_000_000),
+            "application_idle_rss_not_catastrophic": ("application_idle_rss", "value", 4 * 1024 * 1024),
+            "required_process_cases_measured": ("supervisor_first_spawn_commit", None, None),
+            "pidfd_cases_honest": ("monitor_idle_pidfd_1", None, None),
+            "idle_scope_not_catastrophic": ("supervisor_idle_scope_startup", "value", 5_000_000_000),
+            "idle_scope_rss_not_catastrophic": ("supervisor_idle_scope_startup", "rss_delta_kib", -256 * 1024),
+            "concurrent_64_not_catastrophic": ("supervisor_concurrent_records_64", "batch_spawn_commit_ns", 30_000_000_000),
+            "shutdown_64_not_catastrophic": ("supervisor_shared_budget_shutdown_64", "value", 15_000_000_000),
+            "fallback_probe_bound": ("monitor_idle_posix_fallback_64", "fallback_probes_delta", 777),
+            "helper_invocations_not_catastrophic": ("supervisor_first_spawn_commit", "helper_invocation_ns", 30_000_000_000),
+            "all_measured_correctness_checks": ("family_plugin_lifecycle", "omit", "immediate_child_guard"),
+            "all_legacy_family_lifecycles_measured": ("family_mcp_lifecycle", None, None),
+        }
+        for key in ("supervisor_leader_first_descendant_cleanup", "supervisor_term_refusal_escalation"):
+            breaches[f"{key}_not_catastrophic"] = (key, "value", 5_000_000_000)
+        for key in ("monitor_idle_pidfd_64", "monitor_idle_posix_fallback_64"):
+            breaches[f"{key}_cpu_not_catastrophic"] = (key, "value", 500_000_000)
+        for family in ("curl", "plugin", "mcp", "lsp", "bash"):
+            key = f"family_{family}_lifecycle"
+            breaches[f"{key}_not_catastrophic"] = (key, "value", 10_000_000_000)
+
+        with benchmark_temporary_directory() as temporary:
+            output = pathlib.Path(temporary) / "smoke.json"
+            argv = [
+                "--ava", sys.executable, "--benchmark-helper", sys.executable,
+                "--suite", "process-smoke", "--runs", "1", "--output", str(output),
+            ]
+
+            def run(candidate, expected_exit):
+                stderr = io.StringIO()
+                with (
+                    mock.patch.object(self.module, "_collect_process_document", return_value=candidate),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    status = self.module.main(argv)
+                self.assertEqual(status, expected_exit, stderr.getvalue())
+                report = self.module.json.loads(output.read_text(encoding="utf-8"))
+                self.assertCountEqual([check["name"] for check in report["checks"]], breaches)
+                return {check["name"] for check in report["checks"] if not check["passed"]}, stderr.getvalue()
+
+            self.assertEqual(run(document, 0), (set(), ""))
+            for gate, (key, metric, boundary) in breaches.items():
+                with self.subTest(gate=gate):
+                    candidate = copy.deepcopy(document)
+                    index = self.module.PROCESS_EXPECTED_RESULT_IDS.index(key)
+                    if metric is None:
+                        candidate["results"][index] = self.module.process_unsupported_result(key, "fixture_unavailable")
+                    else:
+                        result = candidate["results"][index]
+                        sample = result["samples"][-1]
+                        if metric == "value":
+                            sample["value"] = boundary
+                        elif metric == "omit":
+                            del sample["checks"][boundary]
+                        else:
+                            sample["metrics"][metric] = boundary
+                        result["statistics"] = self.module.process_statistics(result["samples"])
+                    failures, diagnostic = run(candidate, 1)
+                    self.assertIn(gate, failures)
+                    self.assertIn(f"smoke invariant failed: {gate} ", diagnostic)
+
     def smoke_gate(self, result, name="all_measured_correctness_checks"):
         document = self.valid_process_document()
         index = self.module.PROCESS_EXPECTED_RESULT_IDS.index(result["id"])
