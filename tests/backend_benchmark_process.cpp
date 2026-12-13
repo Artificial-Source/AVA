@@ -513,26 +513,27 @@ void benchmark_concurrent(BackendBenchmarkOptions const& options)
     fail("concurrent spawn benchmark failed to commit every child: " + first_error);
   std::vector<SpawnResultV1> children;
   children.reserve(options.records);
-  bool statuses_ok = true;
   for (auto& slot : slots)
   {
     if (!slot)
       fail("concurrent spawn benchmark has an empty child slot");
     children.push_back(std::move(*slot));
   }
+   // Commit timing is complete. Let every child exit before waiting for any one
+   // record's group-cleanup observations, even if an earlier release failed.
   bool released_children = true;
   for (auto& child : children)
   {
-    if (child.standard_input)
-    {
-      released_children = released_children && write_release(*child.standard_input, Clock::now() + 2s);
-      child.standard_input->close();
-      child.standard_input.reset();
-    }
-    else
+    if (!child.standard_input || !write_release(*child.standard_input, Clock::now() + 2s))
       released_children = false;
-    auto status = supervisor->wait(child.handle, Clock::now() + std::chrono::milliseconds(options.deadline_milliseconds));
-    statuses_ok = statuses_ok && status && terminal_status_ok(*status, TerminationReasonV1::NaturalExit, ExitKindV1::Exited) && status->exit_code == 0;
+    close_endpoints(child);
+  }
+  bool statuses_ok = true;
+  for (auto const& child : children)
+  {
+    auto const status = supervisor->wait(child.handle, Clock::now() + std::chrono::milliseconds(options.deadline_milliseconds));
+    if (!status || !terminal_status_ok(*status, TerminationReasonV1::NaturalExit, ExitKindV1::Exited) || !status->has_exit_code || status->exit_code != 0)
+      statuses_ok = false;
   }
   auto const checks = finalize_driver(supervisor, children, options.records, Clock::now() + std::chrono::milliseconds(options.deadline_milliseconds));
   auto common_checks = driver_check_fields(checks);
@@ -671,8 +672,10 @@ void benchmark_shared_shutdown(BackendBenchmarkOptions const& options)
   for (auto& child : children)
   {
     auto status = supervisor->wait(child.handle, Clock::now() + 500ms);
-    statuses = statuses && status && terminal_status_ok(*status, TerminationReasonV1::ApplicationShutdown, ExitKindV1::Signaled);
-    endpoints_eof = endpoints_eof && child.standard_output && read_to_eof(*child.standard_output, Clock::now() + 2s);
+    if (!status || !terminal_status_ok(*status, TerminationReasonV1::ApplicationShutdown, ExitKindV1::Signaled))
+      statuses = false;
+    if (!child.standard_output || !read_to_eof(*child.standard_output, Clock::now() + 2s))
+      endpoints_eof = false;
   }
   auto const snapshot = supervisor->snapshot();
   for (auto& child : children)
@@ -723,8 +726,10 @@ void cleanup_monitor_children(std::unique_ptr<Supervisor>& supervisor, std::vect
   for (auto& child : children)
   {
     auto status = supervisor->wait(child.handle, Clock::now() + 500ms);
-    statuses = statuses && status && status->cleanup == CleanupStateV1::Complete;
-    endpoints_eof = endpoints_eof && child.standard_output && read_to_eof(*child.standard_output, Clock::now() + 2s);
+    if (!status || status->cleanup != CleanupStateV1::Complete)
+      statuses = false;
+    if (!child.standard_output || !read_to_eof(*child.standard_output, Clock::now() + 2s))
+      endpoints_eof = false;
   }
   for (auto& child : children)
     close_endpoints(child);
@@ -762,7 +767,9 @@ void benchmark_monitor(BackendBenchmarkOptions const& options, bool force_fallba
   {
     children.push_back(spawn_fixture(*supervisor, application, options, "ready-gate", StreamModeV1::Capture, StreamModeV1::Capture));
     std::string received;
-    ready = ready && children.back().standard_output && read_until(*children.back().standard_output, received, "READY\n", Clock::now() + 2s);
+    auto& output = children.back().standard_output;
+    if (!output || !read_until(*output, received, "READY\n", Clock::now() + 2s))
+      ready = false;
   }
 
   if (force_fallback)

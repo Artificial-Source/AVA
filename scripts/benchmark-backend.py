@@ -8,26 +8,109 @@ It does not make cross-machine performance claims.
 
 from __future__ import annotations
 
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+
+def _owned_children() -> list[int]:
+    """Return kernel-reported direct children of this single-threaded owner."""
+    with open(f"/proc/self/task/{os.getpid()}/children", encoding="ascii") as children:
+        return [int(pid) for pid in children.read().split()]
+
+
+def _reap_owned_descendants() -> None:
+    """Kill/reap only direct children; subreaper adoption brings escaped sessions here."""
+    deadline = time.monotonic() + 5
+    while True:
+        children = _owned_children()
+        for pid in children:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        while True:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if pid == 0:
+                break
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"benchmark owner could not reap children: {_owned_children()}")
+        time.sleep(0.005)
+
+
+def _owned_process_main(result_fd: int, command: Sequence[str]) -> int:
+    """Private Linux child owner; no unrelated process can become our child."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), "cannot establish benchmark child ownership")
+    canceled = False
+    launching = True
+
+    def cancel(_number, _frame):
+        nonlocal canceled
+        canceled = True
+        if not launching:
+            raise SystemExit(143)
+
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, cancel)
+    started = time.monotonic_ns()
+    process = None
+    try:
+        if canceled:
+            return 143
+        process = subprocess.Popen(list(command), stdin=subprocess.DEVNULL)
+        launching = False
+        if canceled:
+            return 143
+        process.wait()
+        elapsed = time.monotonic_ns() - started
+        os.write(result_fd, json.dumps([elapsed, process.returncode]).encode())
+        return 0
+    finally:
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, signal.SIG_IGN)
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
+        # Never wait for inherited output pipes before killing adopted children.
+        _reap_owned_descendants()
+        if process is not None:
+            process.wait(timeout=1)
+        os.close(result_fd)
+
+
+# The private owner starts once per invocation. Keep it in the hashed harness
+# script but don't initialize the CLI, HTTP server or reporting stack there.
+if __name__ == "__main__" and len(sys.argv) > 3 and sys.argv[1] == "--owned-process":
+    sys.exit(_owned_process_main(int(sys.argv[2]), sys.argv[3:]))
+
+
 import argparse
 from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import http.server
-import json
 import math
-import os
 import platform
 import re
 import resource
 import shutil
-import signal
 import stat
 import statistics
-import subprocess
-import sys
 import tempfile
 import threading
-import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterator, Sequence
 
@@ -382,80 +465,6 @@ def measured_result(
     return result
 
 
-def _owned_children() -> list[int]:
-    """Return kernel-reported direct children of this single-threaded owner."""
-    return [int(pid) for pid in Path(f"/proc/self/task/{os.getpid()}/children").read_text().split()]
-
-
-def _reap_owned_descendants() -> None:
-    """Kill/reap only direct children; subreaper adoption brings escaped sessions here."""
-    deadline = time.monotonic() + 5
-    while True:
-        children = _owned_children()
-        for pid in children:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        while True:
-            try:
-                pid, _ = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                return
-            if pid == 0:
-                break
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"benchmark owner could not reap children: {_owned_children()}")
-        time.sleep(0.005)
-
-
-def _owned_process_main(result_fd: int, command: Sequence[str]) -> int:
-    """Private Linux child owner; no unrelated process can become our child."""
-    import ctypes
-
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
-        raise OSError(ctypes.get_errno(), "cannot establish benchmark child ownership")
-    canceled = False
-    launching = True
-
-    def cancel(_number, _frame):
-        nonlocal canceled
-        canceled = True
-        if not launching:
-            raise SystemExit(143)
-
-    for number in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(number, cancel)
-    started = time.monotonic_ns()
-    process = None
-    try:
-        if canceled:
-            return 143
-        process = subprocess.Popen(list(command), stdin=subprocess.DEVNULL)
-        launching = False
-        if canceled:
-            return 143
-        process.wait()
-        elapsed = time.monotonic_ns() - started
-        os.write(result_fd, json.dumps([elapsed, process.returncode]).encode())
-        return 0
-    finally:
-        for number in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(number, signal.SIG_IGN)
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=0.1)
-            except subprocess.TimeoutExpired:
-                pass
-        # Never wait for inherited output pipes before killing adopted children.
-        _reap_owned_descendants()
-        if process is not None:
-            process.wait(timeout=1)
-        os.close(result_fd)
-
-
 def run_process(command: Sequence[str], cwd: Path, environment: dict[str, str], timeout: float) -> tuple[float, subprocess.CompletedProcess[str]]:
     """Run with bounded output collection and descendant cleanup on every exit.
 
@@ -466,7 +475,7 @@ def run_process(command: Sequence[str], cwd: Path, environment: dict[str, str], 
     """
     linux = sys.platform.startswith("linux")
     read_fd, write_fd = os.pipe() if linux else (-1, -1)
-    invocation = ([sys.executable, str(Path(__file__).resolve()), "--owned-process", str(write_fd), *command]
+    invocation = ([sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--owned-process", str(write_fd), *command]
                   if linux else list(command))
     previous = {}
     process = None
@@ -1731,10 +1740,10 @@ class _FixedLoopbackHandler(http.server.BaseHTTPRequestHandler):
 
 
 class FixedLoopbackFixture:
-    def __init__(self) -> None:
+    def __init__(self, poll_interval: float = 0.5) -> None:
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FixedLoopbackHandler)
         self.server.daemon_threads = True
-        self.thread = threading.Thread(target=self.server.serve_forever, name="ava-benchmark-loopback", daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(poll_interval,), name="ava-benchmark-loopback", daemon=True)
 
     @property
     def port(self) -> int:
@@ -2580,7 +2589,7 @@ def execute_process(args: argparse.Namespace) -> dict[str, Any]:
                         driver_commands,
                     )
                 )
-        with FixedLoopbackFixture() as loopback:
+        with FixedLoopbackFixture(poll_interval=0.02 if args.suite == "process-smoke" else 0.5) as loopback:
             results.append(
                 run_process_helper(
                     args,
@@ -3952,6 +3961,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 3 and sys.argv[1] == "--owned-process":
-        sys.exit(_owned_process_main(int(sys.argv[2]), sys.argv[3:]))
     sys.exit(main())
