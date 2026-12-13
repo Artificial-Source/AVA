@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from cli_test_support import isolated_environment, owned_popen, run_owned
 from timeout_support import test_timeout
+import json
 import os
 from pathlib import Path
 import shutil
@@ -225,13 +226,13 @@ def assert_matrix_result(result, summary, target, marker):
 def assert_parallel_matrix_integration(source, fake_ava, root):
     matrix = source / "scripts/live-provider-matrix.sh"
     case_root = make_private_dir(root / "matrix")
+    temporary = make_private_dir(case_root / "tmp")
     with ExitStack() as children:
         processes = []
         expectations = []
         for index, target in enumerate(("model-dogfood", "coding-dogfood")):
             invocation = make_private_dir(case_root / str(index))
             home = make_private_dir(invocation / "home")
-            temporary = make_private_dir(invocation / "tmp")
             marker = invocation / "fake-ava-ran.txt"
             summary = invocation / "summary.tsv"
             env = matrix_environment(home, temporary, fake_ava, marker, summary, target)
@@ -250,6 +251,7 @@ def assert_parallel_matrix_integration(source, fake_ava, root):
             assert_matrix_result(process, summary, target, marker)
             for process, (summary, target, marker) in zip(processes, expectations)
         ]
+        assert all(run_root.parent == temporary for run_root in run_roots), run_roots
         assert run_roots[0] != run_roots[1]
 
 
@@ -394,32 +396,31 @@ for raw_line in sys.stdin:
     )
 
 
+EVIDENCE_CLASSIFICATIONS = {
+    1: "AVA regression",
+    2: "provider-behavior/inconclusive",
+}
+MARKER_DIAGNOSTIC = "final assistant response did not match the requested marker"
+VALIDATION_DIAGNOSTIC = "post-prompt session validation did not report ok=true for the prompt session"
+SKILL_DIAGNOSTIC = "prompt RPC evidence missing successful skill result with matching approval"
+SESSION_MARKER_DIAGNOSTIC = "persisted coding session missing completed assistant marker after bound tool results"
+
+
 def assert_invalid_evidence_is_rejected(source, fake_ava, root, launcher):
     name, script_name, root_variable, _, _ = launcher
-    provider_failures = (
-        ("prompt-auth-failure", 1, "classification=credential/auth-blocked"),
-        ("prompt-rate-limit", 1, "classification=provider/rate-limited"),
-        ("prompt-network-failure", 1, "classification=network-blocked"),
-    )
+    # Both wrappers must propagate checker statuses and handle a failed
+    # prompt RPC. Their shared classifier only needs each input class once.
     cases = {
         "model": (
-            ("marker-in-messages", 2, "final assistant response"),
-            ("other-response", 2, "final assistant response"),
-            ("unrelated-tool", 2, "successful read_file"),
-            ("early-validation", 1, "post-prompt validate-after"),
-            ("unrelated-validation", 1, "validation did not report ok=true"),
+            ("marker-in-messages", 2, EVIDENCE_CLASSIFICATIONS[2], MARKER_DIAGNOSTIC),
+            ("early-validation", 1, EVIDENCE_CLASSIFICATIONS[1], "missing post-prompt validate-after response"),
+            ("prompt-auth-failure", 1, "credential/auth-blocked", "prompt RPC failed"),
         ),
         "coding": (
-            ("extra-answer-text", 2, "final assistant response"),
-            ("failed-skill", 2, "successful skill"),
-            ("failed-read_file", 2, "successful read_file"),
-            ("failed-apply_patch", 2, "successful apply_patch/edit_file"),
-            ("unrelated-approval", 2, "matching approval"),
-            ("failed-validation", 1, "validation did not report ok=true"),
-            ("unbound-session-edit", 1, "persisted coding session missing successful apply_patch/edit_file"),
-            ("unrelated-edit-approval", 1, "allow decisions matching successful skill/edit calls"),
-            ("marker-on-tool-turn", 1, "completed assistant marker after bound tool results"),
-            ("marker-before-edit-result", 1, "completed assistant marker after bound tool results"),
+            ("extra-answer-text", 2, EVIDENCE_CLASSIFICATIONS[2], MARKER_DIAGNOSTIC),
+            ("unbound-session-edit", 1, EVIDENCE_CLASSIFICATIONS[1], "persisted coding session missing successful apply_patch/edit_file result"),
+            ("prompt-rate-limit", 1, "provider/rate-limited", "prompt RPC failed"),
+            ("prompt-network-failure", 1, "network-blocked", "prompt RPC failed"),
         ),
     }
     case = make_private_dir(root / f"{name}-evidence")
@@ -429,13 +430,80 @@ def assert_invalid_evidence_is_rejected(source, fake_ava, root, launcher):
     executed = case / "executed"
     env = clean_environment(home, temporary, fake_ava, executed)
     env[root_variable] = str(parent)
-    for scenario, status, diagnostic in (*provider_failures, *cases[name]):
+    for scenario, status, classification, diagnostic in cases[name]:
         executed.unlink(missing_ok=True)
         result = run_launcher(source / "scripts" / script_name, dict(env, FAKE_AVA_TRANSCRIPT=scenario), source)
-        assert result.returncode == status, (scenario, result.stdout, result.stderr)
-        assert diagnostic in result.stdout, (scenario, result.stdout, result.stderr)
-        assert "classification=passed" not in result.stdout, scenario
+        output = (scenario, result.stdout, result.stderr)
+        assert result.returncode == status, output
+        labels = [line for line in result.stdout.splitlines() if line.startswith("classification=")]
+        assert labels == [f"classification={classification}"], output
+        assert diagnostic in result.stdout, output
         assert executed.is_file() and not list(parent.iterdir()), scenario
+
+
+def assert_checker_rejects_transcript_mutations(source, fake_ava, root):
+    # Replay scripted RPC inputs just to materialize the same JSONL fixtures
+    # used by the launchers. The checker needs neither polling nor a FIFO.
+    cases = {
+        "model": (
+            ("other-response", 2, MARKER_DIAGNOSTIC),
+            ("unrelated-tool", 2, "prompt RPC evidence missing successful read_file result"),
+            ("unrelated-validation", 1, VALIDATION_DIAGNOSTIC),
+        ),
+        "coding": (
+            ("failed-skill", 2, SKILL_DIAGNOSTIC),
+            ("failed-read_file", 2, "prompt RPC evidence missing successful read_file result"),
+            ("failed-apply_patch", 2, "prompt RPC evidence missing successful apply_patch/edit_file result"),
+            ("unrelated-approval", 2, SKILL_DIAGNOSTIC),
+            ("failed-validation", 1, VALIDATION_DIAGNOSTIC),
+            ("unrelated-edit-approval", 1, "persisted coding session missing allow decisions matching successful skill/edit calls"),
+            ("marker-on-tool-turn", 1, SESSION_MARKER_DIAGNOSTIC),
+            ("marker-before-edit-result", 1, SESSION_MARKER_DIAGNOSTIC),
+        ),
+    }
+    checker = source / "scripts/live-dogfood-evidence.py"
+    for mode, mutations in cases.items():
+        coding = mode == "coding"
+        marker = "AVA_LIVE_CODING_DONE_4172" if coding else "ava-live-dogfood-marker"
+        requests = [{"id": "prompt", "type": "prompt"}]
+        if coding:
+            requests.append({
+                "id": "reply-fake-skill", "type": "permission_reply",
+                "request_id": "fake-skill", "correlation_id": "prompt", "decision": "allow",
+            })
+        requests.extend({"id": f"{name}-after", "type": method} for name, method in (
+            ("stats", "get_session_stats"), ("validate", "validate_session"), ("messages", "get_messages"),
+        ))
+        rpc_input = "".join(json.dumps(request) + "\n" for request in requests)
+
+        for scenario, status, diagnostic in mutations:
+            case = make_private_dir(root / f"checker-{mode}-{scenario}")
+            workspace = make_private_dir(case / "workspace")
+            if coding:
+                make_private_dir(workspace / "src")
+                (workspace / "src/task.txt").write_text("status: TODO\n", encoding="utf-8")
+            executed = case / "executed"
+            env = clean_environment(case / "home", case / "tmp", fake_ava, executed)
+            env["FAKE_AVA_TRANSCRIPT"] = scenario
+            rpc_output = case / "rpc-output.jsonl"
+            with rpc_output.open("wb") as transcript:
+                fixture = run_owned(
+                    [str(fake_ava)], input=rpc_input, text=True, cwd=workspace, env=env,
+                    stdout=transcript, stderr=subprocess.PIPE, timeout=test_timeout(5),
+                )
+            assert fixture.returncode == 0 and executed.is_file(), (scenario, fixture.stderr)
+            command = [sys.executable, str(checker), "check", mode, str(rpc_output), marker]
+            if coding:
+                command.append(str(Path(env["XDG_STATE_HOME"]) / "ava/sessions"))
+            result = subprocess.run(
+                command, cwd=workspace, env=env, text=True, capture_output=True, timeout=test_timeout(5),
+            )
+            output = (scenario, result.stdout, result.stderr)
+            assert result.returncode == status, output
+            assert result.stdout.splitlines() == [
+                f"classification={EVIDENCE_CLASSIFICATIONS[status]}", diagnostic,
+            ], output
+            assert not result.stderr, output
 
 
 def assert_setup_failure_stops_execution(source, fake_ava, root, launcher):
@@ -533,6 +601,7 @@ def assert_launcher_checks(source, root):
         checks = [pool.submit(check_launcher, launcher) for launcher in LAUNCHERS]
         for check in checks:
             check.result()
+    assert_checker_rejects_transcript_mutations(source, fake_ava, root)
     assert_parallel_matrix_integration(source, fake_ava, root)
     shutil.rmtree(root / "matrix", ignore_errors=False)
 

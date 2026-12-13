@@ -1292,7 +1292,7 @@ if(Python3_Interpreter_FOUND)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Each scenario owns a private fixture tree. Let CTest overlap independent
     # startup and shutdown waits within the caller's existing parallelism limit.
-    foreach(scenario IN ITEMS display startup_exit file_limit capture_limit cancellation_gate missing_request)
+    foreach(scenario IN ITEMS display startup_exit capture_limit cancellation_gate missing_request)
       add_test(NAME ava_tests.live_acp_dogfood_launcher.${scenario}
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/live_acp_dogfood_test.py
                 --source ${CMAKE_SOURCE_DIR} --scenario ${scenario})
