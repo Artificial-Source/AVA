@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import contextmanager
 import ctypes
 import json
@@ -473,20 +474,62 @@ def run_owned(arguments, *, input=None, timeout=None, check=False, **options):
         return result
 
 
-def wait_for_response(path: Path, request_id: str, timeout: float) -> None:
-    """Wait for a correlated terminal record, never a streamed text echo."""
+def _read_rpc_test_log(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
+def wait_for_responses(
+    path: Path,
+    request_ids: Iterable[str],
+    timeout: float,
+    *,
+    child_pid: int | None = None,
+    stderr_path: Path | None = None,
+) -> None:
+    """Wait for correlated terminal records, failing early if the fixture child exits."""
+    pending = dict.fromkeys(request_ids)
+    if not pending:
+        raise ValueError("at least one RPC request ID is required")
     deadline = time.monotonic() + test_timeout(timeout)
+    offset = 0
+    child_proc = Path(f"/proc/{child_pid}") if child_pid is not None else None
     while True:
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
-        for line in text.splitlines(keepends=True):
-            if not line.endswith("\n"):
-                continue
-            record = json.loads(line)
-            if record.get("type") == "response" and record.get("id") == request_id:
-                return
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"no terminal RPC response for {request_id!r} in {path}:\n{text}")
+        # Observe exit before draining stdout, so a reply written just before
+        # exit still wins over the liveness failure.
+        child_exited = False
+        if child_proc is not None:
+            status = _process_status(child_proc)
+            child_exited = status is None or status[0] in ("Z", "X", "x")
+        try:
+            with path.open("rb") as output:
+                output.seek(offset)
+                # Retry an incomplete line from its start, including split UTF-8 bytes.
+                while (line := output.readline()).endswith(b"\n"):
+                    offset += len(line)
+                    record = json.loads(line)
+                    request_id = record.get("id")
+                    if record.get("type") == "response" and isinstance(request_id, str):
+                        pending.pop(request_id, None)
+                        if not pending:
+                            return
+        except FileNotFoundError:
+            pass
+        if child_exited or time.monotonic() >= deadline:
+            missing = ", ".join(map(repr, pending))
+            reason = f"RPC child {child_pid} exited; " if child_exited else ""
+            message = f"{reason}no terminal RPC response for {missing} in {path}:\n{_read_rpc_test_log(path)}"
+            if stderr_path is not None:
+                message += f"\nRPC child stderr ({stderr_path}):\n{_read_rpc_test_log(stderr_path)}"
+            raise RuntimeError(message)
         time.sleep(0.01)
+
+
+def wait_for_response(path: Path, request_id: str, timeout: float) -> None:
+    """Wait for a single correlated terminal record."""
+    wait_for_responses(path, (request_id,), timeout)
 
 
 if __name__ == "__main__":
@@ -505,8 +548,23 @@ if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "wait-response":
         wait_for_response(Path(sys.argv[2]), sys.argv[3], float(sys.argv[4]))
         raise SystemExit(0)
+    if len(sys.argv) >= 5 and sys.argv[1] == "wait-responses":
+        arguments = sys.argv[2:]
+        child_pid = None
+        stderr_path = None
+        if arguments[0] == "--child":
+            if len(arguments) < 6:
+                raise SystemExit("usage: wait-responses --child PID STDERR PATH SECONDS ID [ID ...]")
+            child_pid = int(arguments[1])
+            stderr_path = Path(arguments[2])
+            arguments = arguments[3:]
+        wait_for_responses(Path(arguments[0]), arguments[2:], float(arguments[1]), child_pid=child_pid, stderr_path=stderr_path)
+        raise SystemExit(0)
     if len(sys.argv) != 3 or sys.argv[1] not in ("terminate-group", "group-live"):
-        raise SystemExit("usage: cli_test_support.py {terminate-group|group-live} PGID | wait-response PATH ID SECONDS")
+        raise SystemExit(
+            "usage: cli_test_support.py {terminate-group|group-live} PGID | "
+            "wait-response PATH ID SECONDS | wait-responses [--child PID STDERR] PATH SECONDS ID [ID ...]"
+        )
     try:
         group = int(sys.argv[2])
         if group <= 1 or group == os.getpgrp():

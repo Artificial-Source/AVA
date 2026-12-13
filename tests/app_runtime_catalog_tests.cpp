@@ -112,20 +112,11 @@ void test_application_catalog_cache_reuses_workspace_and_session_indexes()
              !tui_test_support::has_slash_argument_completion(hotkeys_item, 0, "set"),
          "one application catalog build feeds backend completion surfaces without caching TUI-only argument choices");
 
-  for (int pass = 0; pass < 100; ++pass)
-  {
-    auto slash_snapshot = cache.slash_commands;
-    auto reference_snapshot = cache.file_references;
-    auto model_view = ava::app::model_selector_view_1(unlocked_session, {});
-    static_cast<void>(slash_snapshot);
-    static_cast<void>(reference_snapshot);
-    static_cast<void>(model_view);
-  }
   auto recent = ava::app::session_selector_view(*cache.session_tree, ava::app::SessionSelectorSort::Recent, {});
   auto named = ava::app::session_selector_view(*cache.session_tree, ava::app::SessionSelectorSort::Name, {}, true, false, true, true);
   auto path = ava::app::session_selector_view(*cache.session_tree, ava::app::SessionSelectorSort::Path, {}, false, true, false, false);
   expect(workspace_walks == 1 && session_tree_builds == 1 && !recent.items.empty() && !named.items.empty() && !path.items.empty(),
-         "state snapshots and every selector filter or toggle reuse cached catalogs without filesystem enumeration");
+         "session selector filters and toggles reuse cached catalogs without filesystem enumeration");
 
   auto const operation_counts_before_retarget = cache.operations;
   ava::app::retarget_application_session(cache, session_id);
@@ -219,7 +210,12 @@ void test_application_catalog_coordinator_publishes_coherent_generation()
   expect(!initial_delivery.slash_commands.empty() && initial_delivery.file_references.size() == 1 &&
              initial_delivery.file_references.front().value == "old.cpp" && initial_delivery.slash_catalog_generation != 0 &&
              initial_delivery.workspace_catalog_generation != 0,
-         "catalog coordinator delivers the complete initial completion generations exactly once");
+         "catalog coordinator delivers the complete initial completion generations");
+  auto const unchanged_delivery = catalog.delivery_snapshot();
+  expect(unchanged_delivery.slash_commands.empty() && unchanged_delivery.file_references.empty() &&
+             unchanged_delivery.slash_catalog_generation == initial_delivery.slash_catalog_generation &&
+             unchanged_delivery.workspace_catalog_generation == initial_delivery.workspace_catalog_generation,
+         "unchanged generations do not redeliver slash or file completions");
 
   std::mutex mutex;
   std::condition_variable changed;

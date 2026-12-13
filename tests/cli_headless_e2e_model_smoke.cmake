@@ -130,11 +130,7 @@ file(WRITE "${DRIVER_FILE}"
 "printf '%s\\n' '{\"id\":\"validate-after\",\"type\":\"validate_session\"}' >&3\n"
 "printf '%s\\n' '{\"id\":\"messages-after\",\"type\":\"get_messages\"}' >&3\n"
 "printf '%s\\n' '{\"id\":\"sessions-after\",\"type\":\"list_sessions\"}' >&3\n"
-"ava_wait_response \"${RPC_OUT}\" \"prompt\" 45 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"stats-after\" 45 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"validate-after\" 45 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"messages-after\" 45 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"sessions-after\" 45 || exit 1\n"
+"ava_wait_responses \"${RPC_OUT}\" 45 prompt stats-after validate-after messages-after sessions-after || exit 1\n"
 "exec 3>&-\n"
 "wait \"$ava_pid\"\n"
 "ava_status=$?\n"
@@ -190,27 +186,15 @@ ava_cli_expect_contains("${PROVIDER_REQUEST}"
         "\"name\":\"bash\"")
 
 ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 2)
-ava_cli_expect_contains("${REQUEST}" "\"tool_call_id\":\"call_read_e2e\"")
-ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 2)
-ava_cli_expect_contains("${REQUEST}" "\\\"tool\\\":\\\"read_file\\\"")
+ava_cli_expect_contains("${REQUEST}" "\"tool_call_id\":\"call_read_e2e\"" "\\\"tool\\\":\\\"read_file\\\"")
 ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 3)
-ava_cli_expect_contains("${REQUEST}" "\"tool_call_id\":\"call_grep_e2e\"")
-ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 3)
-ava_cli_expect_contains("${REQUEST}" "\\\"tool\\\":\\\"grep\\\"")
+ava_cli_expect_contains("${REQUEST}" "\"tool_call_id\":\"call_grep_e2e\"" "\\\"tool\\\":\\\"grep\\\"")
 ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 4)
-ava_cli_expect_contains("${REQUEST}" "\"tool_call_id\":\"call_list_e2e\"")
-ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 4)
-ava_cli_expect_contains("${REQUEST}" "\\\"tool\\\":\\\"list_directory\\\"")
+ava_cli_expect_contains("${REQUEST}" "\"tool_call_id\":\"call_list_e2e\"" "\\\"tool\\\":\\\"list_directory\\\"")
 ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 5)
-ava_cli_expect_contains("${REQUEST}" "\"tool_call_id\":\"call_patch_e2e\"")
-ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 5)
-ava_cli_expect_contains("${REQUEST}" "\\\"tool\\\":\\\"apply_patch\\\"")
+ava_cli_expect_contains("${REQUEST}" "\"tool_call_id\":\"call_patch_e2e\"" "\\\"tool\\\":\\\"apply_patch\\\"")
 ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 6)
-ava_cli_expect_contains("${REQUEST}" "\"tool_call_id\":\"call_bash_e2e\"")
-ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 6)
-ava_cli_expect_contains("${REQUEST}" "\\\"tool\\\":\\\"bash\\\"")
-ava_cli_provider_request(REQUEST "${PROVIDER_REQUEST}" 6)
-ava_cli_expect_contains("${REQUEST}" "status: DONE")
+ava_cli_expect_contains("${REQUEST}" "\"tool_call_id\":\"call_bash_e2e\"" "\\\"tool\\\":\\\"bash\\\"" "status: DONE")
 
 ava_cli_event_line(EVENT "${AVA_OUTPUT}" "tool_start" "call_read_e2e")
 ava_cli_expect_json("${EVENT}" payload.tool "\"read_file\"")
@@ -237,24 +221,29 @@ ava_cli_expect_json("${EVENT}" payload.tool "\"bash\"")
 ava_cli_event_line(EVENT "${AVA_OUTPUT}" "tool_result" "call_bash_e2e")
 ava_cli_expect_json("${EVENT}" payload.tool "\"bash\"")
 ava_cli_expect_json("${EVENT}" payload.status "\"success\"")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "prompt" success "true")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "prompt" result.final_text "\"E2E task complete: TODO fixed and verification command passed.\"")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "stats-after" success "true")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "stats-after" result.counts.tool_call "5")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "stats-after" result.counts.tool_result "5")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "validate-after" success "true")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "validate-after" result.ok "true")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "validate-after" result.error_count "0")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "messages-after" success "true")
-ava_rpc_response_line(COLLECTION "${AVA_OUTPUT}" "messages-after")
-ava_cli_expect_type("${COLLECTION}" result.messages ARRAY)
-ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "messages-after")
-ava_cli_expect_contains("${RESPONSE}"
+ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "prompt")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_json("${RESPONSE}" result.final_text "\"E2E task complete: TODO fixed and verification command passed.\"")
+ava_rpc_response_line(STATS "${AVA_OUTPUT}" "stats-after")
+ava_cli_expect_json("${STATS}" success "true")
+ava_cli_expect_json("${STATS}" result.counts.tool_call "5")
+ava_cli_expect_json("${STATS}" result.counts.tool_result "5")
+ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "validate-after")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_json("${RESPONSE}" result.ok "true")
+ava_cli_expect_json("${RESPONSE}" result.error_count "0")
+ava_rpc_response_line(MESSAGES "${AVA_OUTPUT}" "messages-after")
+ava_cli_expect_json("${MESSAGES}" success "true")
+ava_cli_expect_type("${MESSAGES}" result.messages ARRAY)
+ava_cli_expect_contains("${MESSAGES}"
         "\"type\":\"tool_result\""
-)
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "sessions-after" success "true")
-ava_rpc_response_line(COLLECTION "${AVA_OUTPUT}" "sessions-after")
-ava_cli_expect_type("${COLLECTION}" result.sessions ARRAY)
+        "\"type\":\"assistant_message\""
+        "E2E task complete: TODO fixed and verification command passed."
+        "\"type\":\"tool_call\""
+        "\"call_id\":\"call_bash_e2e\"")
+ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "sessions-after")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_type("${RESPONSE}" result.sessions ARRAY)
 ava_cli_event_line(PERMISSION "${AVA_OUTPUT}" permission_requested payload.operation edit)
 ava_cli_expect_json("${PERMISSION}" payload.tool_name "\"apply_patch\"")
 ava_cli_expect_contains("${PERMISSION}" "\"diff_preview\"" "+status: DONE")
@@ -268,22 +257,12 @@ string(JSON RESOLVER_ID GET "${PERMISSION}" payload resolver_request_id)
 ava_cli_event_line(REPLY "${AVA_OUTPUT}" permission_replied payload.resolver_request_id "${RESOLVER_ID}")
 ava_cli_expect_json("${REPLY}" payload.decision "\"allow\"")
 ava_cli_expect_json("${REPLY}" payload.reason "\"approved by deterministic e2e smoke\"")
-ava_rpc_response_line(STATS "${AVA_OUTPUT}" "stats-after")
 ava_cli_expect_type("${STATS}" result.counts.permission_decision NUMBER)
 string(JSON DECISIONS GET "${STATS}" result counts permission_decision)
 if(DECISIONS LESS 2)
   message(FATAL_ERROR "Expected audited patch and bash approvals: ${STATS}")
 endif()
 ava_rpc_forbid("${AVA_OUTPUT}")
-
-ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "messages-after")
-ava_cli_expect_contains("${RESPONSE}" "\"type\":\"assistant_message\"")
-ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "messages-after")
-ava_cli_expect_contains("${RESPONSE}" "E2E task complete: TODO fixed and verification command passed.")
-ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "messages-after")
-ava_cli_expect_contains("${RESPONSE}" "\"type\":\"tool_call\"")
-ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "messages-after")
-ava_cli_expect_contains("${RESPONSE}" "\"call_id\":\"call_bash_e2e\"")
 
 file(GLOB_RECURSE SESSION_FILES "${STATE_DIR}/ava/sessions/*.jsonl")
 list(LENGTH SESSION_FILES SESSION_FILE_COUNT)
@@ -332,47 +311,35 @@ if(NOT REPLAY_RESULT EQUAL 0)
 endif()
 
 ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-state" success "true")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-stats" success "true")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-stats" result.counts.tool_call "5")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-stats" result.counts.tool_result "5")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-validate" success "true")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-validate" result.ok "true")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-validate" result.error_count "0")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-messages" success "true")
-ava_rpc_response_line(COLLECTION "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_type("${COLLECTION}" result.messages ARRAY)
-ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_contains("${RESPONSE}"
+ava_rpc_response_line(STATS "${REPLAY_OUTPUT}" "replay-stats")
+ava_cli_expect_json("${STATS}" success "true")
+ava_cli_expect_json("${STATS}" result.counts.tool_call "5")
+ava_cli_expect_json("${STATS}" result.counts.tool_result "5")
+ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-validate")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_json("${RESPONSE}" result.ok "true")
+ava_cli_expect_json("${RESPONSE}" result.error_count "0")
+ava_rpc_response_line(MESSAGES "${REPLAY_OUTPUT}" "replay-messages")
+ava_cli_expect_json("${MESSAGES}" success "true")
+ava_cli_expect_type("${MESSAGES}" result.messages ARRAY)
+ava_cli_expect_contains("${MESSAGES}"
         "\"type\":\"tool_result\""
-)
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-sessions" success "true")
-ava_rpc_response_line(COLLECTION "${REPLAY_OUTPUT}" "replay-sessions")
-ava_cli_expect_type("${COLLECTION}" result.sessions ARRAY)
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-messages" success "true")
-ava_rpc_response_line(COLLECTION "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_type("${COLLECTION}" result.messages ARRAY)
-ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_contains("${RESPONSE}"
         "Fix the TODO and verify the build."
         "\"type\":\"user_message\""
         "status: DONE"
-)
-ava_rpc_response_line(STATS "${REPLAY_OUTPUT}" "replay-stats")
+        "\"type\":\"assistant_message\""
+        "E2E task complete: TODO fixed and verification command passed."
+        "\"type\":\"tool_call\""
+        "\"call_id\":\"call_bash_e2e\"")
+ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-sessions")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_type("${RESPONSE}" result.sessions ARRAY)
 ava_cli_expect_type("${STATS}" result.counts.permission_decision NUMBER)
 string(JSON DECISIONS GET "${STATS}" result counts permission_decision)
 if(DECISIONS LESS 2)
   message(FATAL_ERROR "Expected audited patch and bash approvals: ${STATS}")
 endif()
 ava_rpc_forbid("${REPLAY_OUTPUT}")
-
-ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_contains("${RESPONSE}" "\"type\":\"assistant_message\"")
-ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_contains("${RESPONSE}" "E2E task complete: TODO fixed and verification command passed.")
-ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_contains("${RESPONSE}" "\"type\":\"tool_call\"")
-ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_contains("${RESPONSE}" "\"call_id\":\"call_bash_e2e\"")
 
 file(REMOVE_RECURSE "${TEST_ROOT}")
 if(EXISTS "${TEST_ROOT}" OR IS_SYMLINK "${TEST_ROOT}")

@@ -45,7 +45,6 @@ ava::app::runtime::session_ts open_test_session(std::filesystem::path const& roo
   if (!require(application_scope.has_value(), "interactive fixture requires explicit process authority"))
     throw std::runtime_error(application_scope.error().format());
   auto unlocked_session_result = ava::app::runtime::Session::open(options);
-  expect(unlocked_session_result.has_value(), "interactive command test opens runtime session");
   if (!require(unlocked_session_result.has_value(), "interactive fixture must open before accessing its session"))
     throw std::runtime_error(unlocked_session_result.error().format());
   return std::move(*unlocked_session_result);

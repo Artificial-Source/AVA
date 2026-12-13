@@ -107,11 +107,7 @@ file(WRITE "${DRIVER_FILE}"
 "printf '%s\\n' '{\"id\":\"validate-after\",\"type\":\"validate_session\"}' >&3\n"
 "printf '%s\\n' '{\"id\":\"messages-after\",\"type\":\"get_messages\"}' >&3\n"
 "printf '%s\\n' '{\"id\":\"sessions-after\",\"type\":\"list_sessions\"}' >&3\n"
-"ava_wait_response \"${RPC_OUT}\" \"prompt\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"stats-after\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"validate-after\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"messages-after\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"sessions-after\" 30 || exit 1\n"
+"ava_wait_responses \"${RPC_OUT}\" 30 prompt stats-after validate-after messages-after sessions-after || exit 1\n"
 "exec 3>&-\n"
 "wait \"$ava_pid\"\n"
 "ava_status=$?\n"
@@ -167,24 +163,24 @@ ava_cli_expect_json("${EVENT}" payload.structured_result.schema_version "1")
 ava_cli_expect_json("${EVENT}" payload.structured_result.ok "true")
 ava_cli_expect_json("${EVENT}" payload.content_type "\"application/json\"")
 ava_cli_expect_contains("${EVENT}" "needle alpha" "needle beta")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "prompt" success "true")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "prompt" result.final_text "\"after grep tool\"")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "stats-after" success "true")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "stats-after" result.counts.tool_call "1")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "stats-after" result.counts.tool_result "1")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "validate-after" success "true")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "validate-after" result.ok "true")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "validate-after" result.error_count "0")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "messages-after" success "true")
-ava_rpc_response_line(COLLECTION "${AVA_OUTPUT}" "messages-after")
-ava_cli_expect_type("${COLLECTION}" result.messages ARRAY)
+ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "prompt")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_json("${RESPONSE}" result.final_text "\"after grep tool\"")
+ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "stats-after")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_json("${RESPONSE}" result.counts.tool_call "1")
+ava_cli_expect_json("${RESPONSE}" result.counts.tool_result "1")
+ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "validate-after")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_json("${RESPONSE}" result.ok "true")
+ava_cli_expect_json("${RESPONSE}" result.error_count "0")
 ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "messages-after")
-ava_cli_expect_contains("${RESPONSE}"
-        "\"type\":\"tool_result\""
-)
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "sessions-after" success "true")
-ava_rpc_response_line(COLLECTION "${AVA_OUTPUT}" "sessions-after")
-ava_cli_expect_type("${COLLECTION}" result.sessions ARRAY)
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_type("${RESPONSE}" result.messages ARRAY)
+ava_cli_expect_contains("${RESPONSE}" "\"type\":\"tool_result\"")
+ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "sessions-after")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_type("${RESPONSE}" result.sessions ARRAY)
 ava_rpc_forbid("${AVA_OUTPUT}")
 
 file(WRITE "${REPLAY_INPUT}"
@@ -210,29 +206,23 @@ if(NOT REPLAY_RESULT EQUAL 0)
 endif()
 
 ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-state" success "true")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-stats" success "true")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-stats" result.counts.tool_call "1")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-stats" result.counts.tool_result "1")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-validate" success "true")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-validate" result.ok "true")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-validate" result.error_count "0")
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-messages" success "true")
-ava_rpc_response_line(COLLECTION "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_type("${COLLECTION}" result.messages ARRAY)
+ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-stats")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_json("${RESPONSE}" result.counts.tool_call "1")
+ava_cli_expect_json("${RESPONSE}" result.counts.tool_result "1")
+ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-validate")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_json("${RESPONSE}" result.ok "true")
+ava_cli_expect_json("${RESPONSE}" result.error_count "0")
 ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-messages")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_type("${RESPONSE}" result.messages ARRAY)
 ava_cli_expect_contains("${RESPONSE}"
         "\"type\":\"tool_result\""
-)
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-sessions" success "true")
-ava_rpc_response_line(COLLECTION "${REPLAY_OUTPUT}" "replay-sessions")
-ava_cli_expect_type("${COLLECTION}" result.sessions ARRAY)
-ava_rpc_expect_in_line("${REPLAY_OUTPUT}" "replay-messages" success "true")
-ava_rpc_response_line(COLLECTION "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_type("${COLLECTION}" result.messages ARRAY)
-ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-messages")
-ava_cli_expect_contains("${RESPONSE}"
         "search for needle through grep"
         "needle alpha"
-        "needle beta"
-)
+        "needle beta")
+ava_rpc_response_line(RESPONSE "${REPLAY_OUTPUT}" "replay-sessions")
+ava_cli_expect_json("${RESPONSE}" success "true")
+ava_cli_expect_type("${RESPONSE}" result.sessions ARRAY)
 ava_rpc_forbid("${REPLAY_OUTPUT}")

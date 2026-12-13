@@ -328,6 +328,8 @@ endfunction()
 # Run generated drivers under a dedicated Linux subreaper. Its custody includes
 # AVA, providers, and descendants that deliberately establish separate groups.
 # The driver's product-cleanup assertions run before this outer safety net.
+# Pass a test-owned RPC stderr path as the optional third argument to fail
+# response waits when AVA exits.
 #
 # ava_run passes the stdin of the driver on to AVA, so that a driver can feed it
 # input. Run every driver (and every AVA started directly) with
@@ -336,6 +338,10 @@ endfunction()
 function(ava_cli_driver_support OUT ROOT)
   find_program(AVA_CLI_PYTHON NAMES python3 REQUIRED)
   set(SUPPORT "${ROOT}/cli-owner.sh")
+  set(RPC_WAIT_CHILD_ARGS "")
+  if(ARGC GREATER 2)
+    set(RPC_WAIT_CHILD_ARGS " --child \"$ava_pid\" \"${ARGV2}\"")
+  endif()
   file(WRITE "${SUPPORT}"
     "ava_stop_child() {\n"
     "  [ -n \"$1\" ] || return 0\n"
@@ -356,8 +362,11 @@ function(ava_cli_driver_support OUT ROOT)
     "  group_status=$?\n"
     "  case \"$group_status\" in 0|1) return \"$group_status\";; *) echo 'process-group liveness fixture failed' >&2; exit 1;; esac\n"
     "}\n"
+    "ava_wait_responses() {\n"
+    "  \"${AVA_CLI_PYTHON}\" \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cli_test_support.py\" wait-responses${RPC_WAIT_CHILD_ARGS} \"$@\"\n"
+    "}\n"
     "ava_wait_response() {\n"
-    "  \"${AVA_CLI_PYTHON}\" \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cli_test_support.py\" wait-response \"$1\" \"$2\" \"$3\"\n"
+    "  ava_wait_responses \"$1\" \"$3\" \"$2\"\n"
     "}\n"
     "ava_cleanup() {\n"
     "  cleanup_status=$?\n"

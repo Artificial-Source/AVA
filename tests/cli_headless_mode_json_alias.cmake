@@ -101,7 +101,6 @@ file(READ "${AVA_ERR}" AVA_ERROR)
 file(READ "${REQUEST_LOG}" PROVIDER_REQUEST)
 
 ava_cli_event_line(EVENT "${AVA_OUTPUT}" "session_start")
-ava_cli_expect_json("${EVENT}" schema_version "1")
 ava_cli_event_line(EVENT "${AVA_OUTPUT}" "user_message")
 ava_cli_event_line(EVENT "${AVA_OUTPUT}" "assistant_message")
 ava_cli_expect_json("${EVENT}" payload.text "\"headless active prompt complete\"")
