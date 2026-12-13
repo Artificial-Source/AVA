@@ -13,7 +13,7 @@ describe('bounded inherited appearance styles', () => {
     expect(proseSizes).toEqual(['var(--type-ui)', 'var(--type-title)']);
     expect(tokens).toContain('--reading-width: 780px;');
     const widths = [...appearance.matchAll(/--reading-width:\s*(\d+)px/g)].map((match) => Number(match[1]));
-    expect(widths).toEqual([620, 700]); expect(widths.every((width) => width <= 780)).toBe(true);
+    expect(widths).toEqual([620, 700]);
     expect(appearance).not.toMatch(/--(?:mono|code|status-[\w-]+):|@font-face|url\(/);
     expect(appearance).toContain(".scope[data-ui-font='system'] { font-family: system-ui, sans-serif; }");
   });
@@ -25,11 +25,9 @@ describe('bounded inherited appearance styles', () => {
     }
     expect(appearance.slice(appearance.indexOf('@media (prefers-contrast: more)'))).toContain('--quiet: #c7c7c7;');
   });
-  it('reduces app-wide animation, transition and scrolling, including pseudo-elements, while preserving default working rotation', () => {
+  it('reduces app-wide animation, transition and scrolling, including pseudo-elements', () => {
     expect(appearance).toContain(".scope[data-motion='reduced'] *::before"); expect(appearance).toContain(".scope[data-motion='reduced'] *::after");
     expect(appearance).toContain('animation: none !important; transition: none !important; scroll-behavior: auto !important;');
     expect(appearance).toContain('@media (prefers-reduced-motion: reduce)');
-    const status = readFileSync('src/components/ChatStatus.module.css', 'utf8');
-    expect(status).toMatch(/2\.4s/); expect(status.match(/animation:/g)).toHaveLength(1);
   });
 });

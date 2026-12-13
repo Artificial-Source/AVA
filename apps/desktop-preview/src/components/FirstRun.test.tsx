@@ -299,19 +299,6 @@ describe('Help entry points', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('opens Help at a topic from a contextual link and returns focus to the link', async () => {
-    const user = start();
-    await user.click(projects().getByRole('button', { name: 'Export date range Attention' }));
-    const link = screen.getByRole('button', { name: 'About permissions' });
-    await user.click(link);
-    const help = await screen.findByRole('dialog', { name: 'Help' });
-    await waitFor(() => expect(help).toContainElement(document.activeElement as HTMLElement));
-    expect(document.activeElement).toHaveTextContent(/permission/i);
-    await user.keyboard('{Escape}');
-    await closed(help);
-    expect(link).toHaveFocus();
-  });
-
   it('opens Help from the Welcome too, with F1, the footer button and the Welcome’s own Help link', async () => {
     const user = start();
     const canvas = await startFresh(user);

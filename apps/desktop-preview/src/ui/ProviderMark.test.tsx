@@ -28,7 +28,6 @@ describe('pinned local provider identities', () => {
     expect(Object.keys(providerIdentities)).toEqual(['openai', 'anthropic', 'deepseek', 'gemini', 'kimi', 'moonshot', 'openrouter', 'zai', 'zai-coding-cn', 'xai', 'groq', 'cerebras', 'together', 'fireworks', 'mistral']);
     expect(providerIdentity('zai-coding-cn')).not.toBe(providerIdentity('zai'));
     expect(providerIdentity('zai-coding-cn')?.file).toBe(providerIdentity('zai')?.file);
-    expect(providerIdentity('xai')?.file).toBe('xai.svg');
     for (const id of Object.keys(providerIdentities)) expect(providerIdentity(id)?.file).toBe(`${id === 'zai-coding-cn' ? 'zai' : id}.svg`);
   });
   it.each(['unknown', 'custom', 'openai-compatible', 'OpenAI', ' openai', 'aster', 'aster-lab', 'orion', 'orion-lab', 'vercel', 'grok', '__proto__', 'constructor', 'toString', 'hasOwnProperty', 'https://example.invalid/icon.svg', '../openai.svg'])('uses only a neutral decorative monogram for %s', (id) => {
