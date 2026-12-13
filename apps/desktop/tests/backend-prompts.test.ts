@@ -367,13 +367,12 @@ for (const kind of ['permission', 'question'] as const) {
   }
 }
 
-test('permission: wrong decision, correlation, and token make no RPC and keep the display', async (t) => {
+test('permission: renderer correlation and a stale token make no RPC and keep the display', async (t) => {
   const h = await harness(t)
   h.event('permission', 'resolver-A')
   const token = h.backend.snapshot().pendingPermission!.displayToken
   const before = h.writes.length
   const rejected = [
-    { displayToken: token, decision: 'maybe' },
     { displayToken: token, decision: 'allow', correlation_id: 'backend-correlation' },
     { displayToken: token, decision: 'allow', request_id: 'resolver-A' },
     { displayToken: 'stale-token', decision: 'allow' }

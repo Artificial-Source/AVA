@@ -56,7 +56,10 @@ test('payload validation rejects renderer-supplied correlation and unknown spawn
     correlationId: 'prompt-1'
   })
   assert.equal(question.ok, false)
-  assert.equal(validateChannelPayload(IPC_CHANNELS.replyPermission, { decision: 'allow_session' }).ok, false)
+  assert.deepEqual(
+    validateChannelPayload(IPC_CHANNELS.replyPermission, { displayToken: 'opaque-display', decision: 'allow_session' }),
+    { ok: false, reason: 'decision must be allow or deny' }
+  )
   assert.equal(validateChannelPayload(IPC_CHANNELS.replyPermission, { displayToken: 'opaque-display', decision: 'allow' }).ok, true)
   assert.equal(validateChannelPayload(IPC_CHANNELS.restart, { cwd: '/tmp', binary: '/bin/ava' }).ok, false)
   assert.equal(validateChannelPayload(IPC_CHANNELS.selectWorkspace, { workspace: '/tmp' }).ok, false)

@@ -55,7 +55,6 @@ test('preserves intermediate assistant turns around tools and dedups canonical t
   const kinds = state.items.map((item) => item.kind)
   assert.deepEqual(kinds, ['assistant', 'tool', 'assistant'])
   const assistants = state.items.filter((item) => item.kind === 'assistant')
-  assert.equal(assistants.length, 2)
   assert.equal(assistants[0] && assistants[0].kind === 'assistant' ? assistants[0].text : '', 'first')
   assert.equal(assistants[1] && assistants[1].kind === 'assistant' ? assistants[1].text : '', 'second')
 })

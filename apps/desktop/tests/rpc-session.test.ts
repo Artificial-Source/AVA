@@ -72,15 +72,21 @@ test('stdout end rejects pending promises', async () => {
   assert.equal(session.pendingSize, 0)
 })
 
-test('write failure rejects callers and pending work', async () => {
+test('write failure rejects the caller and earlier pending work, and prevents further writes', async () => {
+  let attempts = 0
   const session = new RpcSession({
     write: () => {
-      throw new Error('stdin closed')
-    },
-    generateId: () => 'req-1'
+      attempts += 1
+      if (attempts === 2) throw new Error('stdin closed')
+    }
   })
-  await assert.rejects(session.request('cancel'), /stdin closed/)
-  await assert.rejects(session.request('get_state'), /stdin closed/)
+  const pending = session.request('get_state')
+  assert.equal(session.pendingSize, 1)
+  const failed = session.request('cancel')
+  await Promise.all([assert.rejects(pending, /stdin closed/), assert.rejects(failed, /stdin closed/)])
+  assert.equal(session.pendingSize, 0)
+  await assert.rejects(session.request('list_models'), /stdin closed/)
+  assert.equal(attempts, 2)
 })
 
 test('unsuccessful RPC responses become RpcError', async () => {
