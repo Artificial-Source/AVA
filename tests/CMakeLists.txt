@@ -1648,6 +1648,16 @@ foreach(_ava_test IN LISTS AVA_REGISTERED_TESTS)
     set_tests_properties(${_ava_test} PROPERTIES COST 10)
     set_property(TEST ${_ava_test} APPEND PROPERTY LABELS "process;process-heavy;load-sensitive")
   endif()
+  # These suites spend most of their wall time idle, waiting out real timeouts
+  # (plugin_ui: the 10 s plugin UI inactivity limit, twice; process_deadline:
+  # SIGTERM grace periods and deadlines), so they are the critical path of a
+  # parallel run. Start them first; without an explicit COST, ctest's recorded
+  # average can lag far behind and schedule them last.
+  if(_ava_test STREQUAL "ava_tests.plugin_ui")
+    set_tests_properties(${_ava_test} PROPERTIES COST 40)
+  elseif(_ava_test STREQUAL "ava_tests.process_deadline")
+    set_tests_properties(${_ava_test} PROPERTIES COST 35)
+  endif()
   if(_ava_test MATCHES "^ava_benchmark\\.")
     set_tests_properties(${_ava_test} PROPERTIES SKIP_RETURN_CODE 77)
   endif()
