@@ -1792,17 +1792,17 @@ def _helper_result(result_id: str, runs: int, executions: Iterable[ProcessResult
     return process_measured_result(result_id, samples, runs, metadata)
 
 
-def _monitor_pair(
+def _smoke_batch(
     project: Path, invocations: Sequence[tuple[str, list[str], dict[str, str]]]
 ) -> list[dict[str, Any]]:
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     # The main thread owns both signal handlers and subprocess lifetimes.
-    # Drain each child's pipes immediately, even if its peer stalls or fails.
+    # Drain every child's pipes immediately, even if a peer stalls or fails.
     with ExitStack() as owners:
         running = {}
         results = {}
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=len(invocations)) as pool:
             try:
                 pending = {}
                 for result_id, command, env in invocations:
@@ -1813,32 +1813,12 @@ def _monitor_pair(
                     result_id = pending[future]
                     results[result_id] = _helper_result(result_id, 1, (future.result(),))
             finally:
-                # Signal every unfinished owner before joining either worker.
+                # Signal every unfinished owner before joining any worker.
                 # ExitStack then applies the normal per-owner cleanup deadline.
                 for process in running.values():
                     if process.poll() is None:
                         process.terminate()
     return [results[result_id] for result_id in running]
-
-
-def _monitor_results(
-    args: argparse.Namespace, root: Path, project: Path, backend: str, options: Sequence[str],
-    driver_commands: list[dict[str, Any]],
-) -> Iterator[dict[str, Any]]:
-    prefix = f"monitor_idle_{backend}_"
-    # The small smoke cases use separate process CPU clocks, homes and Linux
-    # subreapers. Never overlap the 64-record CPU gate or any baseline sample.
-    paired = args.suite == "process-smoke" and args.runs == 1 and args.benchmark_helper is not None and sys.platform.startswith("linux")
-    if paired:
-        invocations = []
-        for records in (1, 8):
-            result_id = f"{prefix}{records}"
-            extra = ["--records", str(records), *options]
-            command, env = _helper_invocation(args, root, result_id, extra, driver_commands, 0)
-            invocations.append((result_id, command, env))
-        yield from _monitor_pair(project, invocations)
-    for records in ((64,) if paired else (1, 8, 64)):
-        yield run_process_helper(args, root, project, f"{prefix}{records}", ["--records", str(records), *options], driver_commands)
 
 
 class _FixedLoopbackHandler(http.server.BaseHTTPRequestHandler):
@@ -2663,46 +2643,53 @@ def execute_process(args: argparse.Namespace) -> dict[str, Any]:
         # Speed is judged separately by the measured thresholds.
         shutdown_deadline_milliseconds = 10000 if args.suite == "process-smoke" else 2000
         common = ["--deadline-ms", str(shutdown_deadline_milliseconds), "--grace-ms", "75"]
-        results.append(run_process_helper(args, root, project, "supervisor_idle_scope_startup", common, driver_commands))
-        results.append(run_process_helper(args, root, project, "supervisor_first_spawn_commit", common, driver_commands))
         sequential_iterations = 1 if args.suite == "process-smoke" else 20
-        results.append(
-            run_process_helper(
-                args,
-                root,
-                project,
-                "supervisor_warm_sequential_spawn_commit",
-                ["--iterations", str(sequential_iterations), *common],
-                driver_commands,
-            )
-        )
-        for records in (1, 8, 64):
-            results.append(
-                run_process_helper(
-                    args,
-                    root,
-                    project,
-                    f"supervisor_concurrent_records_{records}",
-                    ["--records", str(records), *common],
-                    driver_commands,
-                )
-            )
-        results.append(run_process_helper(args, root, project, "supervisor_natural_exit_settlement", common, driver_commands))
-        results.append(run_process_helper(args, root, project, "supervisor_leader_first_descendant_cleanup", common, driver_commands))
-        results.append(run_process_helper(args, root, project, "supervisor_term_refusal_escalation", common, driver_commands))
-        results.append(
-            run_process_helper(
-                args,
-                root,
-                project,
-                "supervisor_shared_budget_shutdown_64",
-                ["--records", "64", *common],
-                driver_commands,
-            )
-        )
         hold_milliseconds = 500 if args.suite == "process-smoke" else 2000
-        for backend in ("pidfd", "posix_fallback"):
-            results.extend(_monitor_results(args, root, project, backend, ["--hold-ms", str(hold_milliseconds), *common], driver_commands))
+        parallel_smoke = args.suite == "process-smoke" and args.runs == 1 and sys.platform.startswith("linux")
+
+        def group(*cases: tuple[str, Sequence[str]]) -> None:
+            # Only short correctness probes share a batch. Each still gets its
+            # own Linux subreaper, home, helper process and measurement clock.
+            if parallel_smoke and len(cases) > 1:
+                invocations = [
+                    (key, *_helper_invocation(args, root, key, extra, driver_commands, 0))
+                    for key, extra in cases
+                ]
+                results.extend(_smoke_batch(project, invocations))
+            else:
+                for key, extra in cases:
+                    results.append(run_process_helper(args, root, project, key, extra, driver_commands))
+
+        group(
+            ("supervisor_idle_scope_startup", common),
+            ("supervisor_first_spawn_commit", common),
+            ("supervisor_warm_sequential_spawn_commit", ["--iterations", str(sequential_iterations), *common]),
+        )
+        group(
+            ("supervisor_concurrent_records_1", ["--records", "1", *common]),
+            ("supervisor_concurrent_records_8", ["--records", "8", *common]),
+        )
+        group(("supervisor_concurrent_records_64", ["--records", "64", *common]))
+        group(
+            ("supervisor_natural_exit_settlement", common),
+            ("supervisor_leader_first_descendant_cleanup", common),
+            ("supervisor_term_refusal_escalation", common),
+        )
+        group(("supervisor_shared_budget_shutdown_64", ["--records", "64", *common]))
+
+        def monitor(backend: str, records: int) -> tuple[str, list[str]]:
+            return f"monitor_idle_{backend}_{records}", ["--records", str(records), "--hold-ms", str(hold_milliseconds), *common]
+
+        # The 64-record cases gate CPU use. Run each alone, never alongside
+        # another monitor, even during its fallback stabilization period.
+        backends = ("pidfd", "posix_fallback")
+        if parallel_smoke:
+            group(*(monitor(backend, count) for backend in backends for count in (1, 8)))
+            for backend in backends:
+                group(monitor(backend, 64))
+        else:
+            for backend in backends:
+                group(*(monitor(backend, count) for count in (1, 8, 64)))
         with FixedLoopbackFixture(poll_interval=0.02 if args.suite == "process-smoke" else 0.5) as loopback:
             results.append(
                 run_process_helper(
@@ -2714,14 +2701,17 @@ def execute_process(args: argparse.Namespace) -> dict[str, Any]:
                     driver_commands,
                 )
             )
-        for result_id in (
-            "family_plugin_lifecycle",
-            "family_mcp_lifecycle",
-            "family_lsp_lifecycle",
-            "family_bash_lifecycle",
-        ):
-            results.append(run_process_helper(args, root, project, result_id, [], driver_commands))
+        group(
+            ("family_plugin_lifecycle", []),
+            ("family_mcp_lifecycle", []),
+            ("family_lsp_lifecycle", []),
+            ("family_bash_lifecycle", []),
+        )
 
+        # Preserve the launch order in provenance, not the schema's display order.
+        run_order = [result["id"] for result in results]
+        if parallel_smoke:
+            results.sort(key=lambda result: PROCESS_EXPECTED_RESULT_IDS.index(result["id"]))
         host = host_provenance(load_start)
         try:
             host["load_at_end"] = list(os.getloadavg())
@@ -2746,7 +2736,7 @@ def execute_process(args: argparse.Namespace) -> dict[str, Any]:
         source["driver"] = {
             "exact_command": list(args._exact_command),
             "run_order_label": args.run_order,
-            "run_order": list(PROCESS_EXPECTED_RESULT_IDS),
+            "run_order": run_order,
             "invocations": driver_commands,
             "warmup": {"application": 1, "warm_sequential": 1},
             "records": [1, 8, 64],
@@ -3719,6 +3709,20 @@ def compare_process_documents(before: dict[str, Any], after: dict[str, Any]) -> 
             validation_mismatches.append(f"{cohort}.document_validation")
     if validation_mismatches:
         return provenance_required(validation_mismatches)
+
+    # Smoke probes may run concurrently. Their timings are not comparable
+    # with isolated measurements, even on the same host and build.
+    non_baselines = [
+        f"{cohort}.suite"
+        for cohort, document in (("before", before), ("after", after))
+        if document["suite"] != "process-baseline"
+    ]
+    if non_baselines:
+        return comparison_unsupported(
+            "incomparable_cohorts",
+            "Both comparison inputs must be process-baseline measurements.",
+            non_baselines,
+        )
 
     split_mismatches: list[str] = []
     for cohort, document in (("before", before), ("after", after)):

@@ -2189,6 +2189,19 @@ class BenchmarkHarnessTests(unittest.TestCase):
             ["before.harness.repository", "before.harness.commit", "before.harness.tree"],
         )
 
+    def test_comparison_rejects_smoke_measurements_on_either_side(self) -> None:
+        for cohorts in (("before",), ("after",), ("before", "after")):
+            with self.subTest(smoke=cohorts):
+                before, after = self.comparison_documents()
+                for name, document in (("before", before), ("after", after)):
+                    if name in cohorts:
+                        document["suite"] = "process-smoke"
+                comparison = self.module.compare_process_documents(before, after)
+                self.assertEqual(comparison["status"], "unsupported")
+                self.assertEqual(comparison["reason_code"], "incomparable_cohorts")
+                self.assertEqual(comparison["mismatches"], [f"{name}.suite" for name in cohorts])
+                self.assertFalse(comparison["repeatable_claim"])
+
     def test_comparison_rejects_provenance_mismatch_and_same_authority(self) -> None:
         before, after = self.comparison_documents()
         after["provenance"]["host"]["boot_id_sha256"] = "b" * 64

@@ -786,10 +786,10 @@ class OwnedProcessTests(unittest.TestCase):
     def test_success_reaps_unfinished_descendant(self) -> None:
         self.run_owned_fixture("normal")
 
-    def test_failed_monitor_collection_reaps_both_owners(self) -> None:
+    def test_failed_monitor_collection_reaps_all_siblings(self) -> None:
         module = harness.load_module(SCRIPT_PATH)
-        with module._suite_workspace("ava-bench-pair-") as (root, project):
-            marker = root / "other-pid"
+        with module._suite_workspace("ava-bench-batch-") as (root, project):
+            markers = [root / f"pid-{index}" for index in range(3)]
             waiting = (
                 "import os, pathlib, signal, sys, time\n"
                 "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
@@ -801,18 +801,22 @@ class OwnedProcessTests(unittest.TestCase):
             )
             failed = (
                 "import pathlib, sys, time\n"
-                "while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.005)\n"
-                # More than a pipeful: the second result must be drained first.
+                "while not all(pathlib.Path(p).exists() for p in sys.argv[1:]): time.sleep(0.005)\n"
+                # More than a pipeful: collection must not block on earlier peers.
                 "print('x' * 1048576)\n"
             )
             invocations = [
-                (f"monitor_idle_pidfd_{size}", [sys.executable, "-c", program, str(marker)], os.environ.copy())
-                for size, program in ((1, waiting), (8, failed))
+                (key, [sys.executable, "-c", waiting, str(marker)], os.environ.copy())
+                for key, marker in zip(
+                    ("monitor_idle_pidfd_1", "monitor_idle_pidfd_8", "monitor_idle_posix_fallback_1"), markers
+                )
             ]
-            with self.assertRaisesRegex(RuntimeError, "monitor_idle_pidfd_8 emitted malformed"):
-                module._monitor_pair(project, invocations)
-            with self.assertRaises(ProcessLookupError, msg="the other monitor survived its peer's failure"):
-                os.kill(int(marker.read_text()), 0)
+            invocations.append(("monitor_idle_posix_fallback_8", [sys.executable, "-c", failed, *map(str, markers)], os.environ.copy()))
+            with self.assertRaisesRegex(RuntimeError, "monitor_idle_posix_fallback_8 emitted malformed"):
+                module._smoke_batch(project, invocations)
+            for marker in markers:
+                with self.assertRaises(ProcessLookupError, msg="a monitor survived its peer's failure"):
+                    os.kill(int(marker.read_text()), 0)
 
 
 def main() -> int:
