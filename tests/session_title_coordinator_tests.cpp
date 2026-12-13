@@ -18,6 +18,7 @@
 #include "ava/provider/openai_provider.h"
 #include "ava/core/ids.h"
 #include "ava/core/json.h"
+#include "ava/core/thread.h"
 
 #include <atomic>
 #include <cerrno>
@@ -26,6 +27,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -1069,27 +1071,31 @@ void test_shutdown_rejects_title_scheduling()
 void test_shutdown_stop_callback_can_read_catalog()
 {
   auto const root = create_empty_root("session-title-stop-callback");
-  auto state = std::make_shared<GeneratorState>();
-  state->release = false;
-  auto weak_coordinator = std::make_shared<std::weak_ptr<ava::app::SessionTitleCoordinator>>();
-  std::atomic_bool callback_completed = false;
-  auto created = ava::app::SessionTitleCoordinator::create(
-      {.config = {},
-       .generator = [state, weak_coordinator, &callback_completed](ava::app::SessionTitleGenerationRequest& request, std::stop_token token,
-                                                                   std::chrono::steady_clock::time_point deadline) {
-         std::stop_callback callback(token, [weak_coordinator, &callback_completed] {
-           if (auto coordinator = weak_coordinator->lock())
-           {
-             static_cast<void>(coordinator->catalog_changes_since(0));
-             callback_completed.store(true);
-           }
-         });
-         return state->generate(request, token, deadline);
-       }});
+  std::weak_ptr<ava::app::SessionTitleCoordinator> weak_coordinator;
+  std::promise<void> installed;
+  std::promise<void> catalog_read;
+  auto created = ava::app::SessionTitleCoordinator::create({.config = {},
+                                                            .generator = [&](ava::app::SessionTitleGenerationRequest&, std::stop_token token,
+                                                                             std::chrono::steady_clock::time_point deadline) -> ava::core::Result<std::string> {
+                                                              std::stop_callback callback(token, [&] {
+                                                                if (auto coordinator = weak_coordinator.lock())
+                                                                {
+                                                                  static_cast<void>(coordinator->catalog_changes_since(0));
+                                                                  catalog_read.set_value();
+                                                                }
+                                                              });
+                                                              installed.set_value();
+                                                              // A stop-aware wait would install a second callback that could unregister the catalog callback
+                                                              // before it runs.
+                                                              expect(catalog_read.get_future().wait_until(deadline) == std::future_status::ready,
+                                                                     "shutdown invokes stop callbacks without holding the title coordinator mutex");
+                                                              return std::unexpected(
+                                                                  ava::core::Error(ava::core::ErrorCategory::Provider, "fake title generation canceled"));
+                                                            }});
   if (!ava::tests::require(created.has_value(), "stop callback title coordinator starts"))
     return;
   auto coordinator = *created;
-  *weak_coordinator = coordinator;
+  weak_coordinator = coordinator;
   auto session = open_title_session(root, coordinator);
   if (!ava::tests::require(session.has_value(), "stop callback title session opens"))
     return;
@@ -1097,9 +1103,12 @@ void test_shutdown_stop_callback_can_read_catalog()
   if (!ava::tests::require(commit.has_value(), "stop callback title turn commits"))
     return;
   coordinator->schedule(*session, "Stop callbacks may inspect title notifications", *commit, {});
-  expect(state->wait_started(), "title generator installs its stop callback before shutdown");
-  coordinator->shutdown();
-  expect(callback_completed.load(), "shutdown invokes stop callbacks without holding the title coordinator mutex");
+  expect(installed.get_future().wait_until(ava::tests::now_plus_seconds(5)) == std::future_status::ready,
+         "title generator installs its stop callback before shutdown");
+  auto shutdown = ava::core::make_async("title_shutdown", [&] { coordinator->shutdown(); });
+  if (!ava::tests::require(shutdown.wait_until(ava::tests::now_plus_seconds(5)) == std::future_status::ready, "shutdown joins the title generator"))
+    std::abort(); // A callback blocked on the coordinator mutex would also block future destruction.
+  shutdown.get();
 }
 
 }  // namespace

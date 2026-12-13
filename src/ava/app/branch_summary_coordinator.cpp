@@ -1194,6 +1194,8 @@ struct BranchSummaryCoordinator::Impl
       return ineligible(BranchSummaryEligibilityCode::CurrentSessionUnavailable, "the current session controller is unavailable");
     if (controller_active(work.request))
       return ineligible(BranchSummaryEligibilityCode::ActiveRun, "finish the active normal run before preparing a branch summary");
+    if (options.before_preparation_read_for_test)
+      options.before_preparation_read_for_test(work.stop_source->get_token());
     auto relation = inspect_current_relation(work.request, [&] { return operation_canceled(work); });
     if (operation_canceled(work))
       return canceled_state();

@@ -15,6 +15,7 @@
 #include "ava/core/fingerprint.h"
 #include "ava/core/json.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -111,7 +112,6 @@ struct DeliveryFactoryState
   bool exact_builtin_tools_empty = false;
   bool ambient_extensions_isolated = false;
   bool session_mcp_disabled = false;
-  bool provider_request_has_no_tools = false;
   std::vector<std::string> provider_request_bodies;
   std::string observed_model_id;
   std::string observed_reasoning_level;
@@ -184,7 +184,6 @@ class DeliveryTransport final : public ava::http::Transport
   {
     {
       std::lock_guard lock(state_->mutex);
-      state_->provider_request_has_no_tools = state_->provider_request_has_no_tools || request.body.find("\"type\":\"function\"") == std::string::npos;
       state_->provider_request_bodies.push_back(request.body);
     }
     if (responses_.empty())
@@ -455,6 +454,8 @@ void test_idle_delivery_and_terminal_before_registration()
   {
     std::lock_guard lock(state->mutex);
     factories_after_ack = state->factories;
+    bool const all_tool_free = std::ranges::all_of(
+        state->provider_request_bodies, [](auto const& body) { return ava::core::json::strict_objects_in_array_field(body, "tools", 0).has_value(); });
     ava::tests::expect_all("delivery clears stale credentials and integration routes and uses a distinct automatic-run identity",
                            {{"credentials cleared", state->retained_credential_at_factory.empty()},
                             {"permission resolver", state->permission_resolver_present},
@@ -464,7 +465,8 @@ void test_idle_delivery_and_terminal_before_registration()
                             {"no exact builtins", state->exact_builtin_tools_empty},
                             {"extensions isolated", state->ambient_extensions_isolated},
                             {"session MCP disabled", state->session_mcp_disabled},
-                            {"request has no tools", state->provider_request_has_no_tools},
+                            {"provider requests captured", !state->provider_request_bodies.empty()},
+                            {"every request has an empty tools array", all_tool_free},
                             {"automatic run identity", state->delivery_run_request_id.starts_with("automatic_delivery_")},
                             {"attempt history exists", snapshot && !snapshot->job.delivery_attempt_history.empty()},
                             {"distinct attempt identity", snapshot && !snapshot->job.delivery_attempt_history.empty() &&

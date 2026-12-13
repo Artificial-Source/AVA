@@ -194,6 +194,9 @@ struct BranchSummaryCoordinatorOptions
   // existing SessionStore fault hooks can be
   // installed without weakening the production authority path.
   std::function<void(ava::session::SessionStore&)> configure_source_store_for_test = nullptr;
+  // Runs on the worker without coordinator locks, immediately before the first preparation read.
+  // Unlike the Preparing snapshot (published by the caller), it exposes the active operation's cancellation token.
+  std::function<void(std::stop_token)> before_preparation_read_for_test = nullptr;
 
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };

@@ -18,6 +18,7 @@
 #include "ava/core/AnchorSet.h"
 #include "ava/core/ids.h"
 #include "ava/core/json.h"
+#include "ava/core/thread.h"
 
 #include <algorithm>
 #include <array>
@@ -26,6 +27,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -1107,14 +1109,15 @@ struct PhaseBlocker
 {
   explicit PhaseBlocker(ava::app::BranchSummaryPhase target_in) : target(target_in) { }
 
-  void observe(ava::app::BranchSummarySnapshot const& snapshot)
+  void arrive(ava::app::BranchSummaryPhase phase)
   {
-    if (snapshot.phase != target)
+    if (phase != target)
       return;
     std::unique_lock lock(mutex);
     reached = true;
     changed.notify_all();
-    changed.wait(lock, [&] { return release; });
+    expect(changed.wait_until(lock, ava::tests::now_plus_seconds(5), [&] { return release; }),
+           "phase gate released in " + std::string(ava::app::to_string(phase)));
   }
 
   bool wait_reached()
@@ -1216,7 +1219,7 @@ void test_active_run_checks_at_confirmation_and_preappend()
     auto fixture = make_fixture("active-at-append-linearization");
     auto blocker = std::make_shared<PhaseBlocker>(ava::app::BranchSummaryPhase::Appending);
     auto coordinator = ava::app::BranchSummaryCoordinator::create({.operation_deadline = 30s,
-                                                                   .on_snapshot = [blocker](auto const& snapshot) { blocker->observe(snapshot); },
+                                                                   .on_snapshot = [blocker](auto const& snapshot) { blocker->arrive(snapshot.phase); },
                                                                    .configure_source_store_for_test = nullptr});
     ReleasePhaseOnExit release_phase{blocker};
     if (fixture && coordinator_ready(coordinator, "append linearization"))
@@ -1827,7 +1830,7 @@ void test_cancellation_linearizes_before_revalidation_and_append()
       continue;
     auto blocker = std::make_shared<PhaseBlocker>(phase);
     auto coordinator = ava::app::BranchSummaryCoordinator::create({.operation_deadline = 30s,
-                                                                   .on_snapshot = [blocker](auto const& snapshot) { blocker->observe(snapshot); },
+                                                                   .on_snapshot = [blocker](auto const& snapshot) { blocker->arrive(snapshot.phase); },
                                                                    .configure_source_store_for_test = nullptr});
     ReleasePhaseOnExit release_phase{blocker};
     if (!coordinator_ready(coordinator, "cancellation linearization"))
@@ -1850,50 +1853,62 @@ void test_cancellation_linearizes_before_revalidation_and_append()
 
 void test_shutdown_is_safe_in_every_nonterminal_phase()
 {
-  for (auto const phase : {ava::app::BranchSummaryPhase::Preparing, ava::app::BranchSummaryPhase::AwaitingConfirmation,
-                           ava::app::BranchSummaryPhase::Generating, ava::app::BranchSummaryPhase::Revalidating, ava::app::BranchSummaryPhase::Appending})
+  using Phase = ava::app::BranchSummaryPhase;
+  for (auto const phase : {Phase::Preparing, Phase::AwaitingConfirmation, Phase::Generating, Phase::Revalidating, Phase::Appending})
   {
+    auto const label = "shutdown in " + std::string(ava::app::to_string(phase));
     auto fixture = make_fixture("shutdown-" + std::string(ava::app::to_string(phase)));
     if (!fixture)
       continue;
+    auto const before = ava::tests::read_session_test_binary_file(fixture->source_store.session_path());
     auto blocker = std::make_shared<PhaseBlocker>(phase);
-    auto coordinator = ava::app::BranchSummaryCoordinator::create({.operation_deadline = 30s,
-                                                                   .on_snapshot = [blocker](auto const& snapshot) { blocker->observe(snapshot); },
-                                                                   .configure_source_store_for_test = nullptr});
+    std::stop_token operation_stop;
+    ava::app::BranchSummaryCoordinatorOptions options;
+    options.before_preparation_read_for_test = [blocker, &operation_stop](std::stop_token token) {
+      operation_stop = token;
+      blocker->arrive(Phase::Preparing);
+    };
+    options.on_snapshot = [blocker](auto const& snapshot) {
+      if (snapshot.phase == Phase::Revalidating || snapshot.phase == Phase::Appending)
+        blocker->arrive(snapshot.phase);
+    };
+    auto coordinator = ava::app::BranchSummaryCoordinator::create(std::move(options));
     ReleasePhaseOnExit release_phase{blocker};
-    if (!coordinator_ready(coordinator, "shutdown phase"))
+    if (!coordinator_ready(coordinator, label))
       continue;
-    auto generator = [](ava::app::BranchSummaryGenerationPrompt const&, std::stop_token,
-                        std::chrono::steady_clock::time_point) -> ava::core::Result<std::string> { return "shutdown phase summary"; };
-    auto prepare_future =
-        std::async(std::launch::async, [&, request = fixture->request(generator)]() mutable { return (*coordinator)->prepare(std::move(request)); });
-    std::optional<std::uint64_t> generation;
-    if (phase != ava::app::BranchSummaryPhase::Preparing)
+    auto generator = [blocker, &operation_stop](ava::app::BranchSummaryGenerationPrompt const&, std::stop_token token,
+                                                std::chrono::steady_clock::time_point) -> ava::core::Result<std::string> {
+      expect(token == operation_stop, "generation shares the preparation cancellation token");
+      blocker->arrive(Phase::Generating);
+      return "shutdown phase summary";
+    };
+    auto generation = prepare_checked(*coordinator, fixture->request(generator), label);
+    if (!generation)
+      continue;
+    if (phase != Phase::Preparing)
     {
-      auto prepared = prepare_future.get();
-      expect(prepared.has_value(), prepared ? "shutdown phase preparation starts" : prepared.error().format());
-      if (!prepared)
+      if (!await_confirmation(*coordinator, *generation, label))
         continue;
-      generation = *prepared;
-      if (phase != ava::app::BranchSummaryPhase::AwaitingConfirmation)
-      {
-        if (!await_confirmation(*coordinator, *generation, "shutdown phase") || !confirm_generation(*coordinator, *generation, "shutdown phase"))
-          continue;
-      }
+      if (phase != Phase::AwaitingConfirmation && !confirm_generation(*coordinator, *generation, label))
+        continue;
     }
-    expect(blocker->wait_reached(), "shutdown test reaches " + std::string(ava::app::to_string(phase)));
-    auto shutdown_future = std::async(std::launch::async, [&] { (*coordinator)->shutdown(); });
-    blocker->allow();
-    if (phase == ava::app::BranchSummaryPhase::Preparing)
-    {
-      auto prepared = prepare_future.get();
-      if (prepared)
-        generation = *prepared;
-    }
-    expect(shutdown_future.wait_for(3s) == std::future_status::ready, "shutdown joins outside locks in " + std::string(ava::app::to_string(phase)));
-    shutdown_future.get();
-    auto snapshot = (*coordinator)->snapshot();
-    expect(!generation || snapshot.generation == *generation, "shutdown preserves bounded generation state in " + std::string(ava::app::to_string(phase)));
+    // AwaitingConfirmation already holds the worker until confirmation or cancellation.
+    if (phase != Phase::AwaitingConfirmation && !ava::tests::require(blocker->wait_reached(), label + ": worker gate reached"))
+      continue;
+    expect((*coordinator)->snapshot().phase == phase && operation_stop.stop_possible() && !operation_stop.stop_requested(),
+           label + ": worker is in the requested phase before shutdown");
+    std::stop_callback release_on_stop(operation_stop, [blocker] { blocker->allow(); });
+    auto done = ava::core::make_async("summary_shutdown", [&] { (*coordinator)->shutdown(); });
+    if (!ava::tests::require(done.wait_until(ava::tests::now_plus_seconds(3)) == std::future_status::ready, label + ": joins outside locks"))
+      std::abort();  // Future destruction would otherwise wait forever on a deadlocked worker.
+    done.get();
+    auto const snapshot = (*coordinator)->snapshot();
+    auto const after = ava::tests::read_session_test_binary_file(fixture->source_store.session_path());
+    ava::tests::expect_all(label, {{"same generation", snapshot.generation == *generation},
+                                   {"shutdown requested operation stop", operation_stop.stop_requested()},
+                                   {"canceled", snapshot.phase == Phase::Canceled},
+                                   {"no append", !snapshot.append_commit_state && !snapshot.refresh_required},
+                                   {"source bytes unchanged", !before.empty() && before == after}});
   }
 }
 
