@@ -21,10 +21,12 @@
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -375,30 +377,39 @@ void test_session_torn_tail_recovery()
     return files;
   };
 
-  bool every_cut_recovered = true;
-  for (std::size_t cut = 1; cut < second_line->size(); ++cut)
   {
-    ava::session::SessionStore store(
-        ava::session::SessionStoreOptions{.root_dir = sessions, .workspace_dir = workspace, .session_id = "cut_" + std::to_string(cut)});
-    auto const suffix = second_line->substr(0, cut);
-    ava::tests::write_session_test_binary_file(store.session_path(), valid_prefix + suffix);
-    auto lease = ava::session::SessionLease::acquire(store.session_path());
-    auto recovered = lease ? store.recover_torn_tail(*lease, ava::session::legacy_unbounded_session_read_limits())
-                           : ava::core::Result<std::optional<std::filesystem::path>>(std::unexpected(std::move(lease.error())));
-    if (!recovered || !recovered->has_value() || ava::tests::read_session_test_binary_file(store.session_path()) != valid_prefix ||
-        ava::tests::read_session_test_binary_file(**recovered) != suffix)
-    {
-      every_cut_recovered = false;
-      break;
-    }
-    struct stat quarantine_status{};
-    if (stat(recovered->value().c_str(), &quarantine_status) != 0 || (quarantine_status.st_mode & 0777) != 0600)
-    {
-      every_cut_recovered = false;
-      break;
-    }
+    auto const uncut = valid_prefix + *second_line;
+    auto const recover_cut = [&](std::size_t cut) {
+      ava::session::SessionStore store(
+          ava::session::SessionStoreOptions{.root_dir = sessions, .workspace_dir = workspace, .session_id = "cut_" + std::to_string(cut)});
+      auto const path = store.session_path();
+      ava::tests::write_session_test_binary_file(path, std::string_view(uncut).substr(0, valid_prefix.size() + cut));
+      auto lease = ava::session::SessionLease::acquire(path);
+      auto recovered = lease ? store.recover_torn_tail(*lease, ava::session::legacy_unbounded_session_read_limits())
+                             : ava::core::Result<std::optional<std::filesystem::path>>(std::unexpected(std::move(lease.error())));
+      auto const label = "torn tail recovery at byte cut " + std::to_string(cut);
+      if (!ava::tests::require(recovered && *recovered, recovered ? label + ": missing quarantine" : label + ": " + recovered.error().format()))
+        return;
+      struct stat quarantine_status{};
+      ava::tests::expect_all(
+          label, {{"validated prefix", ava::tests::read_session_test_binary_file(path) == valid_prefix},
+                  {"exact quarantine bytes", ava::tests::read_session_test_binary_file(**recovered) == std::string_view(*second_line).substr(0, cut)},
+                  {"quarantine mode 0600", ::stat((**recovered).c_str(), &quarantine_status) == 0 && (quarantine_status.st_mode & 0777) == 0600}});
+    };
+
+    // Create the common session directory on the first cut. Each remaining cut
+    // has its own inode and lease, so their real quarantine and repair syncs can overlap.
+    recover_cut(1);
+    constexpr std::size_t kCutWorkers = 4;
+    std::array<std::future<void>, kCutWorkers> workers;
+    for (std::size_t index = 0; index < workers.size(); ++index)
+      workers.at(index) = std::async(std::launch::async, [&, index] {
+        for (std::size_t cut = 2 + index; cut < second_line->size(); cut += kCutWorkers)
+          recover_cut(cut);
+      });
+    for (auto& worker : workers)
+      worker.get();
   }
-  expect(every_cut_recovered, "every byte cut of a serialized second entry is quarantined exactly and repaired to the validated prefix");
 
   ava::session::SessionStore idempotent_store(ava::session::SessionStoreOptions{.root_dir = sessions, .workspace_dir = workspace, .session_id = "idempotent"});
   std::string const idempotent_suffix = "{\"version\":3,\"id\":\"partial";
