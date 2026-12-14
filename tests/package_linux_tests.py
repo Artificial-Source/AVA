@@ -904,7 +904,11 @@ def run_signal_cleanup_regression_child(args: argparse.Namespace) -> int:
 
 
 def write_elf_shell_fixture(path: pathlib.Path, shell_script: str) -> None:
-    compiler = shutil.which("cc") or shutil.which("c++")
+    compiler = shutil.which("cc")
+    language = "c"
+    if compiler is None:
+        compiler = shutil.which("c++")
+        language = "c++"
     if compiler is None:
         raise RuntimeError("a C or C++ compiler is required for ELF package fixtures")
     source = f"""#include <stdio.h>
@@ -928,20 +932,18 @@ int main(int argc, char **argv) {{
 }}
 """
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
-        root = pathlib.Path(directory)
-        source_path = root / "fixture.c"
-        executable_path = root / "fixture"
-        source_path.write_text(source, encoding="utf-8")
+        executable_path = pathlib.Path(directory) / "fixture"
         result = subprocess.run(
-            [compiler, "-O0", "-o", str(executable_path), str(source_path)],
+            [compiler, "-O0", "-pipe", "-x", language, "-o", str(executable_path), "-"],
+            input=source,
             text=True,
             capture_output=True,
             check=False,
         )
         if result.returncode != 0:
             raise RuntimeError(f"unable to compile ELF package fixture:\n{result.stderr}")
-        shutil.copy2(executable_path, path)
-        path.chmod(0o700)
+        executable_path.chmod(0o700)
+        executable_path.replace(path)
 
 
 def write_ava_fixture(path: pathlib.Path, version: str) -> None:

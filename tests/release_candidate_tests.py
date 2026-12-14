@@ -39,12 +39,12 @@ class CandidateFiles:
 
     def prepare_candidate(self):
         self.repo.mkdir()
-        for args in (("init", "-q"), ("config", "user.name", "Fixture"),
-                     ("config", "user.email", "fixture@example.invalid"),
-                     ("commit", "-q", "--allow-empty", "-m", "Fixture")):
-            subprocess.run(["git", "-C", str(self.repo), *args], check=True, env=self.git_env)
-        self.revision = subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"],
-                                                text=True, env=self.git_env).strip()
+        git = ["git", "-C", str(self.repo)]
+        # Only seed a real checkout; no sample hooks or local author config need copying.
+        subprocess.run([*git, "init", "-q", "--template="], check=True, env=self.git_env)
+        subprocess.run([*git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-q", "--allow-empty", "-m", "Fixture"], check=True, env=self.git_env)
+        self.revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True, env=self.git_env).strip()
         self.prepare_build()
 
     def prepare_build(self):
@@ -393,21 +393,26 @@ class InspectionTests(unittest.TestCase):
 
     def write_tool(self, name, script):
         tool = self.root / name
-        tool.write_text("#!/usr/bin/env python3\n" + script, encoding="utf-8")
+        tool.write_text(script, encoding="utf-8")
         tool.chmod(0o700)
 
     def test_valid_instruction_prefix_cannot_hide_disassembler_failure(self):
         # The CLI must only publish a report after an entirely successful
         # disassembly, even when every other check yields qualifying evidence.
-        readelf = {
-            "-hW": "ELF64\nAdvanced Micro Devices X86-64",
-            "-nW": "",
-            "-lW": "[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]",
-            "-dW": "(NEEDED) Shared library: [libc.so.6]",
-            "--dyn-syms": "a@GLIBC_2.38 b@GLIBCXX_3.4.32 c@CXXABI_1.3.13",
-        }
-        self.write_tool("readelf", f"import sys\nprint({readelf!r}[sys.argv[1]])\n")
-        self.write_tool("objdump", "print('  1000:\\t90 \\tnop', flush=True)\nraise SystemExit(17)\n")
+        self.write_tool(
+            "readelf",
+            """#!/bin/sh
+case "$1" in
+  -hW) printf '%s\\n' 'ELF64' 'Advanced Micro Devices X86-64' ;;
+  -nW) printf '\\n' ;;
+  -lW) printf '%s\\n' '[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]' ;;
+  -dW) printf '%s\\n' '(NEEDED) Shared library: [libc.so.6]' ;;
+  --dyn-syms) printf '%s\\n' 'a@GLIBC_2.38 b@GLIBCXX_3.4.32 c@CXXABI_1.3.13' ;;
+  *) printf 'unexpected readelf arguments: %s\\n' "$*" >&2; exit 1 ;;
+esac
+""",
+        )
+        self.write_tool("objdump", "#!/bin/sh\nprintf '  1000:\\t90 \\tnop\\n'\nexit 17\n")
         binary = self.root / "ava"
         binary.write_bytes(b"fixture for scripted binutils")
         report = self.root / "report.json"
@@ -425,6 +430,7 @@ class InspectionTests(unittest.TestCase):
         self.addCleanup(os.close, os.open(gate, os.O_RDWR | os.O_NONBLOCK))
         self.write_tool(
             "objdump",
+            "#!/usr/bin/env python3\n"
             "import select\n"
             f"with open({str(gate)!r}, 'rb', buffering=0) as release:\n"
             "    print('  1000:\\tc5 f8 77 \\tvzeroupper', flush=True)\n"
