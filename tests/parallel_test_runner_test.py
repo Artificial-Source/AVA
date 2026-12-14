@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import stat
@@ -24,42 +24,39 @@ import unittest
 from timeout_support import test_timeout
 
 
-FAKE_WORKER = r'''#!/usr/bin/env python3
-import json, os, pathlib, signal, subprocess, sys, time
-ready = os.environ.get("FAKE_CTEST_READY")
-release = os.environ.get("FAKE_CTEST_RELEASE")
-descendant = os.environ.get("FAKE_CTEST_DESCENDANT_READY")
-if os.environ.get("FAKE_CTEST_IGNORE_TERM") == "1":
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-if descendant:
-    subprocess.Popen([sys.executable, "-c",
-        "import os,pathlib,signal,sys,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
-        "p=pathlib.Path(sys.argv[1]); t=p.with_name('.'+p.name+'.tmp'); "
-        "t.write_text(str(os.getpid())); os.replace(t,p); time.sleep(60)", descendant],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True)
-if ready:
-    p = pathlib.Path(ready)
-    t = p.with_name('.'+p.name+'.tmp')
-    t.write_text(str(os.getpid()))
-    os.replace(t,p)
-if release:
-    deadline = time.monotonic() + float(os.environ["FAKE_CTEST_DEADLINE"])
-    while not pathlib.Path(release).exists():
-        if time.monotonic() >= deadline:
-            raise SystemExit(9)
-        time.sleep(0.01)
-pathlib.Path(os.environ["FAKE_CTEST_ARGS"]).write_text(json.dumps(sys.argv[1:]))
-raise SystemExit(int(os.environ.get("FAKE_CTEST_EXIT_CODE", "0")))
+FAKE_WORKER = r'''#!/bin/bash
+set -eu
+
+publish_pid() {
+    local marker=$1 event=$2
+    # Publish atomically so the owner can check it even after an injected failure.
+    printf '%s\n' "$BASHPID" > "$marker.tmp"
+    mv -- "$marker.tmp" "$marker"
+    printf '%s' "$event" 3<>"$FAKE_CTEST_EVENTS" >&3
+}
+
+if [[ ${1:-} == --fixture-descendant ]]; then
+    trap '' TERM
+    publish_pid "$FAKE_CTEST_DESCENDANT_READY" d
+    exec sleep 60
+fi
+if [[ -n ${FAKE_CTEST_DESCENDANT_READY:-} ]]; then
+    trap '' TERM
+    setsid -- "$0" --fixture-descendant </dev/null >/dev/null 2>&1 &
+fi
+if [[ -n ${FAKE_CTEST_READY:-} ]]; then
+    publish_pid "$FAKE_CTEST_READY" r
+    # Opening the FIFO read/write keeps EOF from releasing the worker when
+    # an injected failure makes the test process exit before its owner cleans up.
+    read -r -t "$FAKE_CTEST_DEADLINE" -u 3 3<>"$FAKE_CTEST_RELEASE" || exit 9
+fi
+printf '%s\0' "$@" > "$FAKE_CTEST_ARGS"
+exit "${FAKE_CTEST_EXIT_CODE:-0}"
 '''
 
 
-def wait_for_path(path: Path, process: subprocess.Popen[str]) -> None:
-    deadline = time.monotonic() + test_timeout(5)
-    while not path.exists():
-        if process.poll() is not None or time.monotonic() >= deadline:
-            raise AssertionError(f"worker did not publish {path.name}; wrapper status={process.returncode}")
-        time.sleep(0.01)
+SIGNAL_CASE = "test_signal_retains_fail_closed_lock"
+BLOCKED_CASES = {SIGNAL_CASE, "test_shared_build_tree_lock", "test_sigkill_preserves_lock_until_manual_recovery"}
 
 
 def wait_for_process_exit(pid: int) -> None:
@@ -67,7 +64,7 @@ def wait_for_process_exit(pid: int) -> None:
     while time.monotonic() < deadline:
         try:
             state = Path(f"/proc/{pid}/stat").read_text().split()[2]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return
         if state == "Z":
             return
@@ -77,19 +74,18 @@ def wait_for_process_exit(pid: int) -> None:
 
 class RunnerTests(unittest.TestCase):
     root: Path
+    worker: Path
     script: Path
     build_script: Path
     injection: str = ""
+    owned_run = None
 
     def setUp(self) -> None:
         self.build = self.root / "build"
         self.build.mkdir()
         (self.build / "CTestTestfile.cmake").write_text("# fake configured tree\n")
         (self.build / "CMakeCache.txt").write_text("# fake configured tree\n")
-        self.invocation = self.root / "args.json"
-        self.worker = self.root / "worker.py"
-        self.worker.write_text(FAKE_WORKER)
-        self.worker.chmod(0o755)
+        self.invocation = self.root / "args"
         self.env = os.environ.copy()
         self.env.pop("CTEST_PARALLEL_LEVEL", None)
         self.env.pop("CMAKE_BUILD_PARALLEL_LEVEL", None)
@@ -97,14 +93,16 @@ class RunnerTests(unittest.TestCase):
                         FAKE_CTEST_ARGS=str(self.invocation), FAKE_CTEST_DEADLINE=str(test_timeout(8)))
 
     def run_wrapper(self, *arguments: str, build: bool = False, environment=None):
-        return subprocess.run(
-            [str(self.build_script if build else self.script), "--build-dir", str(self.build), *arguments],
-            capture_output=True, text=True, check=False, timeout=test_timeout(10),
-            env=self.env if environment is None else environment,
-        )
+        command = [str(self.build_script if build else self.script), "--build-dir", str(self.build), *arguments]
+        environment = self.env if environment is None else environment
+        if self.owned_run is not None:
+            _, result = self.owned_run(command, self.root, environment, test_timeout(10))
+            return result
+        return subprocess.run(command, capture_output=True, text=True, check=False, timeout=test_timeout(10),
+                              env=environment)
 
     def invocation_args(self):
-        return json.loads(self.invocation.read_text())
+        return [os.fsdecode(argument) for argument in self.invocation.read_bytes().split(b"\0")[:-1]]
 
     def test_explicit_test_jobs_and_filter(self):
         result = self.run_wrapper("--jobs", "7", "-R", "^ava_tests\\.lsp$")
@@ -114,10 +112,11 @@ class RunnerTests(unittest.TestCase):
                          "--parallel", "7", "-R", "^ava_tests\\.lsp$"])
 
     def test_inherited_test_jobs(self):
-        result = self.run_wrapper("--output-junit", str(self.root / "results.xml"),
-                                  environment={**self.env, "CTEST_PARALLEL_LEVEL": "3"})
+        report = str(self.root / "results file.xml")
+        result = self.run_wrapper("--output-junit", report, environment={**self.env, "CTEST_PARALLEL_LEVEL": "3"})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.invocation_args()[3:5], ["--parallel", "3"])
+        self.assertEqual(self.invocation_args(), ["--test-dir", str(self.build), "--output-on-failure",
+                         "--parallel", "3", "--output-junit", report])
 
     def test_worker_failure_propagates_and_releases_lock(self):
         for build in (False, True):
@@ -171,17 +170,36 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.invocation_args(), ["--build", str(self.build), "--parallel", "5", "--", "-n"])
 
+    def open_fifo(self, name):
+        path = self.root / name
+        os.mkfifo(path, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, fd)
+        return path, fd
+
+    def wait_for_worker(self, process, marker, event):
+        deadline = time.monotonic() + test_timeout(5)
+        while event not in self.worker_events:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([self.events_fd], [], [], remaining)[0]:
+                raise AssertionError(f"worker did not publish {marker}; wrapper status={process.poll()}")
+            self.worker_events.add(os.read(self.events_fd, 1))
+
     def start_blocked(self, detached=False):
-        env = {**self.env, "FAKE_CTEST_READY": str(self.root / "ready"), "FAKE_CTEST_RELEASE": str(self.root / "release")}
+        events, self.events_fd = self.open_fifo("events")
+        release, self.release_fd = self.open_fifo("release")
+        self.worker_events = set()
+        env = {**self.env, "FAKE_CTEST_READY": str(self.root / "ready"),
+               "FAKE_CTEST_EVENTS": str(events), "FAKE_CTEST_RELEASE": str(release)}
         if detached:
-            env.update(FAKE_CTEST_DESCENDANT_READY=str(self.root / "descendant"), FAKE_CTEST_IGNORE_TERM="1")
+            env.update(FAKE_CTEST_DESCENDANT_READY=str(self.root / "descendant"))
         # The enclosing child owner, not teardown PID files, owns every worker.
         process = subprocess.Popen([str(self.script), "--build-dir", str(self.build), "--jobs", "2"],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, env=env, start_new_session=True)
         if self.injection == "spawn":
             raise AssertionError("injected failure: spawn")
-        wait_for_path(self.root / "ready", process)
+        self.wait_for_worker(process, "ready", b"r")
         if self.injection == "ready":
             raise AssertionError("injected failure: ready")
         return process
@@ -194,13 +212,13 @@ class RunnerTests(unittest.TestCase):
         result = self.run_wrapper("--jobs", "2", build=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn("already owns build tree", result.stderr)
-        (self.root / "release").write_text("release\n")
+        os.write(self.release_fd, b"release\n")
         stdout, stderr = first.communicate(timeout=test_timeout(10))
         self.assertEqual(first.returncode, 0, stdout + stderr)
 
     def test_signal_retains_fail_closed_lock(self):
         process = self.start_blocked(detached=True)
-        wait_for_path(self.root / "descendant", process)
+        self.wait_for_worker(process, "descendant", b"d")
         if self.injection == "descendant":
             raise AssertionError("injected failure: descendant")
         os.killpg(process.pid, signal.SIGTERM)
@@ -224,7 +242,7 @@ class RunnerTests(unittest.TestCase):
         result = self.run_wrapper("--jobs", "2", build=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn("stale AVA build-tree lock", result.stderr)
-        (self.root / "release").write_text("release\n")
+        os.write(self.release_fd, b"release\n")
         wait_for_process_exit(worker_pid)
         shutil.rmtree(self.build / ".ava-build-tree.lock.d")
         result = self.run_wrapper("--jobs", "2")
@@ -238,16 +256,25 @@ def main() -> int:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--case")
     parser.add_argument("--inject", default="")
+    parser.add_argument("--owned-worker", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
         print("skipping runner ownership tests: Linux procfs is required")
         return 77
     RunnerTests.script = args.script.resolve(strict=True)
     RunnerTests.build_script = args.build_script.resolve(strict=True)
-    RunnerTests.root = args.root.absolute()
-    RunnerTests.injection = args.inject
-    if args.case:
-        result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([RunnerTests(args.case)]))
+
+    def make_case(name, root, worker, injection, owned_run=None):
+        test = RunnerTests(name)
+        test.root = root
+        test.worker = worker
+        test.injection = injection
+        test.owned_run = owned_run
+        return test
+
+    if args.owned_worker is not None:
+        test = make_case(args.case, args.root.absolute(), args.owned_worker, args.inject)
+        result = unittest.TextTestRunner(verbosity=2).run(test)
         return 0 if result.wasSuccessful() else 1
 
     parent = args.root.absolute()
@@ -259,47 +286,67 @@ def main() -> int:
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
 
-    def run_case(name, injection=""):
-        with tempfile.TemporaryDirectory(prefix="ava-parallel-runner-test.", dir=parent) as temporary:
-            root = Path(temporary)
-            command = [sys.executable, str(Path(__file__).resolve()), "--script", str(RunnerTests.script),
-                       "--build-script", str(RunnerTests.build_script), "--root", str(root), "--case", name]
-            if injection:
-                command.extend(["--inject", injection])
-            _, result = owner.run_process(command, root, os.environ.copy(), test_timeout(20))
-            if injection:
-                if result.returncode == 0 or f"injected failure: {injection}" not in result.stderr:
-                    raise AssertionError(result.stdout + result.stderr)
-            elif result.returncode != 0:
+    def run_blocked_case(name, injection, root, worker):
+        command = [sys.executable, str(Path(__file__).resolve()), "--script", str(RunnerTests.script),
+                   "--build-script", str(RunnerTests.build_script), "--root", str(root), "--case", name,
+                   "--owned-worker", str(worker), "--inject", injection]
+        _, result = owner.run_process(command, root, os.environ.copy(), test_timeout(20))
+        if injection:
+            if result.returncode == 0 or f"injected failure: {injection}" not in result.stderr:
                 raise AssertionError(result.stdout + result.stderr)
-            for marker in (root / "ready", root / "descendant"):
-                if marker.exists():
-                    pid = int(marker.read_text())
-                    try:
-                        os.kill(pid, 0)
-                    except ProcessLookupError:
-                        pass
-                    else:
-                        raise AssertionError(f"owned worker {pid} survived case {name}/{injection}")
-            if name == "test_signal_retains_fail_closed_lock" and not injection:
-                shutil.rmtree(root / "build" / ".ava-build-tree.lock.d")
-                environment = {**os.environ, "AVA_CTEST_COMMAND": str(root / "worker.py"),
-                               "FAKE_CTEST_ARGS": str(root / "recovered.json")}
-                _, recovered = owner.run_process(
-                    [str(RunnerTests.script), "--build-dir", str(root / "build"), "--jobs", "2"],
-                    root, environment, test_timeout(10),
-                )
-                if recovered.returncode != 0:
-                    raise AssertionError(f"manual lock recovery failed: {recovered.stderr}")
+        elif result.returncode != 0:
+            raise AssertionError(result.stdout + result.stderr)
+        for marker in (root / "ready", root / "descendant"):
+            if marker.exists():
+                pid = int(marker.read_text())
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise AssertionError(f"owned worker {pid} survived case {name}/{injection}")
+        if name == SIGNAL_CASE and not injection:
+            shutil.rmtree(root / "build" / ".ava-build-tree.lock.d")
+            environment = {**os.environ, "AVA_CTEST_COMMAND": str(worker), "FAKE_CTEST_ARGS": str(root / "recovered")}
+            _, recovered = owner.run_process(
+                [str(RunnerTests.script), "--build-dir", str(root / "build"), "--jobs", "2"],
+                root, environment, test_timeout(10),
+            )
+            if recovered.returncode != 0:
+                raise AssertionError(f"manual lock recovery failed: {recovered.stderr}")
+
+    def run_case(name, injection, workspace, worker):
+        with tempfile.TemporaryDirectory(prefix="case.", dir=workspace) as temporary:
+            root = Path(temporary)
+            if name in BLOCKED_CASES:
+                run_blocked_case(name, injection, root, worker)
+            else:
+                # For a synchronous wrapper, put the real command directly
+                # under a fresh subreaper, without a second Python driver.
+                test = make_case(name, root, worker, injection, owner.run_process)
+                result = unittest.TestResult()
+                test.run(result)
+                if not result.wasSuccessful():
+                    raise AssertionError("\n".join(message for _, message in result.failures + result.errors))
         if root.exists():
             raise AssertionError(f"case workspace survived cleanup: {root}")
 
-    cases = [(name, "") for name in unittest.defaultTestLoader.getTestCaseNames(RunnerTests)]
-    cases.extend(("test_signal_retains_fail_closed_lock", boundary) for boundary in ("spawn", "ready", "descendant"))
-    suite = unittest.TestSuite(unittest.FunctionTestCase(lambda n=name, i=injection: run_case(n, i),
-                              description=f"{name}/{injection or 'normal'}") for name, injection in cases)
-    # Reuse the owner's compiled program, not its process or any case state.
-    with owner._suite_workspace("ava-runner-owner-"):
+    if args.case:
+        cases = [(args.case, args.inject)]
+    else:
+        cases = [(name, "") for name in unittest.defaultTestLoader.getTestCaseNames(RunnerTests)]
+        cases.extend((SIGNAL_CASE, boundary) for boundary in ("spawn", "ready", "descendant"))
+    # Reuse only the read-only fake executable and the owner's compiled program.
+    with tempfile.TemporaryDirectory(prefix="ava-parallel-runner-test.", dir=parent) as workspace, \
+         owner._suite_workspace("ava-runner-owner-"):
+        worker = Path(workspace) / "worker"
+        worker.write_text(FAKE_WORKER)
+        worker.chmod(0o500)
+        suite = unittest.TestSuite(
+            unittest.FunctionTestCase(lambda n=name, i=injection: run_case(n, i, workspace, worker),
+                                      description=f"{name}/{injection or 'normal'}")
+            for name, injection in cases
+        )
         return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
 
 
