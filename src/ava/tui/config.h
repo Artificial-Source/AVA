@@ -8,6 +8,17 @@ namespace ava::tui::config {
 // The maximum number of rows of text that fit in the composer window's pad viewport.
 constexpr uint32_t max_composer_viewport_height = 17;
 
+// The width of the composer and transcript areas is capped at this value.
+constexpr uint32_t kCanvasMaxWidth = 120;
+
+// The minimum number of columns left of the side rail (the canvas of the transcript
+// and composer), to show the side rail while the live sidebar contains actionable data.
+constexpr uint32_t kActionableMinCanvasWidth = 105;
+
+// Plugin attribution must be able to show a maximum 128-byte canonical id on
+// one host-owned line at sufficiently wide terminal dimensions.
+constexpr uint32_t kPluginUiCanvasMaxWidth = 160;
+
 // 1: visible, 2: very visible. "Very visibible" required term capability "cvvis".
 constexpr int cursor_visibility = 1;
 

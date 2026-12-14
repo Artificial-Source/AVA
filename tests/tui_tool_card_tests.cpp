@@ -1432,7 +1432,7 @@ void test_tui_f5_progressive_tool_details()
                                                                                  .call_id = "glob_hit",
                                                                                  .lifecycle = ava::tui::ToolLifecycleState::Complete}},
                      ava::tui::TranscriptItem{.tool = detail_item}, ava::tui::TranscriptItem{.label = "ava", .text = "tail"}},
-      .width = 160,
+      .width = 158,
       .height = 48,
       .sidebar = ava::tui::SidebarSnapshot{}};
   auto const hit_frame = plain_lines(ava::tui::render_composer(hit_snapshot));
@@ -1445,14 +1445,14 @@ void test_tui_f5_progressive_tool_details()
   auto const detail_row = detail_line == hit_frame.end() ? 0 : static_cast<std::size_t>(detail_line - hit_frame.begin()) + 1;
   auto const heading_row = heading_line == hit_frame.end() ? 0 : static_cast<std::size_t>(heading_line - hit_frame.begin()) + 1;
   auto const hit_canvas = ava::tui::composer_canvas_layout(hit_snapshot);
-  expect(hit_canvas.content_width == 120 && hit_canvas.left == 20 &&
-             ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, glob_row, 23) == 1 &&
-             ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, detail_row, 138) == 2 &&
-             !ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, intro_row, 24) &&
-             !ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, heading_row, 24) &&
-             !ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, detail_row, 22) &&
-             !ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, detail_row, 139) &&
-             !ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, hit_snapshot.height, 24),
+  expect(hit_canvas.content_width == 120 && hit_canvas.left == 19 &&
+             ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, glob_row, 22) == 1 &&
+             ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, detail_row, 137) == 2 &&
+             !ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, intro_row, 23) &&
+             !ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, heading_row, 23) &&
+             !ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, detail_row, 21) &&
+             !ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, detail_row, 138) &&
+             !ava::tui::detail::transcript_tool_card_header_for_screen_position(hit_snapshot, hit_snapshot.height, 23),
          "tui F5 tool header hit testing uses centered transcript geometry and rejects headings, both two-cell card margins, and composer rows");
 
   hit_snapshot.transcript[2].tool->details_visible = true;

@@ -1797,7 +1797,7 @@ void test_side_rail_should_display()
     return TuiSideRail::should_display(manager);
   };
 
-  bool const idle_rules = shown_at(16, 176) && !shown_at(15, 176) && !shown_at(48, 175) && !shown_at(48, 144);
+  bool const idle_rules = shown_at(16, 159) && !shown_at(15, 159) && !shown_at(48, 158) && !shown_at(48, 144);
   manager.set_actionable(TuiActionableElement::ActiveTodos, true);
   bool const actionable_rules = shown_at(16, 144) && !shown_at(15, 144) && !shown_at(48, 143);
 
@@ -1817,7 +1817,7 @@ void test_side_rail_should_display()
                                              TuiOpenElement::PathPalette) == ~TuiOpenElement::None;
 
   static_cast<void>(Context::resizeterm(static_cast<int>(original_size.height()), static_cast<int>(original_size.width())));
-  expect(idle_rules, "without actionable data the side rail needs a terminal of at least 16 rows and 176 columns");
+  expect(idle_rules, "without actionable data the side rail needs a terminal of at least 16 rows and 159 columns");
   expect(actionable_rules, "with actionable data the side rail needs a terminal of at least 16 rows and 144 columns");
   expect(palettes_do_not_hide && every_other_element_hides && hiding_elements_are_the_rest,
          "every open element except the palettes of the composer must hide the side rail");

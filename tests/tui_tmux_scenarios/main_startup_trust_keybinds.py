@@ -193,10 +193,10 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         side_rail_divider = rf"(?m)^.{{{width - 39}}}│"
         if side_rail_expected:
             wait_for(tmux_exe, session, side_rail_divider, f"{name} automatic side rail redraw")
-        elif width == 160:
+        elif width > 120:
             # Exercise the delayed negative check only at the two meaningful
-            # boundaries: just below the width threshold and above it with a
-            # height that suppresses the side rail. The settled-frame assertions
+            # boundaries: just below the width threshold (158 columns) and
+            # above it with a height that suppresses the side rail. The settled-frame assertions
             # below still verify every narrower layout immediately.
             assert_screen_absent_for(
                 tmux_exe,
@@ -246,10 +246,11 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
                 raise RuntimeError(f"{name} automatic side rail contained a duplicate divider\nscreen:\n{settled}")
         elif "live session" in settled or "Activity" in settled or "  Session" in settled:
             raise RuntimeError(f"{name} unexpectedly showed the automatic side rail\nscreen:\n{settled}")
-        if width == 160 and not side_rail_expected:
-            expected_prefix = " " * 20 + "│  "
+        if width > 120 and not side_rail_expected:
+            inset = (width - 120) // 2
+            expected_prefix = " " * inset + "│  "
             if not settled_lines[height - 2].startswith(expected_prefix) or not settled_lines[height - 1].startswith(expected_prefix):
-                raise RuntimeError(f"{name} did not retain the exact 20-column centered canvas inset\nscreen:\n{settled}")
+                raise RuntimeError(f"{name} did not retain the exact {inset}-column centered canvas inset\nscreen:\n{settled}")
         unexpected_controls = [
             character for character in settled if ord(character) < 32 and character != "\n"
         ]
@@ -257,8 +258,8 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
             raise RuntimeError(f"{name} saved frame contains unexpected C0 controls\nscreen:\n{settled}")
         save_evidence(root, name, settled)
 
-    capture_idle_shell(176, 48, "frontend-f1-roomy-idle-composer", side_rail_expected=True)
-    capture_idle_shell(160, 48, "frontend-f1-wide-idle-composer", side_rail_expected=False)
+    capture_idle_shell(159, 48, "frontend-f1-roomy-idle-composer", side_rail_expected=True)
+    capture_idle_shell(158, 48, "frontend-f1-wide-idle-composer", side_rail_expected=False)
     capture_idle_shell(120, 36, "frontend-f1-ordinary-idle-composer", side_rail_expected=False)
     capture_idle_shell(80, 24, "frontend-f1-narrow-idle-composer", side_rail_expected=False)
     capture_idle_shell(100, 12, "frontend-f1-short-idle-composer", side_rail_expected=False)

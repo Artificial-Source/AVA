@@ -227,8 +227,10 @@ bool TuiSideRail::should_display(TuiWindowManager const& manager)
 bool TuiSideRail::fits(TuiActionableElement actionable_elements, terminal::Dimension terminal_size)
 {
   //FIXME: fold this back into `should_display` as soon as the other caller from `composer.cpp` is gone.
-  uint32_t const minimum_width = actionable_elements != TuiActionableElement::None ? actionable_min_terminal_width : idle_min_terminal_width;
-  return terminal_size.height() >= min_terminal_height && terminal_size.width() >= minimum_width;
+  // While the live sidebar has no actionable data, config::kCanvasMaxWidth is used as the minimum width
+  // of the canvas next to the side rail, so that the side rail never makes the canvas narrower than that.
+  uint32_t const minimum_canvas_width = actionable_elements != TuiActionableElement::None ? config::kActionableMinCanvasWidth : config::kCanvasMaxWidth;
+  return terminal_size.height() >= min_terminal_height && terminal_size.width() >= minimum_canvas_width + width;
 }
 
 // Everything is drawn again each time: the theme might have changed, and there are few cells.

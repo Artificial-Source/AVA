@@ -5,6 +5,7 @@
 #include "ava/tui/TuiActionableElement.h"
 #include "ava/tui/TuiOpenElement.h"
 #include "ava/tui/TuiWindow.h"
+#include "ava/tui/config.h"
 
 #include <cstdint>
 #include <limits>
@@ -31,10 +32,6 @@ class TuiSideRail final : public TuiWindow
   static constexpr uint32_t text_width = 38;
   // The number of columns of the side rail: the separator and the sidebar text.
   static constexpr uint32_t width = 1 + text_width;
-  // The minimum number of columns of the terminal to show the side rail, while the live sidebar contains actionable data.
-  static constexpr uint32_t actionable_min_terminal_width = 144;
-  // The minimum number of columns of the terminal to show the side rail, while the live sidebar contains no actionable data.
-  static constexpr uint32_t idle_min_terminal_width = 176;
   // The minimum number of rows of the terminal to show the side rail.
   static constexpr uint32_t min_terminal_height = 16;
   // The open elements that hide the side rail: all of them, except the palettes of the composer.
@@ -54,8 +51,8 @@ class TuiSideRail final : public TuiWindow
   // Return true iff a terminal of size `terminal_size` is large enough for the side rail, while the live sidebar contains
   // the actionable data `actionable_elements`.
   //
-  // That is the case if it has at least min_terminal_height rows and idle_min_terminal_width columns
-  // (actionable_min_terminal_width if there is any actionable data).
+  // That is the case if it has at least min_terminal_height rows, and room for the side rail (width columns) next to a canvas
+  // of at least config::kCanvasMaxWidth columns (config::kActionableMinCanvasWidth if there is any actionable data).
   static bool fits(TuiActionableElement actionable_elements, terminal::Dimension terminal_size);
 
  private:

@@ -4075,25 +4075,25 @@ void run_tui_composer_rendering_tests_part_4()
   idle_boundary_snapshot.sidebar->mode = "build";
   //  idle_boundary_snapshot.sidebar->provider = "openai";
   //  idle_boundary_snapshot.sidebar->model = "gpt-5.5";
-  idle_boundary_snapshot.width = 175;
+  idle_boundary_snapshot.width = 158;
   auto idle_boundary_frame = ava::tui::render_composer(idle_boundary_snapshot);
-  expect(ava::tui::composer_canvas_layout(idle_boundary_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(idle_boundary_snapshot).left == 27 &&
+  expect(ava::tui::composer_canvas_layout(idle_boundary_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(idle_boundary_snapshot).left == 19 &&
              !ava::tui::composer_canvas_layout(idle_boundary_snapshot).side_rail_visible &&
              std::ranges::none_of(idle_boundary_frame, [](std::string const& line) { return strip_sgr(line).find("Session") != std::string::npos; }),
-         "tui idle automatic side rail stays hidden and centers the canvas at 175x16");
-  idle_boundary_snapshot.width = 176;
+         "tui idle automatic side rail stays hidden and centers the canvas at 158x16");
+  idle_boundary_snapshot.width = 159;
   idle_boundary_frame = ava::tui::render_composer(idle_boundary_snapshot);
-  expect(ava::tui::composer_canvas_layout(idle_boundary_snapshot).content_width == 137 && ava::tui::composer_canvas_layout(idle_boundary_snapshot).left == 0 &&
+  expect(ava::tui::composer_canvas_layout(idle_boundary_snapshot).content_width == 120 && ava::tui::composer_canvas_layout(idle_boundary_snapshot).left == 0 &&
              ava::tui::composer_canvas_layout(idle_boundary_snapshot).side_rail_visible &&
-             std::ranges::all_of(idle_boundary_frame, [](std::string const& line) { return visible_columns(line) <= 137; }),
-         "tui idle automatic side rail appears at 176x16");
+             std::ranges::all_of(idle_boundary_frame, [](std::string const& line) { return visible_columns(line) <= 120; }),
+         "tui idle automatic side rail appears at 159x16");
 
   auto reasoning_feedback_snapshot = idle_boundary_snapshot;
-  reasoning_feedback_snapshot.width = 160;
+  reasoning_feedback_snapshot.width = 158;
   reasoning_feedback_snapshot.reasoning_feedback = "reasoning low";
   auto const reasoning_feedback_frame = ava::tui::render_composer(reasoning_feedback_snapshot);
   expect(ava::tui::composer_canvas_layout(reasoning_feedback_snapshot).content_width == 120 &&
-             ava::tui::composer_canvas_layout(reasoning_feedback_snapshot).left == 20 &&
+             ava::tui::composer_canvas_layout(reasoning_feedback_snapshot).left == 19 &&
              std::ranges::any_of(reasoning_feedback_frame, [](std::string const& line) { return strip_sgr(line).find("reasoning low") != std::string::npos; }),
          "tui renders subtle one-action reasoning feedback in the centered canvas when the automatic side rail is hidden");
 

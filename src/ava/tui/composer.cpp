@@ -333,11 +333,6 @@ CursorPlacement input_cursor_placement(ComposerSnapshot const& snapshot, std::si
   return {.row = composer_start_row + layout.top_padding + visible_line, .column = column == 0 ? std::size_t{0} : column - 1};
 }
 
-constexpr auto kCanvasMaxWidth = std::size_t{120};
-// Plugin attribution must be able to show a maximum 128-byte canonical id on
-// one host-owned line at sufficiently wide terminal dimensions.
-constexpr auto kPluginUiCanvasMaxWidth = std::size_t{160};
-
 bool sidebar_drawer_active(ComposerSnapshot const& snapshot)
 {
   return snapshot.sidebar_drawer_visible && snapshot.sidebar.has_value() && !snapshot.permission_prompt && !snapshot.question_prompt &&
@@ -1382,19 +1377,19 @@ ComposerFrame finish_frame(ComposerFrame frame)
 
 ComposerCanvasLayout composer_canvas_layout(ComposerSnapshot const& snapshot)
 {
-  auto const width = std::max<std::size_t>(detail::kMinWidth, snapshot.width);
-  auto const height = std::max<std::size_t>(detail::kMinHeight, snapshot.height);
+  terminal::columns_t const width = std::max<terminal::columns_t>(detail::kMinWidth, snapshot.width);
+  uint32_t const height = std::max<uint32_t>(detail::kMinHeight, snapshot.height);
   if (sidebar_drawer_active(snapshot) || (snapshot.subagent_inspector && !snapshot.permission_prompt && !snapshot.question_prompt))
     return {.content_width = width, .left = 0, .side_rail_visible = false};
   if ((snapshot.plugin_ui_dock || snapshot.plugin_ui_modal) && !snapshot.permission_prompt && !snapshot.question_prompt && !snapshot.select_list &&
       !snapshot.subagent_inspector)
   {
-    auto const content_width = std::min(width, kPluginUiCanvasMaxWidth);
+    terminal::columns_t const content_width = std::min(width, config::kPluginUiCanvasMaxWidth);
     return {.content_width = content_width, .left = (width - content_width) / 2, .side_rail_visible = false};
   }
   if (side_rail_visible(snapshot, width, height))
     return {.content_width = width - TuiSideRail::width, .left = 0, .side_rail_visible = true};
-  auto const content_width = std::min(width, kCanvasMaxWidth);
+  auto const content_width = std::min(width, config::kCanvasMaxWidth);
   return {.content_width = content_width, .left = (width - content_width) / 2, .side_rail_visible = false};
 }
 

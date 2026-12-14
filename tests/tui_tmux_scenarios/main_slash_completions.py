@@ -37,12 +37,12 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     if "/help" not in palette or "Show commands" not in palette:
         raise RuntimeError(f"F3 ordinary palette did not retain command and description\nscreen:\n{palette}")
     def f3_main_width(width: int, height: int) -> int:
-        if width >= 176 and height >= 16:
+        if width >= 159 and height >= 16:
             return width - 39
         return min(width, 120)
 
     def f3_canvas_left(width: int, height: int) -> int:
-        return 0 if width >= 176 and height >= 16 else (width - f3_main_width(width, height)) // 2
+        return 0 if width >= 159 and height >= 16 else (width - f3_main_width(width, height)) // 2
 
     def assert_f3_frame(
         screen: str, width: int, height: int, label: str, *, palette_visible: bool, cursor_column: str
@@ -59,7 +59,7 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
             raise RuntimeError(f"{label} contained ESC or unexpected C0 controls\nscreen:\n{screen}")
         main_width = f3_main_width(width, height)
         canvas_left = f3_canvas_left(width, height)
-        side_rail_visible = width >= 176 and height >= 16
+        side_rail_visible = width >= 159 and height >= 16
         if side_rail_visible and any(len(line) <= main_width or line[main_width] != "│" for line in lines):
             raise RuntimeError(f"{label} did not retain the automatic side rail divider at main width {main_width}\nscreen:\n{screen}")
         input_line = lines[height - 2][canvas_left : canvas_left + main_width]
@@ -102,7 +102,7 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
                 and ("/help" in line or "Show commands" in line)
                 for line in lines[: height - 2]
             )
-            side_rail_ready = width < 176 or height < 16 or (
+            side_rail_ready = width < 159 or height < 16 or (
                 len(lines) == height and all(len(line) > main_width and line[main_width] == "│" for line in lines)
             )
             if input_ready and footer_ready and side_rail_ready and palette_ready == palette_visible:
@@ -136,12 +136,12 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     send_literal(tmux_exe, session, "/", before="BSpace")
     palette = wait_for_f3_composer_reflow(120, 36, "F3 ordinary slash palette reopened", palette_visible=True)
     assert_f3_frame(palette, 120, 36, "F3 ordinary slash palette reopened", palette_visible=True, cursor_column=cursor_column_before_resize)
-    tmux(tmux_exe, "resize-window", "-t", session, "-x", "160", "-y", "36")
-    wide_palette = wait_for_f3_composer_reflow(160, 36, "F3 centered wide slash palette", palette_visible=True)
-    assert_f3_frame(wide_palette, 160, 36, "F3 centered wide slash palette", palette_visible=True, cursor_column=cursor_column_before_resize)
+    tmux(tmux_exe, "resize-window", "-t", session, "-x", "158", "-y", "36")
+    wide_palette = wait_for_f3_composer_reflow(158, 36, "F3 centered wide slash palette", palette_visible=True)
+    assert_f3_frame(wide_palette, 158, 36, "F3 centered wide slash palette", palette_visible=True, cursor_column=cursor_column_before_resize)
     wide_lines = wide_palette.splitlines()
-    if not wide_lines[34].startswith(" " * 20 + "│  /") or not wide_lines[35].startswith(" " * 20 + "│  "):
-        raise RuntimeError(f"wide slash palette did not retain the exact 20-column canvas inset\nscreen:\n{wide_palette}")
+    if not wide_lines[34].startswith(" " * 19 + "│  /") or not wide_lines[35].startswith(" " * 19 + "│  "):
+        raise RuntimeError(f"wide slash palette did not retain the exact 19-column canvas inset\nscreen:\n{wide_palette}")
     help_target = next(
         ((index + 1, line.index("/help") + 1) for index, line in enumerate(wide_lines) if "/help" in line),
         None,
@@ -153,14 +153,14 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     clicked_help = wait_for(tmux_exe, session, r"│  /help(?:\s|$)", "derived wide SGR slash palette mouse click")
     if "/help" not in clicked_help:
         raise RuntimeError(f"derived wide SGR mouse click did not select the slash palette row\nscreen:\n{clicked_help}")
-    save_evidence(root, "frontend-f3-slash-centered-160x36", wide_palette)
+    save_evidence(root, "frontend-f3-slash-centered-158x36", wide_palette)
 
     send_literal(tmux_exe, session, "/", before="C-u")
-    tmux(tmux_exe, "resize-window", "-t", session, "-x", "176", "-y", "36")
-    palette = wait_for_f3_composer_reflow(176, 36, "wide slash palette next to the automatic side rail", palette_visible=True)
+    tmux(tmux_exe, "resize-window", "-t", session, "-x", "159", "-y", "36")
+    palette = wait_for_f3_composer_reflow(159, 36, "wide slash palette next to the automatic side rail", palette_visible=True)
     assert_f3_frame(
         palette,
-        176,
+        159,
         36,
         "wide slash palette next to the automatic side rail",
         palette_visible=True,
