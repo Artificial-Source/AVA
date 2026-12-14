@@ -735,6 +735,9 @@ class BenchmarkHarnessTests(unittest.TestCase):
         # real commands the same isolation as the fixture's own Git commands.
         with (
             benchmark_temporary_directory(seed.parent.parent) as temporary,
+            # The comparator creates a new temporary Git index per lookup.
+            # Keep those indexes beside the worktrees, never inside one.
+            mock.patch.object(tempfile, "tempdir", temporary),
             mock.patch.dict(os.environ, fixture_git_environment(), clear=True),
         ):
             root = pathlib.Path(temporary)
@@ -781,22 +784,28 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 for checkout in checkouts:
                     checkout.result()
 
-            benchmark_script = self.module.file_identity_v3(
-                harness_root / "scripts" / "benchmark-backend.py"
-            )
-            for document, source_root, revision in (
-                (before, before_root, before_commit),
-                (after, after_root, after_commit),
-            ):
-                provenance = document["provenance"]
-                source = self.module.process_source_provenance(source_root, harness_root, revision)
-                provenance.update(source)
-                for build_key in ("build", "benchmark_helper_build"):
-                    provenance[build_key]["cmake_source_root"] = str(source_root)
-                provenance["binary_build_binding"] = self.module.process_binary_build_binding(
-                    provenance["build"], provenance["benchmark_helper_build"]
+                # All three checkouts are now stable. Read each cohort from
+                # Git independently while the parent hashes the harness script.
+                cohorts = (
+                    (before, before_root, before_commit),
+                    (after, after_root, after_commit),
                 )
-                document["artifacts"]["benchmark_script"] = dict(benchmark_script)
+                sources = [
+                    pool.submit(self.module.process_source_provenance, source_root, harness_root, revision)
+                    for _, source_root, revision in cohorts
+                ]
+                benchmark_script = self.module.file_identity_v3(
+                    harness_root / "scripts" / "benchmark-backend.py"
+                )
+                for (document, source_root, _), source in zip(cohorts, sources, strict=True):
+                    provenance = document["provenance"]
+                    provenance.update(source.result())
+                    for build_key in ("build", "benchmark_helper_build"):
+                        provenance[build_key]["cmake_source_root"] = str(source_root)
+                    provenance["binary_build_binding"] = self.module.process_binary_build_binding(
+                        provenance["build"], provenance["benchmark_helper_build"]
+                    )
+                    document["artifacts"]["benchmark_script"] = dict(benchmark_script)
             yield before, after, before_root, after_root, harness_root
 
     def process_family_sources(self):

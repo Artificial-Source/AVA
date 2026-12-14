@@ -245,9 +245,16 @@ def live_git_suite() -> unittest.TestSuite:
         def test_live_comparisons(self) -> None:
             seed = self.comparison_fixture_seed(REPO_ROOT)
             revisions = harness.live_comparison_revisions(REPO_ROOT)
-            with mock.patch.dict(os.environ, harness.fixture_git_environment(), clear=True):
-                for revision in (harness.LIVE_BEFORE_COMMIT, harness.LIVE_AFTER_COMMIT):
-                    self._comparison_commit_json(revision)
+            # Both pinned commits use separate temporary indexes. Join the
+            # background read before restoring the isolated Git environment.
+            with (
+                mock.patch.dict(os.environ, harness.fixture_git_environment(), clear=True),
+                mock.patch.object(tempfile, "tempdir", str(seed.parent)),
+                concurrent.futures.ThreadPoolExecutor(max_workers=1) as reader,
+            ):
+                after = reader.submit(self._comparison_commit_json, harness.LIVE_AFTER_COMMIT)
+                self._comparison_commit_json(harness.LIVE_BEFORE_COMMIT)
+                after.result()
             loader = harness.BenchmarkTestLoader(True)
             loader.live_git_tests = True
             names = loader.getTestCaseNames(harness.BenchmarkHarnessTests)
