@@ -297,12 +297,15 @@ class BenchmarkHarnessTests(unittest.TestCase):
         self.live_comparison_patch.start()
         self.addCleanup(self.live_comparison_patch.stop)
 
-    def compare_with_live_provenance(self, before, after):
-        with mock.patch.object(
+    def _live_provenance(self):
+        return mock.patch.object(
             self.module,
             "_live_comparison_provenance_mismatches",
             new=self.live_comparison_validator,
-        ):
+        )
+
+    def compare_with_live_provenance(self, before, after):
+        with self._live_provenance():
             return self.module.compare_process_documents(before, after)
 
     def test_statistics_use_nearest_rank_p95(self) -> None:
@@ -727,7 +730,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
             # Git copies the managing clone's sparse patterns into each new
             # worktree. Register serially; each checkout still has its own index.
             for path, revision in worktrees:
-                git("worktree", "add", "--detach", "--no-checkout", str(path), revision)
+                git("worktree", "add", "--quiet", "--detach", "--no-checkout", str(path), revision)
 
             # Join all checkouts even on failure. The temporary directory then
             # removes both the worktrees and their private registry together.
@@ -1939,77 +1942,96 @@ class BenchmarkHarnessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shared process source scope digest"):
             self.module.validate_process_document(document)
 
+    def _compare_tampered_scope(self, live_before, live_after, scope, mutation):
+        before, after = copy.deepcopy((live_before, live_after))
+        for document in (before, after):
+            provenance = document["provenance"]
+            identity = (
+                provenance["shared_process_source"]
+                if scope == "shared"
+                else provenance["family_sources"][scope]
+            )
+            if mutation == "omit production file":
+                identity["entries"] = [
+                    entry for entry in identity["entries"]
+                    if entry["path"] != "src/ava/tools/bash_tool.cpp"
+                ]
+            elif mutation == "add forged entry":
+                identity["entries"].append({
+                    "mode": "100644",
+                    "type": "blob",
+                    "object": "f" * 40,
+                    "path": "src/ava/tools/bash_tool_forged.cpp",
+                })
+            else:
+                identity["entries"].pop(0)
+            self.refresh_source_scope_digest(identity)
+        return self.module.compare_process_documents(before, after)
+
+    def _compare_tampered_field(self, live_before, live_after, section, field, value):
+        before = copy.deepcopy(live_before)
+        before["provenance"][section][field] = value
+        return self.module.compare_process_documents(before, live_after)
+
     def test_comparison_requalifies_recorded_provenance_against_live_worktrees(self) -> None:
-        # Each mutation starts from the same clean documents and worktrees.
         with self.live_plugin_comparison_documents() as live_documents:
             live_before, live_after = live_documents[:2]
-            for scope, mutation in (
-                ("bash", "omit production file"),
-                ("plugin", "omit first entry"),
-                ("shared", "omit first entry"),
-                ("bash", "add forged entry"),
-            ):
-                with self.subTest(scope=scope, mutation=mutation):
-                    before, after = copy.deepcopy((live_before, live_after))
-                    for document in (before, after):
-                        provenance = document["provenance"]
-                        identity = (
-                            provenance["shared_process_source"]
-                            if scope == "shared"
-                            else provenance["family_sources"][scope]
-                        )
-                        if mutation == "omit production file":
-                            identity["entries"] = [
-                                entry for entry in identity["entries"]
-                                if entry["path"] != "src/ava/tools/bash_tool.cpp"
-                            ]
-                        elif mutation == "add forged entry":
-                            identity["entries"].append({
-                                "mode": "100644",
-                                "type": "blob",
-                                "object": "f" * 40,
-                                "path": "src/ava/tools/bash_tool_forged.cpp",
-                            })
-                        else:
-                            identity["entries"].pop(0)
-                        self.refresh_source_scope_digest(identity)
+            after_tree = live_after["provenance"]["measured_checkout"]["tree"]
+            # Each reader mutates a private document and runs the real Git
+            # checks with its own temporary index. Install the validator once
+            # and join all readers before injecting failures below.
+            with self._live_provenance(), concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                scopes = {
+                    (scope, mutation): pool.submit(self._compare_tampered_scope, live_before, live_after, scope, mutation)
+                    for scope, mutation in (
+                        ("bash", "omit production file"),
+                        ("plugin", "omit first entry"),
+                        ("shared", "omit first entry"),
+                        ("bash", "add forged entry"),
+                    )
+                }
+                revisions = {
+                    (revision, field, mismatch): pool.submit(
+                        self._compare_tampered_field, live_before, live_after, revision, field, value
+                    )
+                    for revision in ("measured_checkout", "runtime_reference")
+                    for field, value, mismatch in (
+                        ("commit", "f" * 40, "commit_resolution"),
+                        ("tree", after_tree, "tree_matches_commit"),
+                    )
+                }
+                authorities = {
+                    field: pool.submit(
+                        self._compare_tampered_field, live_before, live_after, "family_authorities", field, value
+                    )
+                    for field, value in (
+                        ("object", "f" * 40),
+                        ("sha256", "f" * 64),
+                        ("authorities", {
+                            **live_before["provenance"]["family_authorities"]["authorities"],
+                            "bash": "supervised",
+                        }),
+                    )
+                }
 
-                    comparison = self.compare_with_live_provenance(before, after)
+            for (scope, mutation), future in scopes.items():
+                with self.subTest(scope=scope, mutation=mutation):
+                    comparison = future.result()
                     self.assertEqual(comparison["status"], "unsupported")
                     self.assertEqual(comparison["reason_code"], "comparison_provenance_required")
-                    expected_path = (
-                        "shared_process_source" if scope == "shared" else f"family_sources.{scope}"
-                    )
-                    self.assertEqual(
-                        comparison["mismatches"],
-                        [f"before.{expected_path}", f"after.{expected_path}"],
-                    )
+                    path = "shared_process_source" if scope == "shared" else f"family_sources.{scope}"
+                    self.assertEqual(comparison["mismatches"], [f"before.{path}", f"after.{path}"])
 
-            after_tree = live_after["provenance"]["measured_checkout"]["tree"]
-            for revision in ("measured_checkout", "runtime_reference"):
-                for field, value, mismatch in (
-                    ("commit", "f" * 40, "commit_resolution"),
-                    ("tree", after_tree, "tree_matches_commit"),
-                ):
-                    with self.subTest(revision=revision, field=field):
-                        before = copy.deepcopy(live_before)
-                        before["provenance"][revision][field] = value
-                        comparison = self.compare_with_live_provenance(before, live_after)
-                        self.assertEqual(comparison["status"], "unsupported")
-                        self.assertIn(f"before.{revision}.{mismatch}", comparison["mismatches"])
+            for (revision, field, mismatch), future in revisions.items():
+                with self.subTest(revision=revision, field=field):
+                    comparison = future.result()
+                    self.assertEqual(comparison["status"], "unsupported")
+                    self.assertEqual(comparison["reason_code"], "comparison_provenance_required")
+                    self.assertIn(f"before.{revision}.{mismatch}", comparison["mismatches"])
 
-            for field, value in (
-                ("object", "f" * 40),
-                ("sha256", "f" * 64),
-                ("authorities", {
-                    **live_before["provenance"]["family_authorities"]["authorities"],
-                    "bash": "supervised",
-                }),
-            ):
+            for field, future in authorities.items():
                 with self.subTest(authority_field=field):
-                    before = copy.deepcopy(live_before)
-                    before["provenance"]["family_authorities"][field] = value
-                    comparison = self.compare_with_live_provenance(before, live_after)
+                    comparison = future.result()
                     self.assertEqual(comparison["status"], "unsupported")
                     self.assertEqual(comparison["reason_code"], "comparison_provenance_required")
                     self.assertEqual(

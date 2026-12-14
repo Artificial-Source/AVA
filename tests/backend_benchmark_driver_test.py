@@ -81,9 +81,9 @@ def write_canary(path: pathlib.Path, marker: pathlib.Path, code: int = 42) -> No
     )
 
 
-def _run_live_group(names, check_isolation, seed, revisions, commits):
-    # Each process has a private validator and Git command recorder. Only
-    # the parent's private object store and immutable commit data are reused.
+def _run_live_group(names, seed, revisions, commits):
+    # Each job gets a fresh class and validator even in a reused process.
+    # Only the parent's private object store and immutable commit data are reused.
     class ComparisonCase(harness.BenchmarkHarnessTests):
         script = SCRIPT_PATH
         _comparison_seed = seed
@@ -192,10 +192,7 @@ def _run_live_group(names, check_isolation, seed, revisions, commits):
                 self.assertNotEqual(roots[0], roots[1])
 
     stream = io.StringIO()
-    cases = unittest.TestSuite()
-    if check_isolation:
-        cases.addTest(ComparisonCase("test_live_comparison_reuses_private_seed_but_isolates_worktrees"))
-    cases.addTests(ComparisonCase(name) for name in names)
+    cases = unittest.TestSuite(ComparisonCase(name) for name in names)
     result = unittest.TextTestRunner(stream=stream, verbosity=2).run(cases)
     return result.testsRun, result.wasSuccessful(), len(result.skipped), stream.getvalue()
 
@@ -252,14 +249,12 @@ def live_git_suite() -> unittest.TestSuite:
             names = loader.getTestCaseNames(harness.BenchmarkHarnessTests)
             self.assertTrue(names)
 
-            # The last group also checks two triples of isolated worktrees.
-            # Count both when packing the groups, but run that test only once.
+            # Start the two-fixture isolation check first. With more than one
+            # worker, queue each comparison separately so no worker owns a backlog.
+            names.insert(0, "test_live_comparison_reuses_private_seed_but_isolates_worktrees")
             cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-            workers = min(4, len(names) + 1, cores)
-            groups = [[] for _ in range(workers)]
-            for name in names:
-                lightest = min(groups, key=lambda group: len(group) + 2 * (group is groups[-1]))
-                lightest.append(name)
+            workers = min(4, len(names), cores)
+            groups = [names] if workers == 1 else [[name] for name in names]
 
             # Don't inherit mutable test patches, cleanup callbacks or open
             # descriptors from the seed owner. Join before class cleanup.
@@ -267,14 +262,14 @@ def live_git_suite() -> unittest.TestSuite:
                 max_workers=workers, mp_context=multiprocessing.get_context("spawn")
             ) as pool:
                 jobs = [
-                    pool.submit(_run_live_group, group, group is groups[-1], seed, revisions, self._comparison_commits)
+                    pool.submit(_run_live_group, group, seed, revisions, self._comparison_commits)
                     for group in groups
                 ]
                 for group, job in zip(groups, jobs, strict=True):
                     with self.subTest(cases=group):
                         count, passed, skipped, output = job.result()
                         sys.stderr.write(output)
-                        self.assertEqual(count, len(group) + (group is groups[-1]), output)
+                        self.assertEqual(count, len(group), output)
                         self.assertTrue(passed, output)
                         self.assertEqual(skipped, 0, output)
 
