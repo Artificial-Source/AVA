@@ -775,8 +775,15 @@ void benchmark_monitor(BackendBenchmarkOptions const& options, bool force_fallba
   if (force_fallback)
   {
     auto const stabilization_deadline = Clock::now() + 4s;
-    while (Clock::now() < stabilization_deadline && !fallback_stabilized(SupervisorTestAccess::monitor_snapshot(*supervisor), options.records))
-      std::this_thread::sleep_for(2ms);
+    // Wait passively for real backoff cycles rather than polling snapshots
+    // between them. This does not wake or reset the monitor.
+    while (Clock::now() < stabilization_deadline)
+    {
+      auto const snapshot = SupervisorTestAccess::monitor_snapshot(*supervisor);
+      if (fallback_stabilized(snapshot, options.records) ||
+          !SupervisorTestAccess::wait_for_monitor_cycle(*supervisor, snapshot.counters.monitor_cycles, stabilization_deadline))
+        break;
+    }
   }
   auto const before = SupervisorTestAccess::monitor_snapshot(*supervisor);
   if (!force_fallback && !before.pidfd_selected)

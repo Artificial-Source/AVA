@@ -8,7 +8,6 @@ It does not make cross-machine performance claims.
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import subprocess
@@ -73,7 +72,8 @@ def _owned_process_main(result_fd: int, command: Sequence[str]) -> int:
             return 143
         process.wait()
         elapsed = time.monotonic_ns() - started
-        os.write(result_fd, json.dumps([elapsed, process.returncode]).encode())
+        # The private result contains only two integers; leave JSON imports to the driver.
+        os.write(result_fd, f"[{elapsed}, {process.returncode}]".encode("ascii"))
         return 0
     finally:
         for number in (signal.SIGTERM, signal.SIGINT):
@@ -103,6 +103,7 @@ from contextvars import ContextVar
 import datetime as dt
 import hashlib
 import http.server
+import json
 import math
 import platform
 import re
