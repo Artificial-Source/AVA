@@ -112,7 +112,8 @@ def _run_live_group(names, seed, revisions, commits):
                 for first in (True, False):
                     with self.live_plugin_comparison_documents() as documents:
                         roots.append(documents[2])
-                        self.assertEqual(roots[-1].parent.parent, pathlib.Path("/tmp"))
+                        self.assertEqual(roots[-1].parent.parent, self._comparison_seed.parent.parent)
+                        self.assertEqual(roots[-1].parent.stat().st_mode & 0o777, 0o700)
                         self.assertTrue(roots[-1].parent.name.startswith("ava-bench-test-"))
                         self.assertTrue(documents[2].exists())
                         self.assertTrue(documents[3].exists())
@@ -208,7 +209,7 @@ def live_git_suite() -> unittest.TestSuite:
 
             def verify_seed_removed():
                 if seed is not None:
-                    self.assertFalse(seed.exists())
+                    self.assertFalse(seed.parent.exists())
 
             self.addClassCleanup(verify_seed_removed)
             clones = []
@@ -229,7 +230,10 @@ def live_git_suite() -> unittest.TestSuite:
                 self.assertIn("--no-hardlinks", clones[0])
                 self.assertIn("--dissociate", clones[0])
             self.assertTrue(seed.exists())
-            self.assertEqual(seed.parent.parent, pathlib.Path("/tmp"))
+            if seed.parent.parent != pathlib.Path("/tmp"):
+                self.assertEqual(os.environ.get("AVA_TEST_GIT_TMPFS"), "1")
+                self.assertEqual(seed.parent.parent, pathlib.Path("/dev/shm"))
+            self.assertEqual(seed.parent.stat().st_mode & 0o777, 0o700)
             self.assertTrue(seed.parent.name.startswith("ava-bench-comparison-seed-"))
             objects = seed / ".git/objects"
             self.assertFalse((objects / "info/alternates").exists())

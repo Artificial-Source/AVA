@@ -14,6 +14,7 @@ import io
 import os
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,13 +38,9 @@ _TERMINAL_CONTROL_RE = re.compile(
 )
 
 
-def benchmark_temporary_directory() -> tempfile.TemporaryDirectory:
-    """Create a private, recognizable /tmp fixture removed on context exit.
-
-    All benchmark self-test directories use this owner so a failed test does
-    not leave anonymous tmp* names and exception unwinding cleans them up.
-    """
-    return tempfile.TemporaryDirectory(prefix="ava-bench-test-", dir="/tmp")
+def benchmark_temporary_directory(parent: pathlib.Path = pathlib.Path("/tmp")) -> tempfile.TemporaryDirectory:
+    """Create a private, recognizable fixture removed even on exceptional exit."""
+    return tempfile.TemporaryDirectory(prefix="ava-bench-test-", dir=parent)
 
 
 def sanitize_fixture_git_output(text: str, *, limit: int = _FIXTURE_GIT_OUTPUT_LIMIT) -> str:
@@ -212,6 +209,45 @@ def live_comparison_revisions(source_repository: pathlib.Path) -> dict[str, int]
     }
 
 
+def _comparison_parent(source: pathlib.Path) -> pathlib.Path:
+    """Choose storage once for the private Git seed and all of its worktrees."""
+    disk = pathlib.Path("/tmp")
+    # A container's memory limit can be much smaller than its tmpfs mount.
+    # Only use RAM when the runner has explicitly budgeted for the Git fixtures.
+    if sys.platform != "linux" or os.environ.get("AVA_TEST_GIT_TMPFS") != "1":
+        return disk
+
+    ram = pathlib.Path("/dev/shm")
+    try:
+        info = ram.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != 0
+            or not info.st_mode & stat.S_ISVTX
+            or not os.access(ram, os.W_OK | os.X_OK)
+        ):
+            return disk
+        if b" /dev/shm tmpfs " not in pathlib.Path("/proc/self/mounts").read_bytes():
+            return disk
+        space = os.statvfs(ram)
+    except OSError:
+        return disk
+
+    # Four concurrent checkout triples use about 125 MiB and 12k inodes.
+    # Keep small container mounts on disk. A local clone also copies loose
+    # objects and stray packs; alternates can expand beyond the local count.
+    if space.f_bavail * space.f_frsize < 2 * 1024**3 or space.f_favail < 65536:
+        return disk
+    report = run_fixture_git(source, "count-objects", "-v", check=False)
+    counts = {key: int(value) for key, value in re.findall(r"^([a-z-]+): ([0-9]+)$", report, re.MULTILINE)}
+    if "alternate:" in report or not {"count", "size", "size-pack", "size-garbage"} <= counts.keys():
+        return disk
+    size_kib = counts["size"] + counts["size-pack"] + counts["size-garbage"]
+    if size_kib > 512 * 1024 or counts["count"] > space.f_favail // 2:
+        return disk
+    return ram
+
+
 def _clone_comparison_seed(source: pathlib.Path, seed: pathlib.Path) -> None:
     common_dir = source / run_fixture_git(source, "rev-parse", "--git-common-dir")
     objects = common_dir / "objects"
@@ -260,7 +296,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
         have been removed, including when a test fails.
         """
         if "_comparison_seed" not in cls.__dict__:
-            temporary = tempfile.TemporaryDirectory(prefix="ava-bench-comparison-seed-", dir="/tmp")
+            temporary = tempfile.TemporaryDirectory(prefix="ava-bench-comparison-seed-", dir=_comparison_parent(source_repository))
             cls.addClassCleanup(temporary.cleanup)
             seed = pathlib.Path(temporary.name) / "repository"
             _clone_comparison_seed(source_repository, seed)
@@ -698,7 +734,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
         # The production recorder and comparator also invoke Git. Give those
         # real commands the same isolation as the fixture's own Git commands.
         with (
-            benchmark_temporary_directory() as temporary,
+            benchmark_temporary_directory(seed.parent.parent) as temporary,
             mock.patch.dict(os.environ, fixture_git_environment(), clear=True),
         ):
             root = pathlib.Path(temporary)
