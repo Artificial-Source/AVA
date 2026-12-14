@@ -717,9 +717,15 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 (after_root, after_commit),
                 (harness_root, harness_commit),
             )
+            # Materialize all production inputs and the benchmark script in
+            # every root, but not the other scripts or unrelated top-level files.
+            git(
+                "sparse-checkout", "set", "--no-cone",
+                "/.gitmodules", "/.gitignore", "/.gitattributes", "/scripts/benchmark-backend.py",
+                *(f"/{path}" for path in self.module.PROCESS_PRODUCTION_SOURCE_PATHS),
+            )
             # Git copies the managing clone's sparse patterns into each new
             # worktree. Register serially; each checkout still has its own index.
-            git("sparse-checkout", "set", "--cone", "src", "cmake", "scripts")
             for path, revision in worktrees:
                 git("worktree", "add", "--detach", "--no-checkout", str(path), revision)
 

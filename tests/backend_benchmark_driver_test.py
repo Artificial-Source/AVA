@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import hashlib
 import io
 import json
@@ -11,6 +12,7 @@ import multiprocessing
 import os
 import pathlib
 import re
+import runpy
 import signal
 import stat
 import subprocess
@@ -382,6 +384,25 @@ class BenchmarkDriverTests(unittest.TestCase):
             check=False,
         )
 
+    def assert_harness_selection(self, *args: str, expected_test: str | None = None) -> None:
+        # Run a fresh __main__ module for each selector without starting a
+        # separate interpreter. The subprocess checks below also verify OS exits.
+        script = SCRIPT_PATH if expected_test else "/nonexistent-ava-benchmark-script"
+        argv = [str(HARNESS_PATH), "--script", str(script), *args]
+        output = io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(output),
+            self.assertRaises(SystemExit) as exited,
+        ):
+            runpy.run_path(str(HARNESS_PATH), run_name="__main__")
+        report = output.getvalue()
+        self.assertEqual(exited.exception.code, 0, report)
+        self.assertIn("Ran 1 test " if expected_test else "Ran 0 tests ", report)
+        if expected_test:
+            self.assertIn(expected_test, report)
+
     def test_loader_classification_matches_fixture_dependencies(self) -> None:
         names = frozenset(discovered_method_names())
         self.assertTrue(harness.LIVE_GIT_TESTS)
@@ -532,20 +553,12 @@ class BenchmarkDriverTests(unittest.TestCase):
         self.assertEqual(general_schema, set())
 
     def test_cli_discovery_and_k_stay_in_selected_group(self) -> None:
-        excluded_process = self.run_harness(
-            "--process-tests",
-            "-k",
-            "test_statistics_use_nearest_rank_p95",
+        self.assert_harness_selection(
+            "--process-tests", "-k", "test_statistics_use_nearest_rank_p95",
         )
-        self.assertEqual(excluded_process.returncode, 0, excluded_process.stderr)
-        self.assertEqual(ran_count(excluded_process), 0)
-
-        excluded_general = self.run_harness(
-            "-k",
-            "test_process_schema_preserves_order_raw_correlation_and_metric_statistics",
+        self.assert_harness_selection(
+            "-k", "test_process_schema_preserves_order_raw_correlation_and_metric_statistics",
         )
-        self.assertEqual(excluded_general.returncode, 0, excluded_general.stderr)
-        self.assertEqual(ran_count(excluded_general), 0)
 
         selected = self.run_harness(
             "-v",
@@ -568,29 +581,13 @@ class BenchmarkDriverTests(unittest.TestCase):
         self.assertEqual(process_class, frozenset(discovered_method_names()) - general_class
                          - harness.LIVE_GIT_TESTS - {harness.OPTIONAL_ARTIFACT_TEST})
 
-        process_without_flag = self.run_harness(
-            "-v",
-            "BenchmarkHarnessTests.test_process_schema_preserves_order_raw_correlation_and_metric_statistics",
-            script=SCRIPT_PATH,
+        process_test = "test_process_schema_preserves_order_raw_correlation_and_metric_statistics"
+        self.assert_harness_selection(
+            "-v", f"BenchmarkHarnessTests.{process_test}", expected_test=process_test,
         )
-        self.assertEqual(process_without_flag.returncode, 0, process_without_flag.stderr)
-        self.assertEqual(ran_count(process_without_flag), 1)
-        self.assertIn(
-            "test_process_schema_preserves_order_raw_correlation_and_metric_statistics",
-            f"{process_without_flag.stderr}\n{process_without_flag.stdout}",
-        )
-
-        general_with_flag = self.run_harness(
-            "--process-tests",
-            "-v",
-            "BenchmarkHarnessTests.test_statistics_use_nearest_rank_p95",
-            script=SCRIPT_PATH,
-        )
-        self.assertEqual(general_with_flag.returncode, 0, general_with_flag.stderr)
-        self.assertEqual(ran_count(general_with_flag), 1)
-        self.assertIn(
-            "test_statistics_use_nearest_rank_p95",
-            f"{general_with_flag.stderr}\n{general_with_flag.stdout}",
+        general_test = "test_statistics_use_nearest_rank_p95"
+        self.assert_harness_selection(
+            "--process-tests", "-v", f"BenchmarkHarnessTests.{general_test}", expected_test=general_test,
         )
 
     def test_invalid_selectors_fail_nonzero(self) -> None:
