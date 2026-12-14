@@ -81,12 +81,17 @@ fake_provider_start() {
   _FAKE_PROVIDER_PREFIX=$2
   _fake_provider_in="$1/$2.broker-in"
   _fake_provider_out="$1/$2.broker-out"
-  rm -f -- "$_fake_provider_in" "$_fake_provider_out"
+  # Fresh test roots do not need a separate rm process. Remove stale channels
+  # on restart, including dangling symlinks.
+  if [ -e "$_fake_provider_in" ] || [ -L "$_fake_provider_in" ] ||
+     [ -e "$_fake_provider_out" ] || [ -L "$_fake_provider_out" ]; then
+    rm -f -- "$_fake_provider_in" "$_fake_provider_out"
+  fi
   if ! mkfifo -- "$_fake_provider_in" "$_fake_provider_out"; then
     echo "failed to create fake provider broker channels" >&2
     return 1
   fi
-  "$AVA_PYTHON" "$AVA_FAKE_PROVIDER_PY" broker \
+  "$AVA_PYTHON" -S "$AVA_FAKE_PROVIDER_PY" broker \
     --provider "$AVA_FAKE_PROVIDER_EXE" \
     --directory "$1" \
     --prefix "$2" \

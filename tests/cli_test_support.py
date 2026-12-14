@@ -9,11 +9,9 @@ import os
 from pathlib import Path
 import select
 import signal
-import socket
-import subprocess
+import subprocess  # The CLI ownership fixtures patch this launch seam.
 import sys
 import time
-import threading
 
 from timeout_support import DEFAULT_DEBUG_TIMEOUT_SECONDS, test_timeout
 
@@ -178,11 +176,11 @@ def _owned_children() -> list[int]:
     return [int(pid) for pid in Path(f"/proc/self/task/{os.getpid()}/children").read_text().split()]
 
 
-def _reap_adopted_zombies(leader: subprocess.Popen) -> list[int]:
+def _reap_adopted_zombies(leader_pid: int) -> list[int]:
     """Do init's reaping duty continuously, without terminating a live child."""
     reaped = []
     for pid in _owned_children():
-        if pid == leader.pid:
+        if pid == leader_pid:
             continue
         try:
             collected, _status = os.waitpid(pid, os.WNOHANG)
@@ -193,7 +191,7 @@ def _reap_adopted_zombies(leader: subprocess.Popen) -> list[int]:
     return reaped
 
 
-def _reap_descendants(process: subprocess.Popen) -> list[int]:
+def _reap_descendants(process) -> list[int]:
     """A dedicated subreaper has no unrelated children; adoption retains custody."""
     term_deadline = time.monotonic() + test_timeout(0.25)
     kill_deadline = time.monotonic() + test_timeout(5)
@@ -230,7 +228,7 @@ def _reap_descendants(process: subprocess.Popen) -> list[int]:
         time.sleep(0.005)
 
 
-def _custodian_main(command, control: socket.socket | None = None, pass_fds=()) -> int:
+def _custodian_main(command, control=None, pass_fds=()) -> int:
     """Run in a fresh interpreter, isolated from every other harness launch."""
     import ctypes
 
@@ -248,12 +246,18 @@ def _custodian_main(command, control: socket.socket | None = None, pass_fds=()) 
         if control is not None:
             control.sendall(json.dumps(record).encode() + b"\n")
 
-    for number in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(number, stop)
     process = None
     reported = False
     reaped = []
+    wake_read, wake_write = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     try:
+        # Wake the existing reap loop as soon as a child exits. Keep its periodic
+        # sweep as a backstop for the procfs child snapshot.
+        signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
+        signal.signal(signal.SIGCHLD, lambda *_: None)
+        for number in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(number, stop)
+        readers = [wake_read] if control is None else [wake_read, control]
         process = subprocess.Popen(command, start_new_session=True, pass_fds=pass_fds)
         publish({"started": process.pid})
         if control is not None:
@@ -261,29 +265,33 @@ def _custodian_main(command, control: socket.socket | None = None, pass_fds=()) 
                 os.close(descriptor)
         while stop_signal is None:
             status = process.poll()
-            reaped.extend(_reap_adopted_zombies(process))
+            reaped.extend(_reap_adopted_zombies(process.pid))
             if status is not None and not reported:
                 publish({"status": status})
                 reported = True
-            if control is None:
-                if reported:
+            if control is None and reported:
+                break
+            readable, _, _ = select.select(readers, [], [], 0.01)
+            if wake_read in readable:
+                os.read(wake_read, 4096)
+            if control in readable:
+                request = control.recv(1)
+                if request in (b"", b"C"):
                     break
-                time.sleep(0.01)
-            else:
-                readable, _, _ = select.select([control], [], [], 0.01)
-                if readable:
-                    request = control.recv(1)
-                    if request in (b"", b"C"):
-                        break
-                    raise RuntimeError(f"invalid CLI owner command: {request!r}")
+                raise RuntimeError(f"invalid CLI owner command: {request!r}")
     finally:
         for number in (signal.SIGINT, signal.SIGTERM):
             signal.signal(number, signal.SIG_IGN)
-        if process is not None:
-            reaped.extend(_reap_descendants(process))
-            if not reported:
-                publish({"status": process.returncode})
-            publish({"cleaned": reaped})
+        try:
+            if process is not None:
+                reaped.extend(_reap_descendants(process))
+                if not reported:
+                    publish({"status": process.returncode})
+                publish({"cleaned": reaped})
+        finally:
+            signal.set_wakeup_fd(-1)
+            os.close(wake_read)
+            os.close(wake_write)
     return 128 + stop_signal if stop_signal is not None else process.returncode
 
 
@@ -295,6 +303,9 @@ class OwnedProcess:
     """
 
     def __init__(self, command, **options):
+        import socket
+        import threading
+
         _require_procfs()
         if "start_new_session" in options:
             raise ValueError("owned launches always establish private sessions")
@@ -315,7 +326,7 @@ class OwnedProcess:
         inherited = tuple(options.pop("pass_fds", ()))
         try:
             self._owner = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), "own", str(child_control.fileno()),
+                [sys.executable, "-S", str(Path(__file__).resolve()), "own", str(child_control.fileno()),
                  json.dumps(inherited), *command],
                 start_new_session=True, pass_fds=(*inherited, child_control.fileno()), **options,
             )
@@ -393,6 +404,8 @@ class OwnedProcess:
         self.send_signal(signal.SIGKILL)
 
     def communicate(self, input=None, timeout=None):
+        import threading
+
         def collect():
             try:
                 self._io_result = self._owner.communicate(input)
@@ -607,6 +620,8 @@ if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "run":
         raise SystemExit(_custodian_main(sys.argv[2:]))
     if len(sys.argv) > 4 and sys.argv[1] == "own":
+        import socket
+
         channel = socket.socket(fileno=int(sys.argv[2]))
         try:
             _custodian_main(sys.argv[4:], channel, tuple(json.loads(sys.argv[3])))

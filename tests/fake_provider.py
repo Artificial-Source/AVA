@@ -34,7 +34,6 @@ child process; close/kill it before leaving the server's socket-owning context.
 
 from __future__ import annotations
 
-import argparse
 import os
 import pathlib
 import signal
@@ -43,7 +42,6 @@ import sys
 import time
 import json
 import socket
-import tempfile
 from timeout_support import test_timeout
 from cli_test_support import terminate_process_group
 
@@ -255,6 +253,7 @@ def _parse_broker_index(parts: list[str], command: str) -> int:
 
 def run_broker(argv: list[str]) -> int:
     """Own one provider behind a single-line stdin/stdout command protocol."""
+    import argparse
 
     parser = argparse.ArgumentParser(prog="fake_provider.py broker")
     parser.add_argument("--provider", required=True, type=pathlib.Path)
@@ -355,6 +354,8 @@ class RpcTombstoneServer:
     """
 
     def __init__(self, directory: str | pathlib.Path) -> None:
+        import tempfile
+
         self._directory = tempfile.TemporaryDirectory(prefix="rpc-gates-", dir=directory)
         self._socket_path = pathlib.Path(self._directory.name) / "control.sock"
         self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -408,6 +409,7 @@ class RpcTombstoneServer:
 
 def run_rpc_tombstone(argv: list[str]) -> int:
     """Read two RPC requests, explicitly gate the first, and label generations."""
+    import argparse
 
     parser = argparse.ArgumentParser(prog="fake_provider.py rpc-tombstone")
     parser.add_argument("--control-socket", required=True)
