@@ -463,18 +463,20 @@ void run_isolated_terminal_case(IsolatedTerminalSuite const& suite, std::string_
   }
 }
 
-// Only these single-suite invocations use small disposable inputs. Keep storage,
-// crash recovery, package, executable and aggregate tests on their normal paths.
-void select_fixture_tmpdir(std::string_view suite)
+// Use only for disposable fixtures. Keep storage, crash recovery, package,
+// executable and aggregate tests on their normal paths.
+void select_fixture_tmpdir(std::string_view suite, std::string_view group)
 {
 #ifdef __linux__
-  if (suite != "app_print" && suite != "app_rpc_queue" && suite != "app_interactive" && suite != "agent_loop_resilience")
+  bool const disposable = suite == "app_print" || suite == "app_rpc_queue" || suite == "app_rpc_resolver" || suite == "app_interactive" ||
+                          suite == "app_command_registry" || suite == "agent_loop_resilience" || (suite == "acp" && group == "pagination");
+  if (!disposable)
     return;
   if (std::getenv("TMPDIR") || std::getenv("TMP") || std::getenv("TEMP") || std::getenv("TEMPDIR"))
     return;
 
-  // The four suites together used less than 1 MiB. Leave headroom on small
-  // container mounts, and never treat a non-sticky shared directory as /tmp.
+  // Leave headroom for concurrent suites on small container mounts, and
+  // never treat a non-sticky shared directory as /tmp.
   constexpr char scratch[] = "/dev/shm";
   struct stat directory{};
   struct statfs mount{};
@@ -484,6 +486,7 @@ void select_fixture_tmpdir(std::string_view suite)
     static_cast<void>(::setenv("TMPDIR", scratch, 0));
 #else
   static_cast<void>(suite);
+  static_cast<void>(group);
 #endif
 }
 
@@ -650,8 +653,8 @@ int main(int argc, char** argv)
   bool const unknown_case = argc == 3 && !selected_group && (!isolated_suite || !has_terminal_case(*isolated_suite, requested_case));
   bool const unknown_suite = argc == 2 && ordinary_suite == nullptr && isolated_suite == nullptr;
 
-  if (argc == 2 && ordinary_suite)
-    select_fixture_tmpdir(requested_suite);
+  if (ordinary_suite && !unknown_case)
+    select_fixture_tmpdir(requested_suite, requested_case);
 
   OwnedTestFixtureGuard owned_fixtures;
   bool const initialize_direct_terminal = argc == 2 && ordinary_suite != nullptr && is_direct_terminal_suite(ordinary_suite->name);
