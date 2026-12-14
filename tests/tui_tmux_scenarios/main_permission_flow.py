@@ -297,7 +297,14 @@ def scenario_main_permission_flow(ctx: SmokeContext) -> None:
     def open_local_tool(command: str, pattern: str, label: str) -> str:
         send_literal(tmux_exe, session, command)
         send_keys(tmux_exe, session, "Enter")
-        modal = wait_for(tmux_exe, session, rf"(?s)Command /tool.*{pattern}", label)
+        # The title and first result can paint while the submitted draft is
+        # still visible. Check for leaked arguments only on a complete frame.
+        modal = wait_for(
+            tmux_exe,
+            session,
+            rf"(?sm)Command /tool.*{pattern}.*Enter(?:/Esc)? close.*^│  Type a message\.\.\.$",
+            label,
+        )
         if command in modal:
             raise RuntimeError(f"{command} arguments leaked into tool-history modal chrome\nscreen:\n{modal}")
         return modal
