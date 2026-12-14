@@ -107,7 +107,7 @@ def _run_live_group(names, check_isolation, seed, revisions, commits):
 
             with mock.patch.object(harness, "run_fixture_git", record_success):
                 roots = []
-                for _ in range(2):
+                for first in (True, False):
                     with self.live_plugin_comparison_documents() as documents:
                         roots.append(documents[2])
                         self.assertEqual(roots[-1].parent.parent, pathlib.Path("/tmp"))
@@ -120,64 +120,64 @@ def _run_live_group(names, check_isolation, seed, revisions, commits):
                                 self.assertTrue((worktree / path).exists(), path)
                             for omitted in ("apps", "docs"):
                                 self.assertFalse((worktree / omitted).exists(), omitted)
-                            with self.module._scope_index(worktree, "HEAD") as index:
-                                entries = self.module._scope_entries_from_index(
-                                    worktree, index, required_paths, ()
-                                )
-                            for entry in entries:
-                                path = worktree / entry["path"]
-                                mode = path.lstat().st_mode
-                                if entry["mode"] == "160000":
-                                    self.assertTrue(stat.S_ISDIR(mode), path)
-                                    continue
-                                self.assertIn(entry["mode"], ("100644", "100755"), path)
-                                self.assertTrue(stat.S_ISREG(mode), path)
-                                self.assertEqual(
-                                    bool(mode & stat.S_IXUSR), entry["mode"] == "100755", path
-                                )
-                                content = path.read_bytes()
-                                blob = b"blob " + str(len(content)).encode("ascii") + b"\0" + content
-                                self.assertEqual(hashlib.sha1(blob).hexdigest(), entry["object"], path)
+                            if first:
+                                # Read HEAD directly rather than building a
+                                # second disposable index for this assertion.
+                                tree = run_git(worktree, "ls-tree", "-r", "-z", "HEAD", "--", *required_paths)
+                                for entry in tree.rstrip("\0").split("\0"):
+                                    metadata, name = entry.split("\t", 1)
+                                    git_mode, _, object_id = metadata.split()
+                                    path = worktree / name
+                                    mode = path.lstat().st_mode
+                                    if git_mode == "160000":
+                                        self.assertTrue(stat.S_ISDIR(mode), path)
+                                        continue
+                                    self.assertIn(git_mode, ("100644", "100755"), path)
+                                    self.assertTrue(stat.S_ISREG(mode), path)
+                                    self.assertEqual(bool(mode & stat.S_IXUSR), git_mode == "100755", path)
+                                    content = path.read_bytes()
+                                    blob = b"blob " + str(len(content)).encode("ascii") + b"\0" + content
+                                    self.assertEqual(hashlib.sha1(blob).hexdigest(), object_id, path)
                         comparison = self.compare_with_live_provenance(*documents[:2])
                         self.assertEqual(comparison["status"], "measured")
 
-                        # Leave this dirty until cleanup: the next fixture must still
-                        # match committed bytes, and neither source nor seed may change.
-                        changed = documents[2] / source_path
-                        original = changed.read_bytes()
-                        changed.write_bytes(original + b"\nprivate fixture mutation\n")
-                        comparison = self.compare_with_live_provenance(*documents[:2])
-                        self.assertEqual(comparison["status"], "unsupported")
-                        self.assertEqual(comparison["reason_code"], "comparison_provenance_required")
-                        self.assertIn("before.measured_checkout.current_dirty", comparison["mismatches"])
-                        self.assertIn(
-                            "before.runtime_reference.current_production_path_equality",
-                            comparison["mismatches"],
-                        )
-                        self.assertIn(
-                            "before.runtime_reference.current_production_paths_dirty",
-                            comparison["mismatches"],
-                        )
-                        self.assertEqual((REPO_ROOT / source_path).read_bytes(), source_original)
-                        self.assertEqual(
-                            self.module._git_blob_at_path(
-                                self._comparison_seed,
-                                documents[0]["provenance"]["measured_checkout"]["commit"],
-                                source_path,
-                            )[1],
-                            original,
-                        )
                         alternates = roots[-1].parent / "repository/.git/objects/info/alternates"
                         self.assertEqual(
                             alternates.read_text(encoding="utf-8").splitlines(),
                             [str(self._comparison_seed / ".git/objects")],
                         )
-                        # An equally destructive document edit must not leak into
-                        # the next comparison's recorded commit identities.
-                        provenance = documents[0]["provenance"]
-                        provenance["family_sources"]["plugin"]["entries"].clear()
-                        provenance["shared_process_source"]["entries"].clear()
-                        provenance["family_authorities"]["authorities"].clear()
+                        changed = documents[2] / source_path
+                        if first:
+                            # Leave this dirty until cleanup. The second fixture
+                            # must pass independent live qualification unchanged.
+                            original = changed.read_bytes()
+                            changed.write_bytes(original + b"\nprivate fixture mutation\n")
+                            comparison = self.compare_with_live_provenance(*documents[:2])
+                            self.assertEqual(comparison["status"], "unsupported")
+                            self.assertEqual(comparison["reason_code"], "comparison_provenance_required")
+                            for mismatch in (
+                                "before.measured_checkout.current_dirty",
+                                "before.runtime_reference.current_production_path_equality",
+                                "before.runtime_reference.current_production_paths_dirty",
+                            ):
+                                self.assertIn(mismatch, comparison["mismatches"])
+                            self.assertEqual((REPO_ROOT / source_path).read_bytes(), source_original)
+                            self.assertEqual(
+                                self.module._git_blob_at_path(
+                                    self._comparison_seed,
+                                    documents[0]["provenance"]["measured_checkout"]["commit"],
+                                    source_path,
+                                )[1],
+                                original,
+                            )
+                            # These edits must not leak into the second
+                            # comparison's recorded commit identities either.
+                            provenance = documents[0]["provenance"]
+                            provenance["family_sources"]["plugin"]["entries"].clear()
+                            provenance["shared_process_source"]["entries"].clear()
+                            provenance["family_authorities"]["authorities"].clear()
+                        else:
+                            self.assertEqual(changed.read_bytes(), original)
                     self.assertFalse(roots[-1].exists())
                     self.assertFalse(roots[-1].parent.exists())
 
@@ -242,8 +242,9 @@ def live_git_suite() -> unittest.TestSuite:
         def test_live_comparisons(self) -> None:
             seed = self.comparison_fixture_seed(REPO_ROOT)
             revisions = harness.live_comparison_revisions(REPO_ROOT)
-            for revision in (harness.LIVE_BEFORE_COMMIT, harness.LIVE_AFTER_COMMIT):
-                self._comparison_commit_json(revision)
+            with mock.patch.dict(os.environ, harness.fixture_git_environment(), clear=True):
+                for revision in (harness.LIVE_BEFORE_COMMIT, harness.LIVE_AFTER_COMMIT):
+                    self._comparison_commit_json(revision)
             loader = harness.BenchmarkTestLoader(True)
             loader.live_git_tests = True
             names = loader.getTestCaseNames(harness.BenchmarkHarnessTests)
@@ -593,16 +594,21 @@ class BenchmarkDriverTests(unittest.TestCase):
         )
 
     def test_invalid_selectors_fail_nonzero(self) -> None:
-        for selector in (
+        completed = self.run_harness(
             "BenchmarkHarnessTests.test_does_not_exist",
             "NoSuchBenchmarkModule",
-            "BenchmarkHarnessTests.script",
-        ):
-            with self.subTest(selector=selector):
-                completed = self.run_harness(selector)
-                output = f"{completed.stderr}\n{completed.stdout}"
-                self.assertNotEqual(completed.returncode, 0, output)
-                self.assertIsNone(re.search(r"Ran 0 tests?\b", output))
+        )
+        self.assertNotEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(ran_count(completed), 2)
+        self.assertIn("ERROR: test_does_not_exist ", completed.stderr)
+        self.assertIn("ERROR: NoSuchBenchmarkModule ", completed.stderr)
+
+        # A real non-test attribute aborts discovery before unittest can run
+        # the other selectors, so exercise it in its own invocation.
+        completed = self.run_harness("BenchmarkHarnessTests.script")
+        output = f"{completed.stderr}\n{completed.stdout}"
+        self.assertNotEqual(completed.returncode, 0, output)
+        self.assertIsNone(re.search(r"Ran 0 tests?\b", output))
 
     def test_sanitize_strips_terminal_controls_and_bounds_output(self) -> None:
         payload = "\x1b[31msecret=value\x1b[0m\x07" + ("x" * 5000)
@@ -638,7 +644,7 @@ class BenchmarkDriverTests(unittest.TestCase):
             harness.run_fixture_git(pathlib.Path("/tmp"), "status", allow_file_protocol=True)
 
     def test_private_global_and_local_hooks_and_signing_are_not_executed(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="ava-bench-driver-hooks-") as temporary:
+        with harness.benchmark_temporary_directory() as temporary:
             root = pathlib.Path(temporary)
             markers = {
                 "global_pre_commit": root / "global-pre-commit.marker",
@@ -690,9 +696,12 @@ class BenchmarkDriverTests(unittest.TestCase):
                 harness.run_fixture_git(repository, "init")
                 write_canary(repository / ".git" / "hooks" / "pre-commit", markers["repo_hook"])
                 write_canary(repository / ".git" / "hooks" / "post-checkout", markers["local_post_checkout"])
-                harness.run_fixture_git(repository, "config", "core.hooksPath", str(local_hooks))
-                harness.run_fixture_git(repository, "config", "commit.gpgSign", "true")
-                harness.run_fixture_git(repository, "config", "gpg.program", str(gpg_program))
+                with (repository / ".git/config").open("a", encoding="utf-8") as config:
+                    config.write(
+                        f"[core]\n\thooksPath = {local_hooks}\n"
+                        "[commit]\n\tgpgSign = true\n"
+                        f"[gpg]\n\tprogram = {gpg_program}\n"
+                    )
                 (repository / "README").write_text("fixture\n", encoding="utf-8")
                 harness.run_fixture_git(repository, "add", "README")
                 harness.run_fixture_git(repository, "commit", "-m", "isolated")

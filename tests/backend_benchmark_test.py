@@ -128,6 +128,7 @@ def fixture_git_environment() -> dict[str, str]:
             "GIT_PAGER": "cat",
             "GIT_EDITOR": "true",
             "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_NO_LAZY_FETCH": "1",
             "GIT_NO_REPLACE_OBJECTS": "1",
             "GCM_INTERACTIVE": "never",
             "GIT_AUTHOR_NAME": "AVA Benchmark Fixture",
@@ -691,7 +692,12 @@ class BenchmarkHarnessTests(unittest.TestCase):
         )
         harness_commit = next(iter(commit_times))  # --no-walk=unsorted preserves argument order.
         seed = self.comparison_fixture_seed(source_repository)
-        with benchmark_temporary_directory() as temporary:
+        # The production recorder and comparator also invoke Git. Give those
+        # real commands the same isolation as the fixture's own Git commands.
+        with (
+            benchmark_temporary_directory() as temporary,
+            mock.patch.dict(os.environ, fixture_git_environment(), clear=True),
+        ):
             root = pathlib.Path(temporary)
             repository = root / "repository"
             # Compress repeated path prefixes in each worktree's private index.
@@ -711,59 +717,42 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 (after_root, after_commit),
                 (harness_root, harness_commit),
             )
-            try:
-                # Git copies the managing clone's sparse patterns into each new
-                # worktree. Register serially; each checkout still has its own index.
-                git("sparse-checkout", "set", "--cone", "src", "cmake", "scripts")
-                for path, revision in worktrees:
-                    git("worktree", "add", "--detach", "--no-checkout", str(path), revision)
+            # Git copies the managing clone's sparse patterns into each new
+            # worktree. Register serially; each checkout still has its own index.
+            git("sparse-checkout", "set", "--cone", "src", "cmake", "scripts")
+            for path, revision in worktrees:
+                git("worktree", "add", "--detach", "--no-checkout", str(path), revision)
 
-                # Join every checkout before inspecting or removing any worktree,
-                # including when a sibling checkout failed.
-                with concurrent.futures.ThreadPoolExecutor(max_workers=len(worktrees)) as pool:
-                    checkouts = [
-                        pool.submit(_checkout_comparison_tree, path, commit_times[revision])
-                        for path, revision in worktrees
-                    ]
-                    before, after = self.comparison_documents()
-                    before["provenance"].update(self.module.json.loads(self._comparison_commit_json(before_commit)))
-                    after["provenance"].update(self.module.json.loads(self._comparison_commit_json(after_commit)))
-                    for checkout in checkouts:
-                        checkout.result()
+            # Join all checkouts even on failure. The temporary directory then
+            # removes both the worktrees and their private registry together.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(worktrees)) as pool:
+                checkouts = [
+                    pool.submit(_checkout_comparison_tree, path, commit_times[revision])
+                    for path, revision in worktrees
+                ]
+                before, after = self.comparison_documents()
+                before["provenance"].update(self.module.json.loads(self._comparison_commit_json(before_commit)))
+                after["provenance"].update(self.module.json.loads(self._comparison_commit_json(after_commit)))
+                for checkout in checkouts:
+                    checkout.result()
 
-                for document, source_root, revision in (
-                    (before, before_root, before_commit),
-                    (after, after_root, after_commit),
-                ):
-                    provenance = document["provenance"]
-                    source = self.module.process_source_provenance(
-                        source_root, harness_root, revision
-                    )
-                    provenance.update(source)
-                    for build_key in ("build", "benchmark_helper_build"):
-                        provenance[build_key]["cmake_source_root"] = str(source_root)
-                    provenance["binary_build_binding"] = (
-                        self.module.process_binary_build_binding(
-                            provenance["build"], provenance["benchmark_helper_build"]
-                        )
-                    )
-                    document["artifacts"]["benchmark_script"] = (
-                        self.module.file_identity_v3(
-                            harness_root / "scripts" / "benchmark-backend.py"
-                        )
-                    )
-                yield before, after, before_root, after_root, harness_root
-            finally:
-                for path, _ in worktrees:
-                    if path.exists():
-                        run_fixture_git(
-                            repository,
-                            "worktree",
-                            "remove",
-                            "--force",
-                            str(path),
-                            check=False,
-                        )
+            benchmark_script = self.module.file_identity_v3(
+                harness_root / "scripts" / "benchmark-backend.py"
+            )
+            for document, source_root, revision in (
+                (before, before_root, before_commit),
+                (after, after_root, after_commit),
+            ):
+                provenance = document["provenance"]
+                source = self.module.process_source_provenance(source_root, harness_root, revision)
+                provenance.update(source)
+                for build_key in ("build", "benchmark_helper_build"):
+                    provenance[build_key]["cmake_source_root"] = str(source_root)
+                provenance["binary_build_binding"] = self.module.process_binary_build_binding(
+                    provenance["build"], provenance["benchmark_helper_build"]
+                )
+                document["artifacts"]["benchmark_script"] = dict(benchmark_script)
+            yield before, after, before_root, after_root, harness_root
 
     def process_family_sources(self):
         paths = {
@@ -1406,33 +1395,24 @@ class BenchmarkHarnessTests(unittest.TestCase):
                     )
 
     def test_process_exact_plugin_pair_has_isolated_family_and_changed_shared_scopes(self) -> None:
-        repository = pathlib.Path(self.script).resolve().parents[1]
-        before_scopes, before_shared = self.module.process_source_scope_identities(
-            repository, LIVE_BEFORE_COMMIT
-        )
-        after_scopes, after_shared = self.module.process_source_scope_identities(
-            repository, LIVE_AFTER_COMMIT
-        )
-        changed_families = [
-            family
-            for family in self.module.PROCESS_FAMILY_NAMES
-            if self.module._source_scope_signature(before_scopes[family])
-            != self.module._source_scope_signature(after_scopes[family])
-        ]
-        self.assertEqual(changed_families, ["plugin"])
-        self.assertEqual(before_scopes["bash"], after_scopes["bash"])
-        self.assertNotEqual(
-            self.module._source_scope_signature(before_shared),
-            self.module._source_scope_signature(after_shared),
-        )
-
-        with self.live_plugin_comparison_documents() as (
-            before,
-            after,
-            _before_root,
-            _after_root,
-            _harness_root,
-        ):
+        with self.live_plugin_comparison_documents() as (before, after, *_):
+            # These recorded scopes were read from the two pinned commits in
+            # the private seed. The comparator below regenerates them from the
+            # separate live worktrees; no third lookup in the host repo is needed.
+            before_source, after_source = before["provenance"], after["provenance"]
+            before_scopes, after_scopes = before_source["family_sources"], after_source["family_sources"]
+            changed_families = [
+                family
+                for family in self.module.PROCESS_FAMILY_NAMES
+                if self.module._source_scope_signature(before_scopes[family])
+                != self.module._source_scope_signature(after_scopes[family])
+            ]
+            self.assertEqual(changed_families, ["plugin"])
+            self.assertEqual(before_scopes["bash"], after_scopes["bash"])
+            self.assertNotEqual(
+                self.module._source_scope_signature(before_source["shared_process_source"]),
+                self.module._source_scope_signature(after_source["shared_process_source"]),
+            )
             self.module.validate_process_document(before)
             self.module.validate_process_document(after)
             comparison = self.compare_with_live_provenance(before, after)
