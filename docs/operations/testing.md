@@ -28,6 +28,8 @@ Process-heavy backend suites use CTest's default processor allocation, allowing 
 
 The test suite is built as `build/tests/ava_tests` and registered as focused `ava_tests.<suite>` CTests from sources under `tests/`. The LSP and MCP tests also build and use fake servers from `tests/support/`.
 
+On Linux, the `app_print`, `app_rpc_queue`, `app_interactive` and `agent_loop_resilience` suites use private temporary directories on `/dev/shm` when run individually and the mount has room. Set `TMPDIR=/tmp` to force the usual filesystem. Session durability, recovery, packaging and aggregate runs keep their normal temporary storage.
+
 `curl_transport_process`, `clipboard_image_process`, `lsp`, `mcp`, and `process_deadline` each have a main CTest and separate groups that can run alongside it. Use `-R '^ava_tests\.lsp(\.|$)'` to include all LSP groups, or `build/tests/ava_tests lsp` to run them in order. An exact CTest name such as `^ava_tests\.lsp$` runs only the main group.
 
 Selecting `-R '^ava_tests\.acp$'` includes all ACP groups. After the protocol checks, CTest can run the session, client, permission and peer checks in parallel, even if a protocol check failed. Use `-R '^ava_tests\.acp\.history$'` to isolate one group, or `build/tests/ava_tests acp` to run them all in order. Use CTest's total elapsed time for the complete selection, not the time of the protocol check alone.
