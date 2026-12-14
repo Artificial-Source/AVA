@@ -2,6 +2,7 @@
 """Black-box regressions for sealing, promotion and the artifact floor."""
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import io
@@ -38,13 +39,16 @@ class CandidateFiles:
 
     def prepare_candidate(self):
         self.repo.mkdir()
-        (self.build / "tests").mkdir(parents=True)
         for args in (("init", "-q"), ("config", "user.name", "Fixture"),
                      ("config", "user.email", "fixture@example.invalid"),
                      ("commit", "-q", "--allow-empty", "-m", "Fixture")):
             subprocess.run(["git", "-C", str(self.repo), *args], check=True, env=self.git_env)
         self.revision = subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"],
                                                 text=True, env=self.git_env).strip()
+        self.prepare_build()
+
+    def prepare_build(self):
+        (self.build / "tests").mkdir(parents=True)
         (self.build / "release-source-revision").write_text(self.revision + "\n")
         (self.build / "ava").write_bytes(b"tested executable bytes")
         (self.build / "tests/ava_fake_provider_server").write_bytes(b"tested helper bytes")
@@ -58,6 +62,26 @@ class CandidateFiles:
         return subprocess.run(["python3", str(CANDIDATE), operation, "--repo", str(self.repo),
                                "--build-dir", str(self.build), "--directory", str(self.directory), *args],
                               capture_output=True, text=True, env=self.candidate_env)
+
+    # An error recording a download must not block unrelated seal checks.
+    sealed = False
+    recorded = False
+
+    def seal_seed(self):
+        if not self.sealed:
+            result = self.invoke_candidate("seal")
+            if result.returncode != 0:
+                raise RuntimeError(f"fixture seal failed:\n{result.stdout}{result.stderr}")
+            self.sealed = True
+
+    def record_seed(self):
+        if not self.recorded:
+            self.seal_seed()
+            self.write_package()
+            result = self.invoke_candidate("record")
+            if result.returncode != 0:
+                raise RuntimeError(f"fixture record failed:\n{result.stdout}{result.stderr}")
+            self.recorded = True
 
     def write_checksum(self):
         sha256 = hashlib.sha256(self.archive.read_bytes()).hexdigest()
@@ -91,14 +115,30 @@ class CandidateFixture(unittest.TestCase, CandidateFiles):
 
 
 class CandidateTests(CandidateFixture):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory(prefix="ava-candidate-seed-")
+        cls.addClassCleanup(temp.cleanup)
+        cls.seed = CandidateFiles()
+        cls.seed.configure_paths(temp.name)
+        cls.seed.prepare_candidate()
+
     def setUp(self):
         super().setUp()
-        self.prepare_candidate()
+        # Each mutation gets its own checkout and cache naming that checkout.
+        # Only copy a seal or download when the test starts after that step.
+        shutil.copytree(self.seed.repo, self.repo)
+        self.revision = self.seed.revision
+        self.prepare_build()
 
-    def package(self):
-        self.write_package()
-        self.run_candidate("record")
-        return self.manifest_sha256()
+    def copy_seal(self):
+        self.seed.seal_seed()
+        shutil.copyfile(self.seed.build / "release-build.json", self.build / "release-build.json")
+
+    def copy_download(self):
+        self.seed.record_seed()
+        shutil.copytree(self.seed.directory, self.directory, dirs_exist_ok=True)
+        return self.seed.manifest_sha256()
 
     def test_supplied_binary_cannot_claim_reused_build(self):
         result = subprocess.run([str(ROOT / "scripts/package-linux.sh"), "--build-dir", str(self.build),
@@ -109,46 +149,51 @@ class CandidateTests(CandidateFixture):
     def test_unchanged_build_and_download_are_accepted(self):
         self.run_candidate("seal")
         self.run_candidate("verify-build")
-        manifest = self.package()
-        self.run_candidate("verify", "--manifest-sha256", manifest, "--revision", self.revision)
+        self.write_package()
+        self.run_candidate("record")
+        self.run_candidate("verify", "--manifest-sha256", self.manifest_sha256(), "--revision", self.revision)
 
     def test_seal_cannot_be_silently_replaced(self):
-        self.run_candidate("seal")
-        self.run_candidate("seal", success=False)
+        self.copy_seal()
+        seal = self.build / "release-build.json"
+        before = seal.read_bytes()
+        (self.build / "ava").write_bytes(b"replacement would change the seal")
+        result = self.run_candidate("seal", success=False)
+        self.assertIn(f"[Errno {errno.EEXIST}]", result.stderr)
+        self.assertIn("release-build.json", result.stderr)
+        self.assertEqual(seal.read_bytes(), before)
 
     def test_changed_executable_is_rejected(self):
-        self.run_candidate("seal")
+        self.copy_seal()
         (self.build / "ava").write_bytes(b"rebuilt executable")
         self.assertIn("sealed build changed", self.run_candidate("verify-build", success=False).stderr)
 
     def test_changed_helper_is_rejected(self):
-        self.run_candidate("seal")
+        self.copy_seal()
         (self.build / "tests/ava_fake_provider_server").write_bytes(b"different helper")
-        self.run_candidate("verify-build", success=False)
+        self.assertIn("sealed build changed", self.run_candidate("verify-build", success=False).stderr)
 
     def test_wrong_configure_commit_is_rejected(self):
         (self.build / "release-source-revision").write_text("0" * 40)
-        self.run_candidate("seal", success=False)
+        self.assertIn("configured at another commit", self.run_candidate("seal", success=False).stderr)
 
     def test_dirty_source_is_rejected(self):
         (self.repo / "untracked.cpp").write_text("source")
-        self.run_candidate("seal", success=False)
+        self.assertIn("source tree must be clean", self.run_candidate("seal", success=False).stderr)
 
     def test_non_candidate_configuration_is_rejected(self):
         cache = self.build / "CMakeCache.txt"
         cache.write_text(cache.read_text().replace("Release", "Debug"))
-        self.run_candidate("seal", success=False)
+        self.assertIn("not the canonical release-candidate configuration", self.run_candidate("seal", success=False).stderr)
 
     def test_download_tampering_is_rejected(self):
-        self.run_candidate("seal")
-        manifest = self.package()
+        manifest = self.copy_download()
         self.archive.write_bytes(self.archive.read_bytes() + b"changed")
         result = self.run_candidate("verify", "--manifest-sha256", manifest, "--revision", self.revision, success=False)
         self.assertIn("archive checksum mismatch", result.stderr)
 
     def test_repacked_download_with_fresh_checksum_is_rejected(self):
-        self.run_candidate("seal")
-        manifest = self.package()
+        manifest = self.copy_download()
         # Keep the tar members (including the binary and provenance) intact,
         # but change the gzip bytes and update only the adjacent checksum.
         tar_bytes = gzip.decompress(self.archive.read_bytes())
@@ -158,10 +203,11 @@ class CandidateTests(CandidateFixture):
         self.assertIn("retained candidate differs from recorded digests/commit", result.stderr)
 
     def test_wrong_manifest_or_commit_is_rejected(self):
-        self.run_candidate("seal")
-        manifest = self.package()
-        self.run_candidate("verify", "--manifest-sha256", "0" * 64, "--revision", self.revision, success=False)
-        self.run_candidate("verify", "--manifest-sha256", manifest, "--revision", "0" * 40, success=False)
+        manifest = self.copy_download()
+        wrong_digest = self.run_candidate("verify", "--manifest-sha256", "0" * 64, "--revision", self.revision, success=False)
+        self.assertIn("manifest digest mismatch", wrong_digest.stderr)
+        wrong_revision = self.run_candidate("verify", "--manifest-sha256", manifest, "--revision", "0" * 40, success=False)
+        self.assertIn("package provenance differs", wrong_revision.stderr)
 
 
 def guard_draft_commands(files, add_cleanup):
@@ -213,13 +259,7 @@ class DraftTests(CandidateFixture):
             seed.prepare_candidate()
             guard_draft_commands(seed, cls.addClassCleanup)
             (seed.build / "ava").write_text(f"#!/bin/sh\nprintf 'ava {seed.version}\\n'\n")
-            result = seed.invoke_candidate("seal")
-            if result.returncode != 0:
-                raise RuntimeError(f"draft seed seal failed:\n{result.stdout}{result.stderr}")
-            seed.write_package()
-            result = seed.invoke_candidate("record")
-            if result.returncode != 0:
-                raise RuntimeError(f"draft seed record failed:\n{result.stdout}{result.stderr}")
+            seed.record_seed()
             shutil.copyfile(ROOT / "docs/operations/release-body-template.md", seed.body)
             cls.seed = seed
             cls.manifest = seed.manifest_sha256()
