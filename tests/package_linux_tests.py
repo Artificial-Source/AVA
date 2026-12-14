@@ -22,7 +22,6 @@ import tempfile
 import time
 from contextlib import contextmanager
 from typing import Callable, Iterator
-from unittest.mock import patch
 
 
 PROCESS_POLL_INTERVAL = 0.01
@@ -1730,6 +1729,8 @@ def private_workspace_regression() -> Iterator[PackageTestWorkspace]:
 
 def run_workspace_safety_regressions() -> None:
     """Exercise the same private workspace and teardown used by the harness."""
+    from unittest.mock import patch
+
     with tempfile.TemporaryDirectory(prefix="ava-package-linux-tests-regressions-", dir="/tmp") as temporary:
         sandbox = pathlib.Path(temporary)
 
@@ -2210,10 +2211,9 @@ def check_inputs(
     )
 
 
-def check_snapshots(
-    script: pathlib.Path, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str], version: str, package_name: str
+def check_supplied_binary_swap(
+    script: pathlib.Path, root: pathlib.Path, env: dict[str, str], version: str, package_name: str
 ) -> None:
-    publisher = script.parent / "publish-linux-artifacts.py"
     # Block the snapshotted CLI after both accepted inputs have been copied, replace
     # both original pathnames, and prove packaging/model smoke still use old bytes.
     snapshot_ava = root / "snapshot-ava"
@@ -2261,16 +2261,19 @@ pathlib.Path(os.environ["AVA_PACKAGE_TEST_FAKE_SMOKE_MARKER"]).write_text("smoke
     snapshot_env["AVA_PACKAGE_TEST_FAKE_ORIGINAL"] = str(snapshot_fake)
     snapshot_env["AVA_PACKAGE_TEST_FAKE_DIGEST"] = accepted_fake_digest
     snapshot_env["AVA_PACKAGE_TEST_FAKE_SMOKE_MARKER"] = str(fake_smoke_marker)
+
+    # Prepare distinct replacements before starting the gated child; only the
+    # pathname swaps must occur while it is blocked.
+    replacement_ava = root / "snapshot-ava-replacement"
+    write_ava_fixture(replacement_ava, "9.9.9")
+    replacement_fake = root / "snapshot-fake-replacement"
+    write_executable(replacement_fake, "#!/bin/sh\nprintf 'replacement fake provider\\n'\n")
     snapshot_process = start(
         package_command(script, snapshot_ava, snapshot_output, snapshot_fake),
         env=snapshot_env,
     )
     wait_for_path(snapshot_marker, snapshot_process)
-    replacement_ava = root / "snapshot-ava-replacement"
-    write_ava_fixture(replacement_ava, "9.9.9")
     os.replace(replacement_ava, snapshot_ava)
-    replacement_fake = root / "snapshot-fake-replacement"
-    write_executable(replacement_fake, "#!/bin/sh\nprintf 'replacement fake provider\\n'\n")
     os.replace(replacement_fake, snapshot_fake)
     snapshot_gate.touch()
     snapshot_result = finish(snapshot_process)
@@ -2290,6 +2293,18 @@ pathlib.Path(os.environ["AVA_PACKAGE_TEST_FAKE_SMOKE_MARKER"]).write_text("smoke
     if hashlib.sha256(snapshot_fake.read_bytes()).hexdigest() == accepted_fake_digest:
         raise RuntimeError("snapshot race did not replace the original --fake-provider pathname")
 
+
+def check_source_build(
+    script: pathlib.Path,
+    root: pathlib.Path,
+    repo: pathlib.Path,
+    env: dict[str, str],
+    version: str,
+    package_name: str,
+    *,
+    require_release_qualified: bool,
+) -> None:
+    publisher = script.parent / "publish-linux-artifacts.py"
     # Exercise build mode without recursively building AVA. Fake cmake creates
     # both build outputs; the snapshotted AVA replaces those mutable paths on
     # its first --version call. Fake install deliberately stages the replaced
@@ -2315,7 +2330,7 @@ pathlib.Path(os.environ["AVA_PACKAGE_TEST_FAKE_SMOKE_MARKER"]).write_text("smoke
     )
     build_mutation_marker = root / "build-mode-mutated"
     build_model_marker = root / "build-mode-model-smoked"
-    build_output = root / "build-mode-output"
+    build_output = root / ("strict-build-mode-output" if require_release_qualified else "build-mode-output")
     build_output.mkdir(mode=0o700)
     build_env = env.copy()
     build_env["PATH"] = f"{build_wrapper_dir}{os.pathsep}{env['PATH']}"
@@ -2329,7 +2344,23 @@ pathlib.Path(os.environ["AVA_PACKAGE_TEST_FAKE_SMOKE_MARKER"]).write_text("smoke
     build_env["AVA_PACKAGE_TEST_BUILD_AVA_DIGEST"] = build_ava_digest
     build_env["AVA_PACKAGE_TEST_BUILD_FAKE_DIGEST"] = build_fake_digest
     build_script = fake_build_repo / "scripts" / "package-linux.sh"
-    build_result = run(build_package_command(build_script, build_output), env=build_env)
+    command = build_package_command(build_script, build_output)
+    if require_release_qualified:
+        # This independent build fixture has no pinned dependency checkouts.
+        strict_result = run([*command, "--require-release-qualified"], env=build_env, check=False)
+        require_failure(
+            strict_result,
+            "error: release qualification failed:",
+            "strict source packaging did not reject the unqualified build",
+        )
+        if "dependency:utils:missing" not in strict_result.stderr:
+            raise RuntimeError(
+                f"strict source packaging did not diagnose missing pinned dependencies:\n{strict_result.stderr}"
+            )
+        assert_output_empty(build_output, "strict source packaging published files after failed qualification")
+        return
+
+    build_result = run(command, env=build_env)
     if not build_mutation_marker.is_file() or not build_model_marker.is_file():
         raise RuntimeError("fake build-mode harness did not exercise mutation and deterministic model smoke")
     build_location = pathlib.Path((fake_build_repo / "build-location").read_text(encoding="utf-8"))
@@ -2340,25 +2371,6 @@ pathlib.Path(os.environ["AVA_PACKAGE_TEST_FAKE_SMOKE_MARKER"]).write_text("smoke
         packaged_build_ava = archive.extractfile(f"{package_name}/bin/ava")
         if packaged_build_ava is None or packaged_build_ava.read() != build_ava_bytes:
             raise RuntimeError("build-mode archive did not contain the exact private AVA snapshot")
-
-    # The fixture can build and package, but has no pinned dependency checkouts.
-    # Reset the mutation marker so the second private build exercises the same path.
-    build_mutation_marker.unlink()
-    strict_output = root / "strict-build-mode-output"
-    strict_output.mkdir(mode=0o700)
-    strict_result = run(
-        [*build_package_command(build_script, strict_output), "--require-release-qualified"],
-        env=build_env,
-        check=False,
-    )
-    require_failure(
-        strict_result,
-        "error: release qualification failed:",
-        "strict source packaging did not reject the unqualified build",
-    )
-    if "dependency:utils:missing" not in strict_result.stderr:
-        raise RuntimeError(f"strict source packaging did not diagnose missing pinned dependencies:\n{strict_result.stderr}")
-    assert_output_empty(strict_output, "strict source packaging published files after failed qualification")
 
 
 def check_output_identity(script: pathlib.Path, root: pathlib.Path, env: dict[str, str], version: str) -> None:
@@ -2389,7 +2401,7 @@ def check_output_identity(script: pathlib.Path, root: pathlib.Path, env: dict[st
     assert_output_empty(detached_approved_output, "detached approved output directory received publication files")
 
 
-def check_publication(script: pathlib.Path, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str]) -> None:
+def check_publication_rollback(script: pathlib.Path, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str]) -> None:
     publisher = script.parent / "publish-linux-artifacts.py"
     first_source = root / "pair-first"
     second_source = root / "pair-second"
@@ -2505,6 +2517,12 @@ raise SystemExit(91)
     require_failure(pair_result, "refusing to overwrite", "duplicate second publication did not fail")
     assert_output_empty(pair_output, "transactional pair rollback left an orphan or temporary")
 
+
+def check_publication(script: pathlib.Path, root: pathlib.Path, repo: pathlib.Path, env: dict[str, str]) -> None:
+    publisher = script.parent / "publish-linux-artifacts.py"
+    source = root / "existing-source"
+    source.write_bytes(b"first\n")
+
     # An existing regular file must never be removed or overwritten.
     existing_output = root / "existing-output"
     existing_output.mkdir(mode=0o700)
@@ -2522,7 +2540,7 @@ raise SystemExit(91)
             "--expected-directory-identity",
             existing_identity,
             "--file",
-            str(first_source),
+            str(source),
             existing.name,
         ],
         env=env,
@@ -2533,7 +2551,8 @@ raise SystemExit(91)
         raise RuntimeError("publication modified or removed an existing regular destination")
 
 
-PACKAGE_SECTIONS = ("cleanup", "archive", "paths", "inputs", "snapshots", "publication")
+SNAPSHOT_SECTIONS = ("supplied-binary-swap", "source-build-pinning", "strict-rejection", "output-identity")
+PACKAGE_SECTIONS = ("cleanup", "archive", "paths", "inputs", *SNAPSHOT_SECTIONS, "no-clobber")
 
 
 def run_package_tests(
@@ -2548,10 +2567,14 @@ def run_package_tests(
     script = args.script.absolute()
     version = project_version(repo)
     package_name = f"ava-{version}-linux-{package_architecture()}"
-    sections = (args.section,) if args.section else PACKAGE_SECTIONS
+    if args.section == "snapshots":
+        sections = SNAPSHOT_SECTIONS
+    else:
+        sections = (args.section,) if args.section else PACKAGE_SECTIONS
     for section in sections:
         if section == "cleanup":
             run_process_cleanup_regressions(root, env)
+            check_publication_rollback(script, root, repo, env)
         elif section == "archive":
             # The real package smoke must preserve TMPDIR even when the
             # default-output checks run in a separate CTest workspace.
@@ -2562,14 +2585,31 @@ def run_package_tests(
             check_paths(args, workspace, repo, env, version, package_name)
         elif section == "inputs":
             check_inputs(script, root, repo, env, version)
-        elif section == "snapshots":
-            check_snapshots(script, root, repo, env, version, package_name)
+        elif section == "supplied-binary-swap":
+            check_supplied_binary_swap(script, root, env, version, package_name)
+        elif section in ("source-build-pinning", "strict-rejection"):
+            # The legacy aggregate runs both; neither may inherit the other's
+            # fake checkout, installed inputs or mutation markers.
+            source_root = root / section
+            source_root.mkdir(mode=0o700)
+            check_source_build(
+                script, source_root, repo, env, version, package_name,
+                require_release_qualified=section == "strict-rejection",
+            )
+        elif section == "output-identity":
             check_output_identity(script, root, env, version)
-        elif section == "publication":
+        elif section in ("publication", "no-clobber"):
+            # Standalone publication keeps its full coverage; in the default
+            # and CTest runs, cleanup already exercises both rollback cases.
+            if section == "publication":
+                check_publication_rollback(script, root, repo, env)
             check_publication(script, root, repo, env)
         else:
             raise ValueError(f"unknown package test section: {section}")
-        print(f"Linux package {section} checks passed")
+        if args.section != "snapshots":
+            print(f"Linux package {section} checks passed")
+    if args.section == "snapshots":
+        print("Linux package snapshots checks passed")
     return 0
 
 
@@ -2639,7 +2679,11 @@ def main() -> int:
     parser.add_argument("--fake-provider", type=pathlib.Path, required=True)
     parser.add_argument("--repo", type=pathlib.Path, required=True)
     parser.add_argument("--build-dir", type=pathlib.Path, required=True)
-    parser.add_argument("--section", choices=PACKAGE_SECTIONS, help="run one isolated section (default: all)")
+    parser.add_argument(
+        "--section",
+        choices=(*PACKAGE_SECTIONS, "snapshots", "publication"),
+        help="run one isolated section, or the 'snapshots' or 'publication' aggregate (default: all)",
+    )
     parser.add_argument("--signal-cleanup-regression-child", action="store_true")
     parser.add_argument("--signal-cleanup-fixture", type=pathlib.Path)
     parser.add_argument("--signal-cleanup-descendant-ready", type=pathlib.Path)

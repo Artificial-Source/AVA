@@ -107,7 +107,7 @@ scripts/run-tests.sh --build-dir build-release -R '^ava_release\.package_linux$'
 scripts/package-linux.sh --require-release-qualified --output-dir /absolute/path/outside/AVA
 ```
 
-Selecting `ava_release.package_linux` automatically includes the archive, path, input, snapshot, and cleanup checks. CTest can run those five checks in parallel before the final publication checks, each in a private workspace. The package checks exit 77 in libcwd-enabled builds (including `dev`); use a Release build to exercise them.
+Selecting `ava_release.package_linux` automatically includes archive, path, input, snapshot and cleanup checks before final publication. Selecting `ava_release.package_linux.snapshots` includes the supplied-binary replacement, build-output replacement, strict rejection and output-directory identity checks. Each has a private workspace, so the first three can run in parallel. The package checks exit 77 in libcwd-enabled builds (including `dev`); use a Release build to exercise them.
 
 `ava_release.package_timeout_cleanup` exercises CTest's SIGTERM/grace timeout path and verifies owned-process/workspace cleanup. `ava_release.install_component` still checks the complete installed-file allowlist in libcwd builds, skipping only the installed-binary version probe; non-libcwd builds compare installed and build-tree versions.
 

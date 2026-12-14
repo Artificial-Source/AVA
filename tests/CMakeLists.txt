@@ -1423,11 +1423,18 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/inspect-linux-artifact.py $<TARGET_FILE:ava>)
       set_tests_properties(ava_release.artifact_inspection PROPERTIES TIMEOUT 60)
     endif()
-    # The exact package_linux selector must still run every check. CTest
-    # schedules the independent prerequisites together before publication.
-    foreach(_section IN ITEMS cleanup archive paths inputs snapshots publication)
-      if(_section STREQUAL "publication")
+    # Keep both exact selectors comprehensive. The four snapshot races own
+    # separate workspaces; only the short output-identity check waits for the
+    # other snapshot cases, and publication joins the complete package set.
+    set(_snapshot_sections supplied-binary-swap source-build-pinning strict-rejection)
+    foreach(_section IN ITEMS cleanup archive paths inputs ${_snapshot_sections} output-identity no-clobber)
+      if(_section STREQUAL "no-clobber")
         set(_package_test ava_release.package_linux)
+      elseif(_section STREQUAL "output-identity")
+        set(_package_test ava_release.package_linux.snapshots)
+      elseif(_section IN_LIST _snapshot_sections)
+        string(REPLACE "-" "_" _suffix "${_section}")
+        set(_package_test ava_release.package_linux.snapshots.${_suffix})
       else()
         set(_package_test ava_release.package_linux.${_section})
       endif()
@@ -1440,10 +1447,15 @@ if(Python3_Interpreter_FOUND)
       set_tests_properties(${_package_test} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240
         TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 10
         LABELS "release;package;process-heavy;offline;python" ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
-      if(_section STREQUAL "publication")
+      if(_section STREQUAL "no-clobber")
         set_property(TEST ${_package_test} PROPERTY FIXTURES_REQUIRED ava_package_checks)
+      elseif(_section IN_LIST _snapshot_sections)
+        set_property(TEST ${_package_test} PROPERTY FIXTURES_SETUP ava_package_snapshots)
       else()
         set_property(TEST ${_package_test} PROPERTY FIXTURES_SETUP ava_package_checks)
+        if(_section STREQUAL "output-identity")
+          set_property(TEST ${_package_test} PROPERTY FIXTURES_REQUIRED ava_package_snapshots)
+        endif()
       endif()
     endforeach()
     add_test(NAME ava_release.package_timeout_cleanup
