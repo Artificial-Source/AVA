@@ -65,7 +65,8 @@ def scenario_transcript_search(ctx: SmokeContext) -> None:
     ctx.launch_ava(session, workspace=ctx.active_workspace, command=command, width=110, height=30)
     wait_for(ctx.tmux, session, r"Type a message|live session", "transcript-search initial frame")
 
-    send_literal(ctx.tmux, session, "UNICODE-Ä transcript seed")
+    seed_text = "UNICODE-Ä transcript seed"
+    send_literal(ctx.tmux, session, seed_text)
     send_keys(ctx.tmux, session, "Enter")
     _wait_for_normal_turn_request_count(provider, 1, "transcript-search provider request")
     paused = wait_for(ctx.tmux, session, r"stream line 029", "transcript-search paused active stream")
@@ -82,21 +83,61 @@ def scenario_transcript_search(ctx: SmokeContext) -> None:
     selected_before = _modal_selected_row(active_search)
     if "assistant" not in selected_before:
         raise RuntimeError(f"transcript search did not initially select the newest chronological item\nscreen:\n{active_search}")
+    selected_user_row = f"›   user  › {seed_text}"
+    title = "Transcript search  2 items"
+    modal_body = [
+        "filter  Literal query (empty lists all)█",
+        selected_user_row,
+        "assistant  stream line 000",
+        "↑↓ navigate · Enter select · type filter · Esc close",
+    ]
+
+    def wait_for_selected_search_frame(
+        width: int, height: int, label: str, *, title_column: int | None = None
+    ) -> str:
+        positioned_title = None if title_column is None else " " * title_column + title
+
+        def complete(screen: str) -> bool:
+            lines = screen.split("\n")
+            # tmux can resize the grid before AVA has repainted the composer
+            # or populated the rows below the modal title.
+            if (
+                len(lines) != height or any(len(line) > width for line in lines)
+                or lines[-2] != "│  Type a message..."
+                or not lines[-1].startswith("│  AVA TUI Fake · agent none · ctx ")
+            ):
+                return False
+            for index, line in enumerate(lines[:-2]):
+                if line.strip() == title:
+                    return (
+                        (positioned_title is None or line == positioned_title)
+                        and [row.strip() for row in lines[index + 1 : index + 5]] == modal_body
+                    )
+            return False
+
+        column_hint = "" if title_column is None else f", title column {title_column}"
+        return wait_for_screen_state(
+            ctx.tmux, session, complete,
+            f"{label}; expected complete {width}x{height} frame with {selected_user_row!r}{column_hint}",
+        )
+
     send_keys(ctx.tmux, session, "Up")
-    navigated = wait_for_screen_state(
-        ctx.tmux,
-        session,
-        lambda screen: _modal_selected_row(screen) not in ("", selected_before),
-        "active transcript search result navigation",
-    )
-    if "user" not in _modal_selected_row(navigated):
-        raise RuntimeError(f"transcript search Up did not select the prior chronological item\nscreen:\n{navigated}")
-    tmux(ctx.tmux, "resize-window", "-t", session, "-x", "96", "-y", "26")
-    resized = wait_for(ctx.tmux, session, r"Transcript search.*2 items", "active transcript search resize refresh")
-    if not _modal_selected_row(resized):
-        raise RuntimeError(f"resize lost transcript search selection\nscreen:\n{resized}")
-    tmux(ctx.tmux, "resize-window", "-t", session, "-x", "110", "-y", "30")
-    wait_for(ctx.tmux, session, r"Transcript search.*2 items", "active transcript search resize-back refresh")
+    navigated = wait_for_selected_search_frame(110, 30, "active transcript search result navigation")
+    initial_title_column = next(line.index(title) for line in navigated.splitlines() if line.strip() == title)
+    target = f"={session}:"
+    for width, height, label in (
+        (96, 26, "active transcript search resize refresh"),
+        (110, 30, "active transcript search resize-back refresh"),
+    ):
+        dimensions = tmux(
+            ctx.tmux, "resize-window", "-t", target, "-x", str(width), "-y", str(height),
+            ";", "display-message", "-p", "-t", target, "#{pane_width},#{pane_height}",
+        ).stdout.strip()
+        if dimensions != f"{width},{height}":
+            raise RuntimeError(f"{label} dimensions were {dimensions}, expected {width},{height}")
+        # tmux can change its grid size while still showing the old dialog
+        # position. The same two-result dialog recenters when AVA redraws.
+        wait_for_selected_search_frame(width, height, label, title_column=initial_title_column + (width - 110) // 2)
     send_keys(ctx.tmux, session, "Escape")
     restored = wait_for_screen_state(
         ctx.tmux,
