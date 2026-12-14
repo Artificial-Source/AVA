@@ -3,12 +3,9 @@
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
-import subprocess
-import sys
-import tempfile
-import unittest
+
+from verifier_test_support import VerifierTestCase, run_tests
 
 SECRET = "canary-secret-body-content"
 
@@ -38,34 +35,20 @@ SKIP_CASE = (
 CONTROL_CASE = '<testcase name="suite.ctl\x7fend" time="0.1" status="run"/>\n'
 
 
-class SummarizeTestResultsTests(unittest.TestCase):
-    script: Path
-
-    def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary_directory.name)
-
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
+class SummarizeTestResultsTests(VerifierTestCase):
+    def command(self, *options: str) -> list[str]:
+        # The summarizer takes individual XML files, not a repository root.
+        return [str(self.script), *options]
 
     def write(self, name: str, content: str) -> Path:
         path = self.root / name
         path.write_text(content, encoding="utf-8")
         return path
 
-    def run_summary(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, str(self.script), *arguments],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
     def test_passed_summary_counts_and_slowest(self) -> None:
         path = self.write("pass.xml", junit_document(PASS_CASE, SLOW_CASE))
 
-        result = self.run_summary(str(path))
+        result = self.run_cli(str(path))
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("2 total, 2 passed, 0 failed, 0 skipped", result.stdout)
@@ -76,7 +59,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_failed_and_skipped_counts_without_failing_normal_summary(self) -> None:
         path = self.write("mixed.xml", junit_document(PASS_CASE, FAIL_CASE, SKIP_CASE))
 
-        result = self.run_summary(str(path))
+        result = self.run_checker(str(path))
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("3 total, 1 passed, 1 failed, 1 skipped", result.stdout)
@@ -84,7 +67,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_summary_never_prints_output_or_failure_bodies(self) -> None:
         path = self.write("private.xml", junit_document(FAIL_CASE))
 
-        result = self.run_summary(str(path), "--require", "suite.fail")
+        result = self.run_cli(str(path), "--require", "suite.fail")
 
         self.assertEqual(result.returncode, 1)
         self.assertNotIn(SECRET, result.stdout)
@@ -96,7 +79,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
             with self.subTest(message=message):
                 case = f'<testcase name="suite.missing" status="notrun"><skipped message="{message}"/></testcase>'
                 path = self.write("not-run.xml", junit_document(case))
-                result = self.run_summary(str(path))
+                result = self.run_checker(str(path))
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("1 failed, 0 skipped", result.stdout)
                 self.assertIn("test could not run: suite.missing", result.stderr)
@@ -104,7 +87,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_names_are_escaped(self) -> None:
         path = self.write("control.xml", junit_document(CONTROL_CASE))
 
-        result = self.run_summary(str(path))
+        result = self.run_checker(str(path))
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("\x7f", result.stdout)
@@ -113,7 +96,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_empty_file_fails(self) -> None:
         path = self.write("empty.xml", junit_document())
 
-        result = self.run_summary(str(path))
+        result = self.run_checker(str(path))
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("empty JUnit XML", result.stderr)
@@ -121,13 +104,13 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_malformed_file_fails(self) -> None:
         path = self.write("malformed.xml", "<testsuite><testcase")
 
-        result = self.run_summary(str(path))
+        result = self.run_cli(str(path))
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("malformed JUnit XML", result.stderr)
 
     def test_missing_file_fails(self) -> None:
-        result = self.run_summary(str(self.root / "absent.xml"))
+        result = self.run_checker(str(self.root / "absent.xml"))
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("missing JUnit XML file", result.stderr)
@@ -135,7 +118,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_strict_gate_accepts_required_passes(self) -> None:
         path = self.write("gate.xml", junit_document(PASS_CASE, SLOW_CASE))
 
-        result = self.run_summary(
+        result = self.run_cli(
             str(path),
             "--require",
             "suite.pass",
@@ -151,7 +134,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_strict_gate_rejects_missing_required(self) -> None:
         path = self.write("gate.xml", junit_document(PASS_CASE))
 
-        result = self.run_summary(str(path), "--require", "suite.absent")
+        result = self.run_checker(str(path), "--require", "suite.absent")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("required test did not execute: suite.absent", result.stderr)
@@ -159,7 +142,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_strict_gate_rejects_skipped_required(self) -> None:
         path = self.write("gate.xml", junit_document(SKIP_CASE))
 
-        result = self.run_summary(str(path), "--require", "suite.skip")
+        result = self.run_checker(str(path), "--require", "suite.skip")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("required test was skipped: suite.skip", result.stderr)
@@ -167,7 +150,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_strict_gate_rejects_count_mismatch(self) -> None:
         path = self.write("gate.xml", junit_document(PASS_CASE))
 
-        result = self.run_summary(str(path), "--require-count", "2")
+        result = self.run_checker(str(path), "--require-count", "2")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("expected exactly 2 test case(s), found 1", result.stderr)
@@ -175,7 +158,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_strict_gate_rejects_unexpected_skip(self) -> None:
         path = self.write("gate.xml", junit_document(PASS_CASE, SKIP_CASE))
 
-        result = self.run_summary(str(path), "--require-no-skips")
+        result = self.run_checker(str(path), "--require-no-skips")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("skipped but skips are forbidden", result.stderr)
@@ -183,7 +166,7 @@ class SummarizeTestResultsTests(unittest.TestCase):
     def test_strict_gate_rejects_failed_tests(self) -> None:
         path = self.write("gate.xml", junit_document(PASS_CASE, FAIL_CASE))
 
-        result = self.run_summary(str(path), "--require", "suite.pass")
+        result = self.run_checker(str(path), "--require", "suite.pass")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("test failed under a strict gate: suite.fail", result.stderr)
@@ -192,21 +175,11 @@ class SummarizeTestResultsTests(unittest.TestCase):
         first = self.write("first.xml", junit_document(PASS_CASE))
         second = self.write("second.xml", junit_document(SLOW_CASE))
 
-        result = self.run_summary(str(first), str(second), "--require-count", "2")
+        result = self.run_checker(str(first), str(second), "--require-count", "2")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("elapsed suite time: 7.00s", result.stdout)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--script", required=True, type=Path)
-    args = parser.parse_args()
-    SummarizeTestResultsTests.script = args.script.resolve()
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(SummarizeTestResultsTests)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(run_tests(SummarizeTestResultsTests))

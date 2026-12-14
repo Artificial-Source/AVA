@@ -35,17 +35,20 @@ class VerifierTestCase(unittest.TestCase):
         self.root = Path(directory.name) / "repo"
         self.root.mkdir()
 
+    def command(self, *options: str) -> list[str]:
+        return [str(self.script), str(self.root), *options]
+
     def run_cli(self, *options: str) -> subprocess.CompletedProcess[str]:
         # Exercise the actual script entry, process status and streams for both
         # success and rejection. Rule-specific cases call the same main below.
         return subprocess.run(
-            [sys.executable, str(self.script), str(self.root), *options],
+            [sys.executable, *self.command(*options)],
             check=False, capture_output=True, text=True, timeout=10,
         )
 
     def run_checker(self, *options: str) -> CheckerOutput:
         stdout, stderr = StringIO(), StringIO()
-        argv = [str(self.script), str(self.root), *options]
+        argv = self.command(*options)
         with patch.object(sys, "argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
             status = self.entry_point()
         return CheckerOutput(status, stdout.getvalue(), stderr.getvalue())
