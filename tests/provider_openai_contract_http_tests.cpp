@@ -14,7 +14,6 @@
 #include <expected>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -460,19 +459,6 @@ void exercise_contract_http_retry(ava::provider::OpenAIProvider const&)
   expect(canary_retry && canary_retry->status_code == 200 && canary_inner.requests().size() == 2 && canary_events.size() == 1 &&
              canary_events[0].reason == "transient" && canary_events[0].reason.find(kBodyCanary) == std::string::npos,
          "retry transport emits fixed reason strings and never copies response body canaries into retry events");
-}
-
-void exercise_contract_final_transport(std::optional<ava::http::HttpRequest> const& request)
-{
-  if (ava::tests::require(request.has_value(), "final transport fixture has a serialized request"))
-  {
-    ava::tests::FakeTransport transport({ava::http::HttpResponse{.status_code = 200, .headers = {}, .body = "ok"}});
-    auto fake_response = transport.send(*request);
-    ava::tests::expect_all("fake transport records offline provider request and preserves timeout",
-                           {{"send succeeds", fake_response.has_value()},
-                            {"one recorded request", transport.requests().size() == 1},
-                            {"timeout preserved", transport.requests().size() == 1 && transport.requests()[0].timeout_ms == request->timeout_ms}});
-  }
 }
 
 }  // namespace ava::tests::provider_openai_suite

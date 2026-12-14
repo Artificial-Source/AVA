@@ -20,6 +20,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace {
 
@@ -113,9 +114,8 @@ ava::tui::SelectListView one_row_view(std::string title, std::string value, std:
 
 // Locate a visible row in one rendered frame, then return its one-based mouse
 // coordinate. This is a bounded text search on the test thread, not event polling.
-std::optional<ava::tui::InputEvent> click_on_label(FeatureOwnerFixture& fixture, std::string_view label)
+std::optional<ava::tui::InputEvent> click_on_label(std::vector<std::string> const& frame, std::string_view label)
 {
-  auto const frame = ava::tui::render_composer(fixture.presentation().screen());
   for (std::size_t row = 0; row < frame.size(); ++row)
   {
     auto const line = strip_sgr(frame[row]);
@@ -281,8 +281,9 @@ void test_selector_mouse_respects_settings_and_disabled_rows()
   for (auto const kind : {ActiveSelectList::Settings, ActiveSelectList::Model})
   {
     fixture.selectors().open(kind, selector_view());
-    auto const enabled_click = click_on_label(fixture, "OWNER-SECOND");
-    auto const disabled_click = click_on_label(fixture, "OWNER-DISABLED");
+    auto const frame = ava::tui::render_composer(fixture.presentation().screen());
+    auto const enabled_click = click_on_label(frame, "OWNER-SECOND");
+    auto const disabled_click = click_on_label(frame, "OWNER-DISABLED");
     if (!ava::tests::require(enabled_click.has_value() && disabled_click.has_value(), "selector fixture renders both target rows"))
       return;
     auto const enabled = fixture.input().classify({.event = *enabled_click, .text = {}});

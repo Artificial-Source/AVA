@@ -34,6 +34,8 @@ file(MAKE_DIRECTORY "${WORKSPACE}" "${TEST_ROOT}/home" "${TEST_ROOT}/config" "${
 ava_cli_isolated_env(AVA_CLI_ENV "${TEST_ROOT}")
 file(WRITE "${INPUT_FILE}"
      "{\"id\":\"proto\",\"type\":\"get_protocol\",\"protocol_version\":1}\n"
+     "{\"id\":\"validate\",\"type\":\"validate_session\"}\n"
+     "{\"id\":\"stats\",\"type\":\"get_session_stats\"}\n"
      "{\"id\":\"cancel\",\"type\":\"cancel\"}\n"
      "{\"id\":\"state\",\"type\":\"get_state\"}\n")
 
@@ -54,6 +56,12 @@ endif()
 
 ava_rpc_expect_in_line("${AVA_OUTPUT}" "proto" success "true")
 ava_rpc_expect_in_line("${AVA_OUTPUT}" "proto" result.protocol_version "1")
+ava_rpc_expect_in_line("${AVA_OUTPUT}" "validate" success "true")
+ava_rpc_expect_in_line("${AVA_OUTPUT}" "validate" result.ok "true")
+ava_rpc_expect_in_line("${AVA_OUTPUT}" "validate" result.error_count "0")
+ava_rpc_expect_in_line("${AVA_OUTPUT}" "validate" result.issues "[]")
+ava_rpc_expect_in_line("${AVA_OUTPUT}" "stats" success "true")
+ava_rpc_expect_in_line("${AVA_OUTPUT}" "stats" result.entry_count "1")
 ava_cli_event_line(EVENT "${AVA_OUTPUT}" "cancel_requested")
 ava_cli_expect_json("${EVENT}" payload.active_run "false")
 ava_rpc_expect_in_line("${AVA_OUTPUT}" "cancel" success "true")

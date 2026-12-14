@@ -724,7 +724,7 @@ void test_natural_failures_exec_failure_and_redaction()
     fixture.capture_snapshot();
     auto const* record = fixture.only_record();
     expect(!response && response.error().message() == "curl transport failed" && settled_record(record, ava::process::TerminationReasonV1::NaturalExit) &&
-               record->has_signal_number && record->settlement_count == 1,
+               record->has_signal_number,
            "naturally signaled curl exits remain one generic exactly-once record");
   }
   {

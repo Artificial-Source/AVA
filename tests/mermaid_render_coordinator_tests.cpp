@@ -255,11 +255,9 @@ void test_display_settings_mermaid_schema_and_preservation()
              render_configuration.epoch == 17 && render_configuration.enabled && render_configuration.argv == enabled->mermaid.argv,
          "enabled Mermaid settings expose a validated absolute argv through load, watch, and coordinator configuration seams");
 
-  auto const last_good = enabled ? enabled->mermaid : ava::app::MermaidDisplaySettings{};
   ava::tests::write_test_file(display, R"({"mermaid":{"enabled":true}})");
   auto invalid_reload = ava::app::load_tui_display_settings(paths);
-  expect(!invalid_reload && last_good.enabled && last_good.argv.size() == 2,
-         "an invalid display reload fails without mutating the caller-owned last known-good Mermaid settings");
+  expect(!invalid_reload, "display reload rejects enabled Mermaid settings without a helper argv");
 
   std::vector<std::string> too_many(33, "x");
   too_many.front() = "/helper";

@@ -29,9 +29,7 @@ wrap lands.
 
 from __future__ import annotations
 
-import ast
 import pathlib
-import re
 import sys
 import types
 import unittest
@@ -234,48 +232,6 @@ class SidebarDrawerReflowWaitTests(unittest.TestCase):
         self.assertIn("screen did not change", str(raised.exception))
         self.assertGreaterEqual(clock.now, 8.0)
 
-    def test_scenario_reflow_site_uses_the_dimension_anchored_wait(self) -> None:
-        source = pathlib.Path(main_startup_trust_keybinds.__file__).read_text(encoding="utf-8")
-        # The 160x12 resize is followed directly by the helper wait and the
-        # retained explicit frame assertion (interleaved comments allowed).
-        site = re.search(
-            r'^    tmux\(tmux_exe, "resize-window", "-t", session, "-x", "160", "-y", "12"\)\n'
-            r"(?:    #[^\n]*\n)*"
-            r'    reflowed_drawer = _wait_for_drawer_reflow\(tmux_exe, session, 160, 12, "open sidebar drawer 160x12 reflow"\)\n'
-            r'    _assert_drawer_frame\(reflowed_drawer, 160, 12, "reflowed short-wide sidebar drawer"\)$',
-            source,
-            re.MULTILINE,
-        )
-        self.assertIsNotNone(site, "160x12 drawer reflow site does not use _wait_for_drawer_reflow")
-        # The invalid text-change wait is gone from this site; other
-        # wait_for_screen_change sites stay out of scope.
-        self.assertIsNone(
-            re.search(r"wait_for_screen_change\([^)]*open sidebar drawer 160x12 reflow", source),
-            "160x12 drawer reflow still waits for a trimmed-text change",
-        )
-        # AST cross-check: exactly one helper call at the target geometry, and
-        # the helper predicate reuses the shared frame conditions.
-        tree = ast.parse(source)
-        helper_calls = [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "_wait_for_drawer_reflow"
-        ]
-        self.assertEqual(len(helper_calls), 1)
-        constants = [arg.value for arg in helper_calls[0].args if isinstance(arg, ast.Constant)]
-        self.assertIn(160, constants)
-        self.assertIn(12, constants)
-        helper_def = next(
-            node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_wait_for_drawer_reflow"
-        )
-        predicate_reuses_conditions = any(
-            isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_assert_drawer_frame"
-            for node in ast.walk(helper_def)
-        )
-        self.assertTrue(predicate_reuses_conditions, "_wait_for_drawer_reflow must reuse _assert_drawer_frame")
-
 
 class ContextFreshnessSectionNormalizerTests(unittest.TestCase):
     """Exercise the real ``_normalize_context_section`` against wrap-split rows."""
@@ -349,33 +305,6 @@ class ContextFreshnessSectionNormalizerTests(unittest.TestCase):
         )
         section = main_startup_trust_keybinds._normalize_context_section(screen)
         self.assertIn("loaded_bytes=19  status=current current_bytes=19", section)
-
-    def test_scenario_call_site_uses_the_normalizer(self) -> None:
-        source = pathlib.Path(main_startup_trust_keybinds.__file__).read_text(encoding="utf-8")
-        assignment = re.search(
-            r"^    context_freshness_section = _normalize_context_section\(context_freshness\)\s*$",
-            source,
-            re.MULTILINE,
-        )
-        self.assertIsNotNone(assignment, "/context freshness section does not use _normalize_context_section")
-        self.assertNotIn(
-            'context_freshness_section = context_freshness.rsplit("Context freshness:", 1)[-1]',
-            source,
-            "raw rsplit section survived at the /context call site",
-        )
-        # All six required-field tokens and both forbidden tokens are still
-        # asserted against the normalized section.
-        for token in (
-            "prompt=builtin",
-            "context_sources=1",
-            "loaded_bytes=19",
-            "status=current",
-            "project_resources=skipped",
-            "system_prompt_sources=0",
-            "trust-smoke",
-            "APPEND_SYSTEM",
-        ):
-            self.assertRegex(source, rf'"{re.escape(token)}" (?:not )?in context_freshness_section')
 
 
 if __name__ == "__main__":

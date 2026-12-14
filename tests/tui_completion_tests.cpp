@@ -68,40 +68,20 @@ void run_tui_completion_tests()
                                                                                                    .append_space = false}}}};
   auto const labelled_matches = ava::tui::filter_slash_commands("/models sol", labelled_argument_commands);
   auto const labelled_selection = ava::tui::slash_command_selection_text("/models sol", labelled_argument_commands, 0);
-  auto const labelled_palette = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                     //.provider = "openai",
-                                                                                     //.model = "gpt-5.5",
-                                                                                     .session_id = "session_test",
-                                                                                     .input = "/models sol",
-                                                                                     .status = "ready",
-                                                                                     .transcript = {},
-                                                                                     .slash_commands = labelled_argument_commands,
-                                                                                     .width = 80,
-                                                                                     .height = 12});
-  expect(labelled_matches.size() == 1 && labelled_matches.front().display_label == "GPT 5.5 Sol" && labelled_selection == "/models openai/gpt-5.5" &&
-             std::ranges::any_of(labelled_palette, [](std::string const& line) { return strip_sgr(line).find("GPT 5.5 Sol") != std::string::npos; }),
-         "F3 model completion labels are searchable and visible while canonical values are inserted");
+  expect(labelled_matches.size() == 1 && labelled_matches.front().display_label == "GPT 5.5 Sol" && labelled_selection == "/models openai/gpt-5.5",
+         "F3 model completion matches the display label but inserts the canonical value");
 
-  auto const premium_palette = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                    //.provider = "openai",
-                                                                                    //.model = "gpt-5.5",
-                                                                                    .session_id = "session_test",
-                                                                                    .input = "/models sol",
-                                                                                    .status = "ready",
-                                                                                    .transcript = {},
-                                                                                    .slash_commands = labelled_argument_commands,
-                                                                                    .width = 80,
-                                                                                    .height = 12});
-  auto const compact_palette = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                    //.provider = "openai",
-                                                                                    //.model = "gpt-5.5",
-                                                                                    .session_id = "session_test",
-                                                                                    .input = "/models sol",
-                                                                                    .status = "ready",
-                                                                                    .transcript = {},
-                                                                                    .slash_commands = labelled_argument_commands,
-                                                                                    .width = 40,
-                                                                                    .height = 12});
+  ava::tui::ComposerSnapshot labelled_snapshot{.mode = "build",
+                                               .session_id = "session_test",
+                                               .input = "/models sol",
+                                               .status = "ready",
+                                               .transcript = {},
+                                               .slash_commands = labelled_argument_commands,
+                                               .width = 80,
+                                               .height = 12};
+  auto const premium_palette = ava::tui::render_composer(labelled_snapshot);
+  labelled_snapshot.width = 40;
+  auto const compact_palette = ava::tui::render_composer(labelled_snapshot);
   expect(std::ranges::any_of(premium_palette,
                              [](std::string const& line) {
                                auto const visible = strip_sgr(line);
@@ -274,7 +254,7 @@ void run_tui_completion_tests()
          "tui slash palette supports Pi-style swapped numeric/name fuzzy argument queries");
   expect(ava::tui::slash_palette_visible("/models open", argument_slash_commands) &&
              ava::tui::slash_command_selection_text("/models open", argument_slash_commands, 0) == "/models openai/gpt-5.5",
-         "tui slash selection inserts explicit backend-provided argument completion text");
+         "tui slash palette stays visible and inserts the exact backend-provided completion without a trailing space");
   expect(ava::tui::slash_command_selection_text("/mcp inspect f", argument_slash_commands, 0) == "/mcp inspect fs",
          "tui argument completion preserves required previous arguments for nested command forms");
   auto const command_cursor_input = std::string("/models open");
@@ -313,9 +293,8 @@ void run_tui_completion_tests()
          "tui slash palette prioritizes argument value and description while suppressing the redundant category and the old [complete] hint");
   // append_space=false argument rows must not show a visual [complete] marker; bare /copy and /thinking exact-submit remain catalog-driven.
   auto const terminal_argument_matches = ava::tui::filter_slash_commands("/models open", argument_slash_commands);
-  expect(!terminal_argument_matches.empty() && terminal_argument_matches.front().argument_completion && terminal_argument_matches.front().hint.empty() &&
-             ava::tui::slash_command_selection_text("/models open", argument_slash_commands, 0) == "/models openai/gpt-5.5",
-         "argument completion rows omit [complete] while still inserting exact values without a forced trailing space");
+  expect(!terminal_argument_matches.empty() && terminal_argument_matches.front().argument_completion && terminal_argument_matches.front().hint.empty(),
+         "terminal argument completions omit the [complete] hint");
   std::vector<ava::tui::SlashCommandItem> const bare_exact_commands = {
       ava::tui::SlashCommandItem{
           .command = "/copy", .description = "Copy the latest AVA message, user turn, tool, or permission details", .category = "Session"},

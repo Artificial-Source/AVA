@@ -3,39 +3,17 @@
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
-import subprocess
-import sys
-import tempfile
-import unittest
+
+from verifier_test_support import VerifierTestCase, run_tests
 
 
-class MarkdownLinkVerifierTests(unittest.TestCase):
-    script: Path
-
-    def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary_directory.name) / "repo"
-        self.root.mkdir()
-
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
-
+class MarkdownLinkVerifierTests(VerifierTestCase):
     def write(self, relative: str, content: str = "") -> Path:
         path = self.root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         return path
-
-    def run_verifier(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, str(self.script), str(self.root), *arguments],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
 
     def test_source_tree_accepts_links_from_docs_back_to_root(self) -> None:
         self.write("README.md", "root\n")
@@ -45,7 +23,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "[fragment](#section) ![image](missing.png)\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_cli("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("source Markdown links: verified (2 files)", result.stdout)
@@ -53,7 +31,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
     def test_source_tree_reports_missing_target(self) -> None:
         self.write("README.md", "[missing](docs/missing.md)\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_cli("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("README.md: missing local link target: docs/missing.md", result.stderr)
@@ -61,7 +39,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
     def test_source_tree_rejects_decoded_escape(self) -> None:
         self.write("docs/guide.md", "[outside](%2e%2e/%2e%2e/outside.md)\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("docs/guide.md: link escapes source tree", result.stderr)
@@ -89,7 +67,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         for relative in excluded_markdown:
             self.write(relative, "[broken](missing.md)\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("verified (1 files)", result.stdout)
@@ -98,7 +76,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         self.write("README.md", "root\n")
         self.write(".plans/local-plan.md", "[broken](missing.md)\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("source Markdown links: verified (1 files)", result.stdout)
@@ -107,7 +85,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         self.write("README.md", "[encoded](docs/space%20name.md)\n")
         self.write("docs/space name.md", "target\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -118,7 +96,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         )
         self.write("docs/guide.md", "# Part\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -129,7 +107,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         )
         self.write("docs/guide.md", "# Present\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn(
@@ -143,7 +121,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "[missing](https://github.com/Artificial-Source/AVA/blob/develop/docs/reference-code/missing.md)\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("missing local link target", result.stderr)
@@ -155,7 +133,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         )
         self.write("docs/space name.md", "guide\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -165,7 +143,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "[outside](https://github.com/Artificial-Source/AVA/blob/develop/%2e%2e/outside.md)\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("README.md: link escapes source tree", result.stderr)
@@ -176,14 +154,14 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "[external](https://github.com/Artificial-Source/AVA/blob/develop/docs/missing.md)\n",
         )
 
-        result = self.run_verifier()
+        result = self.run_checker()
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_reference_definition_reports_missing_local_target(self) -> None:
         self.write("README.md", "Read the [guide][guide].\n\n[guide]: docs/missing.md\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("README.md: missing local link target: docs/missing.md", result.stderr)
@@ -192,7 +170,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         self.write("README.md", "Read the [guide][].\n\n[guide]: docs/guide.md\n")
         self.write("docs/guide.md", "guide\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -205,14 +183,14 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         )
         self.write("docs/guide.md", "# Target\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_reference_usage_reports_missing_definition(self) -> None:
         self.write("README.md", "Read the [missing guide][not defined].\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn(
@@ -227,7 +205,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         )
         self.write("docs/guide.md", "guide\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -237,28 +215,28 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "Read the [website][site].\n\n[site]: https://example.test/missing\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_reference_style_image_is_ignored(self) -> None:
         self.write("README.md", "![optional image][logo]\n\n[logo]: missing.png\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_same_page_anchor_is_validated(self) -> None:
         self.write("README.md", "# Present section\n\n[valid](#present-section)\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_same_page_anchor_is_reported(self) -> None:
         self.write("README.md", "# Present section\n\n[missing](#absent-section)\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn(
@@ -270,7 +248,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         self.write("README.md", "[valid](docs/guide.md#present-section)\n")
         self.write("docs/guide.md", "# Present section\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -278,7 +256,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         self.write("README.md", "[missing](docs/guide.md#absent-section)\n")
         self.write("docs/guide.md", "# Present section\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn(
@@ -294,7 +272,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         )
         self.write("docs/guide.md", "# Repeat\n\n## Repeat\n\n### Repeat\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -310,7 +288,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "# Repeat\n\n## Repeat\n\n## Repeat-1\n\n### Repeat\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -324,7 +302,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "# Use **Bold**, [display](https://example.test), `Code` &amp; _Emphasis_!\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -335,7 +313,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "# Parse `<tag>` not <br>\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -343,7 +321,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         self.write("README.md", "[encoded](docs/guide.md#caf%C3%A9)\n")
         self.write("docs/guide.md", "# Café\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -353,7 +331,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "# Visible\n\n```markdown\n# Hidden\n```\n\n[hidden](#hidden)\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn(
@@ -367,7 +345,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             '`<a id="not-an-anchor"></a>`\n\n[broken](#not-an-anchor)\n',
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn(
@@ -382,7 +360,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "[broken](#also-not-an-anchor)\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn(
@@ -397,7 +375,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "[heading](#comment-heading) [anchor](#comment-anchor)\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("README.md#comment-heading", result.stderr)
@@ -411,7 +389,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "[id](#stable-id) [name](#legacy-name)\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -425,7 +403,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "[unclosed](#after-unclosed) [escaped](#after-escaped)\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -433,14 +411,14 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         self.write("README.md", "[data](data.json#missing)\n")
         self.write("data.json", "{}\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_external_fragment_is_not_validated(self) -> None:
         self.write("README.md", "[external](https://example.test/missing#fragment)\n")
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -448,7 +426,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         self.write("README.md", "[section](docs/guide.md#missing)\n")
         guide = self.write("docs/guide.md", "# Present\n")
 
-        failed = self.run_verifier()
+        failed = self.run_checker()
 
         self.assertEqual(failed.returncode, 1)
         self.assertIn(
@@ -457,7 +435,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         )
 
         guide.write_text("# Missing\n", encoding="utf-8")
-        passed = self.run_verifier()
+        passed = self.run_checker()
         self.assertEqual(passed.returncode, 0, passed.stderr)
 
     def test_fenced_examples_are_ignored(self) -> None:
@@ -468,7 +446,7 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
             "[missing]: missing-three.md\n~~~\n",
         )
 
-        result = self.run_verifier("--source-tree")
+        result = self.run_checker("--source-tree")
 
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -478,26 +456,17 @@ class MarkdownLinkVerifierTests(unittest.TestCase):
         # A source-tree exclusion must not alter the package check's traversal.
         self.write("node_modules/vendor/README.md", "[missing](absent.md)\n")
 
-        failed = self.run_verifier()
+        failed = self.run_cli()
 
         self.assertEqual(failed.returncode, 1)
         self.assertIn("staged Markdown link verification failed:", failed.stderr)
         self.assertIn("node_modules/vendor/README.md: missing local link target", failed.stderr)
 
         (self.root / "node_modules/vendor/absent.md").write_text("present\n", encoding="utf-8")
-        passed = self.run_verifier()
+        passed = self.run_cli()
         self.assertEqual(passed.returncode, 0, passed.stderr)
         self.assertIn("staged Markdown links: verified (4 files)", passed.stdout)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--script", required=True, type=Path)
-    arguments = parser.parse_args()
-    MarkdownLinkVerifierTests.script = arguments.script.resolve(strict=True)
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(MarkdownLinkVerifierTests)
-    return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_tests(MarkdownLinkVerifierTests))

@@ -21,6 +21,8 @@ import unittest
 from unittest import mock
 
 TESTS_DIR = pathlib.Path(__file__).resolve().parent
+CTEST = os.environ.get("AVA_TEST_CTEST", "ctest")
+CMAKE = os.environ.get("AVA_TEST_CMAKE", "cmake")
 REPO_ROOT = TESTS_DIR.parent
 HARNESS_PATH = TESTS_DIR / "backend_benchmark_test.py"
 SCRIPT_PATH = REPO_ROOT / "scripts" / "benchmark-backend.py"
@@ -105,7 +107,7 @@ def _run_live_group(names, check_isolation, seed, revisions, commits):
 
             with mock.patch.object(harness, "run_fixture_git", record_success):
                 roots = []
-                for _ in range(2):
+                for first in (True, False):
                     with self.live_plugin_comparison_documents() as documents:
                         roots.append(documents[2])
                         self.assertEqual(roots[-1].parent.parent, pathlib.Path("/tmp"))
@@ -118,63 +120,64 @@ def _run_live_group(names, check_isolation, seed, revisions, commits):
                                 self.assertTrue((worktree / path).exists(), path)
                             for omitted in ("apps", "docs"):
                                 self.assertFalse((worktree / omitted).exists(), omitted)
-                            with self.module._scope_index(worktree, "HEAD") as index:
-                                entries = self.module._scope_entries_from_index(
-                                    worktree, index, required_paths, ()
-                                )
-                            for entry in entries:
-                                path = worktree / entry["path"]
-                                mode = path.lstat().st_mode
-                                if entry["mode"] == "160000":
-                                    self.assertTrue(stat.S_ISDIR(mode), path)
-                                    continue
-                                self.assertIn(entry["mode"], ("100644", "100755"), path)
-                                self.assertTrue(stat.S_ISREG(mode), path)
-                                self.assertEqual(
-                                    bool(mode & stat.S_IXUSR), entry["mode"] == "100755", path
-                                )
-                                content = path.read_bytes()
-                                blob = b"blob " + str(len(content)).encode("ascii") + b"\0" + content
-                                self.assertEqual(hashlib.sha1(blob).hexdigest(), entry["object"], path)
+                            if first:
+                                # Read HEAD directly rather than building a
+                                # second disposable index for this assertion.
+                                tree = run_git(worktree, "ls-tree", "-r", "-z", "HEAD", "--", *required_paths)
+                                for entry in tree.rstrip("\0").split("\0"):
+                                    metadata, name = entry.split("\t", 1)
+                                    git_mode, _, object_id = metadata.split()
+                                    path = worktree / name
+                                    mode = path.lstat().st_mode
+                                    if git_mode == "160000":
+                                        self.assertTrue(stat.S_ISDIR(mode), path)
+                                        continue
+                                    self.assertIn(git_mode, ("100644", "100755"), path)
+                                    self.assertTrue(stat.S_ISREG(mode), path)
+                                    self.assertEqual(bool(mode & stat.S_IXUSR), git_mode == "100755", path)
+                                    content = path.read_bytes()
+                                    blob = b"blob " + str(len(content)).encode("ascii") + b"\0" + content
+                                    self.assertEqual(hashlib.sha1(blob).hexdigest(), object_id, path)
                         comparison = self.compare_with_live_provenance(*documents[:2])
                         self.assertEqual(comparison["status"], "measured")
 
-                        # Leave this dirty until cleanup: the next fixture must still
-                        # match committed bytes, and neither source nor seed may change.
-                        changed = documents[2] / source_path
-                        original = changed.read_bytes()
-                        changed.write_bytes(original + b"\nprivate fixture mutation\n")
-                        comparison = self.compare_with_live_provenance(*documents[:2])
-                        self.assertEqual(comparison["status"], "unsupported")
-                        self.assertIn("before.measured_checkout.current_dirty", comparison["mismatches"])
-                        self.assertIn(
-                            "before.runtime_reference.current_production_path_equality",
-                            comparison["mismatches"],
-                        )
-                        self.assertIn(
-                            "before.runtime_reference.current_production_paths_dirty",
-                            comparison["mismatches"],
-                        )
-                        self.assertEqual((REPO_ROOT / source_path).read_bytes(), source_original)
-                        self.assertEqual(
-                            self.module._git_blob_at_path(
-                                self._comparison_seed,
-                                documents[0]["provenance"]["measured_checkout"]["commit"],
-                                source_path,
-                            )[1],
-                            original,
-                        )
                         alternates = roots[-1].parent / "repository/.git/objects/info/alternates"
                         self.assertEqual(
                             alternates.read_text(encoding="utf-8").splitlines(),
                             [str(self._comparison_seed / ".git/objects")],
                         )
-                        # An equally destructive document edit must not leak into
-                        # the next comparison's recorded commit identities.
-                        provenance = documents[0]["provenance"]
-                        provenance["family_sources"]["plugin"]["entries"].clear()
-                        provenance["shared_process_source"]["entries"].clear()
-                        provenance["family_authorities"]["authorities"].clear()
+                        changed = documents[2] / source_path
+                        if first:
+                            # Leave this dirty until cleanup. The second fixture
+                            # must pass independent live qualification unchanged.
+                            original = changed.read_bytes()
+                            changed.write_bytes(original + b"\nprivate fixture mutation\n")
+                            comparison = self.compare_with_live_provenance(*documents[:2])
+                            self.assertEqual(comparison["status"], "unsupported")
+                            self.assertEqual(comparison["reason_code"], "comparison_provenance_required")
+                            for mismatch in (
+                                "before.measured_checkout.current_dirty",
+                                "before.runtime_reference.current_production_path_equality",
+                                "before.runtime_reference.current_production_paths_dirty",
+                            ):
+                                self.assertIn(mismatch, comparison["mismatches"])
+                            self.assertEqual((REPO_ROOT / source_path).read_bytes(), source_original)
+                            self.assertEqual(
+                                self.module._git_blob_at_path(
+                                    self._comparison_seed,
+                                    documents[0]["provenance"]["measured_checkout"]["commit"],
+                                    source_path,
+                                )[1],
+                                original,
+                            )
+                            # These edits must not leak into the second
+                            # comparison's recorded commit identities either.
+                            provenance = documents[0]["provenance"]
+                            provenance["family_sources"]["plugin"]["entries"].clear()
+                            provenance["shared_process_source"]["entries"].clear()
+                            provenance["family_authorities"]["authorities"].clear()
+                        else:
+                            self.assertEqual(changed.read_bytes(), original)
                     self.assertFalse(roots[-1].exists())
                     self.assertFalse(roots[-1].parent.exists())
 
@@ -239,8 +242,9 @@ def live_git_suite() -> unittest.TestSuite:
         def test_live_comparisons(self) -> None:
             seed = self.comparison_fixture_seed(REPO_ROOT)
             revisions = harness.live_comparison_revisions(REPO_ROOT)
-            for revision in (harness.LIVE_BEFORE_COMMIT, harness.LIVE_AFTER_COMMIT):
-                self._comparison_commit_json(revision)
+            with mock.patch.dict(os.environ, harness.fixture_git_environment(), clear=True):
+                for revision in (harness.LIVE_BEFORE_COMMIT, harness.LIVE_AFTER_COMMIT):
+                    self._comparison_commit_json(revision)
             loader = harness.BenchmarkTestLoader(True)
             loader.live_git_tests = True
             names = loader.getTestCaseNames(harness.BenchmarkHarnessTests)
@@ -393,7 +397,7 @@ class BenchmarkDriverTests(unittest.TestCase):
         if build is None:
             self.skipTest("effective registration checks require AVA_TEST_BUILD_DIR")
         completed = subprocess.run(
-            ["ctest", "--test-dir", build, "--show-only=json-v1"],
+            [CTEST, "--test-dir", build, "--show-only=json-v1"],
             check=True, capture_output=True, text=True, timeout=test_timeout(15),
         )
         tests = {
@@ -408,6 +412,10 @@ class BenchmarkDriverTests(unittest.TestCase):
         for name, properties in tests.items():
             self.assertNotIn("ava_process_load", properties.get("RESOURCE_LOCK", []), name)
             self.assertNotIn("RUN_SERIAL", properties, name)
+            # Even a small explicit priority can override a faster measured time.
+            self.assertNotIn("COST", properties, name)
+            if name.startswith("ava_tests."):
+                self.assertEqual(properties["SKIP_RETURN_CODE"], 77, name)
 
         for name in ("ava_benchmark.harness_self_test", "ava_benchmark.process_harness_self_test", "ava_tests.benchmark_driver"):
             properties = tests[name]
@@ -418,14 +426,9 @@ class BenchmarkDriverTests(unittest.TestCase):
                 assert_default_processors(name)
         live = tests["ava_benchmark.live_git_self_test"]
         self.assertGreaterEqual(live["TIMEOUT"], 120)
-        self.assertNotIn("RUN_SERIAL", live)
-        assert_default_processors("ava_benchmark.live_git_self_test")
-        for name in ("ava_benchmark.smoke", "ava_benchmark.process_smoke"):
-            properties = tests[name]
-            self.assertNotIn("RUN_SERIAL", properties, name)
-            assert_default_processors(name)
-            self.assertEqual(properties["COST"], 20, name)
-            self.assertNotIn("RESOURCE_LOCK", properties, name)
+        for name in ("ava_benchmark.smoke", "ava_benchmark.process_smoke", "ava_benchmark.live_git_self_test",
+                     "ava_benchmark.process_harness_self_test"):
+            self.assertNotIn("RESOURCE_LOCK", tests[name], name)
 
         independent_process_suites = (
             "ava_tests.process_gate",
@@ -441,35 +444,61 @@ class BenchmarkDriverTests(unittest.TestCase):
             "ava_tests.acp",
             "ava_cli.headless_rpc_bash_process_cleanup",
         )
-        for name in independent_process_suites:
-            properties = tests[name]
-            assert_default_processors(name)
-            self.assertEqual(properties["COST"], 10, name)
-            self.assertNotIn("RESOURCE_LOCK", properties, name)
-            self.assertNotIn("RUN_SERIAL", properties, name)
-
-        parallel_runner = tests["ava_build.parallel_test_runner"]
-        assert_default_processors("ava_build.parallel_test_runner")
-        self.assertEqual(parallel_runner["COST"], 8)
-        self.assertNotIn("RESOURCE_LOCK", parallel_runner)
-
-        headless = tests["ava_cli.headless_parallel_read_search_tools"]
-        assert_default_processors("ava_cli.headless_parallel_read_search_tools")
-        self.assertEqual(headless["COST"], 5)
-
-        for name in ("ava_release.package_linux", "ava_release.package_timeout_cleanup"):
-            if name in tests:
-                properties = tests[name]
-                assert_default_processors(name)
-                self.assertNotIn("RESOURCE_LOCK", properties, name)
-                self.assertNotIn("RUN_SERIAL", properties, name)
-
-        for name in ("ava_tests.benchmark_driver", "ava_benchmark.process_harness_self_test", "ava_benchmark.live_git_self_test"):
+        for name in (*independent_process_suites, "ava_build.parallel_test_runner", "ava_tests.benchmark_driver"):
             assert_default_processors(name)
             self.assertNotIn("RESOURCE_LOCK", tests[name], name)
-        for name, properties in tests.items():
-            if name.startswith("ava_tests."):
-                self.assertEqual(properties["SKIP_RETURN_CODE"], 77, name)
+
+        assert_default_processors("ava_cli.headless_parallel_read_search_tools")
+        for name in ("ava_release.package_linux", "ava_release.package_timeout_cleanup"):
+            if name in tests:
+                assert_default_processors(name)
+                self.assertNotIn("RESOURCE_LOCK", tests[name], name)
+
+    def test_parallel_order_uses_latest_success_across_filtered_runs(self) -> None:
+        # Seed old measurements instead of sleeping or depending on filesystem speed.
+        # Only "changed" should get a new duration in the filtered run.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            history = root / "Testing/Temporary/CTestCostData.txt"
+            history.parent.mkdir(parents=True)
+            previous = (
+                "ava_tests.changed 100 99\nava_tests.held 4 20\nava_tests.skipped 1 40\n"
+                "ava_tests.failed 2 3\n---\nava_tests.failed\n"
+            )
+            history.write_text(previous, encoding="utf-8")
+            hook = root / "CTestCustom.cmake"
+            template = (TESTS_DIR / "test_cost_history.cmake").read_text(encoding="utf-8")
+            hook.write_text(template.replace("@CMAKE_COMMAND@", CMAKE), encoding="utf-8")
+            (root / "CTestTestfile.cmake").write_text(
+                'add_test(ava_tests.new /bin/true)\n'
+                'add_test(ava_tests.failed /bin/false)\n'
+                'add_test(ava_tests.changed /bin/true)\n'
+                'add_test(ava_tests.held /bin/true)\n'
+                'add_test(ava_tests.skipped /bin/sh -c "exit 77")\n'
+                'set_tests_properties(ava_tests.skipped PROPERTIES SKIP_RETURN_CODE 77)\n',
+                encoding="utf-8",
+            )
+
+            def starts(*args: str, failure: bool = False) -> list[str]:
+                result = subprocess.run(
+                    [CTEST, "--test-dir", temporary, "-j", "2", "--no-tests=error", *args],
+                    capture_output=True, text=True, timeout=test_timeout(15),
+                )
+                self.assertEqual(result.returncode != 0, failure, result.stdout + result.stderr)
+                return re.findall(r"Start\s+\d+: ava_tests\.(\w+)", result.stdout)
+
+            for listing in ("-N", "--show-only=json-v1"):
+                self.assertEqual(starts(listing), [])
+                self.assertEqual(history.read_text(encoding="utf-8"), previous)
+
+            # Configure an existing tree, then let plain CTest maintain its own file.
+            subprocess.run([CMAKE, "-P", str(hook)], check=True, timeout=test_timeout(15))
+            self.assertEqual(starts("-R", "failed|changed|skipped", failure=True), ["failed", "changed", "skipped"])
+            updated = history.read_text(encoding="utf-8")
+            self.assertIn("ava_tests.failed 0 3\n", updated)
+            # A configure-only reset would let successful runs accumulate again.
+            self.assertIn("ava_tests.changed 0 ", updated)
+            self.assertEqual(starts(failure=True), ["failed", "skipped", "held", "changed", "new"])
 
     def test_loader_groups_are_disjoint_and_complete(self) -> None:
         names = frozenset(discovered_method_names())
@@ -565,16 +594,21 @@ class BenchmarkDriverTests(unittest.TestCase):
         )
 
     def test_invalid_selectors_fail_nonzero(self) -> None:
-        for selector in (
+        completed = self.run_harness(
             "BenchmarkHarnessTests.test_does_not_exist",
             "NoSuchBenchmarkModule",
-            "BenchmarkHarnessTests.script",
-        ):
-            with self.subTest(selector=selector):
-                completed = self.run_harness(selector)
-                output = f"{completed.stderr}\n{completed.stdout}"
-                self.assertNotEqual(completed.returncode, 0, output)
-                self.assertIsNone(re.search(r"Ran 0 tests?\b", output))
+        )
+        self.assertNotEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(ran_count(completed), 2)
+        self.assertIn("ERROR: test_does_not_exist ", completed.stderr)
+        self.assertIn("ERROR: NoSuchBenchmarkModule ", completed.stderr)
+
+        # A real non-test attribute aborts discovery before unittest can run
+        # the other selectors, so exercise it in its own invocation.
+        completed = self.run_harness("BenchmarkHarnessTests.script")
+        output = f"{completed.stderr}\n{completed.stdout}"
+        self.assertNotEqual(completed.returncode, 0, output)
+        self.assertIsNone(re.search(r"Ran 0 tests?\b", output))
 
     def test_sanitize_strips_terminal_controls_and_bounds_output(self) -> None:
         payload = "\x1b[31msecret=value\x1b[0m\x07" + ("x" * 5000)
@@ -610,7 +644,7 @@ class BenchmarkDriverTests(unittest.TestCase):
             harness.run_fixture_git(pathlib.Path("/tmp"), "status", allow_file_protocol=True)
 
     def test_private_global_and_local_hooks_and_signing_are_not_executed(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="ava-bench-driver-hooks-") as temporary:
+        with harness.benchmark_temporary_directory() as temporary:
             root = pathlib.Path(temporary)
             markers = {
                 "global_pre_commit": root / "global-pre-commit.marker",
@@ -662,9 +696,12 @@ class BenchmarkDriverTests(unittest.TestCase):
                 harness.run_fixture_git(repository, "init")
                 write_canary(repository / ".git" / "hooks" / "pre-commit", markers["repo_hook"])
                 write_canary(repository / ".git" / "hooks" / "post-checkout", markers["local_post_checkout"])
-                harness.run_fixture_git(repository, "config", "core.hooksPath", str(local_hooks))
-                harness.run_fixture_git(repository, "config", "commit.gpgSign", "true")
-                harness.run_fixture_git(repository, "config", "gpg.program", str(gpg_program))
+                with (repository / ".git/config").open("a", encoding="utf-8") as config:
+                    config.write(
+                        f"[core]\n\thooksPath = {local_hooks}\n"
+                        "[commit]\n\tgpgSign = true\n"
+                        f"[gpg]\n\tprogram = {gpg_program}\n"
+                    )
                 (repository / "README").write_text("fixture\n", encoding="utf-8")
                 harness.run_fixture_git(repository, "add", "README")
                 harness.run_fixture_git(repository, "commit", "-m", "isolated")

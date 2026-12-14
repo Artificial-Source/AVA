@@ -23,6 +23,11 @@
 #include <string_view>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#ifdef __linux__
+#include <linux/magic.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
+#endif
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -231,10 +236,10 @@ struct IsolatedTerminalSuite
   TerminalCaseVerify verify;
 };
 
-constexpr std::array<std::string_view, 15> kKeyboardCases{
-    "escape_delay_default",   "escape_delay_configured", "kitty_reply",         "fallback_reply", "modify_other_keys_reply", "unrelated_input",
-    "startup_input_replay",   "split_utf8_replay",       "invalid_utf8",        "handoff_input",  "idempotent_stop",         "destructor_stop",
-    "scoped_timeout_nesting", "split_paste_replay",      "handoff_queue_order",
+constexpr std::array<std::string_view, 14> kKeyboardCases{
+    "escape_delay_default", "escape_delay_configured", "kitty_reply",        "fallback_reply",      "modify_other_keys_reply",
+    "unrelated_input",      "startup_input_replay",    "split_utf8_replay",  "invalid_utf8",        "handoff_input",
+    "destructor_stop",      "scoped_timeout_nesting",  "split_paste_replay", "handoff_queue_order",
 };
 constexpr std::array<std::string_view, 2> kMouseCases{"context_lifecycle", "handoff_lifecycle"};
 constexpr std::array<std::string_view, 5> kColorCases{"srgb_round_trip", "osc4_protocol", "mutable_palette", "xterm_indexed", "portable_pairs"};
@@ -458,6 +463,30 @@ void run_isolated_terminal_case(IsolatedTerminalSuite const& suite, std::string_
   }
 }
 
+// Only these single-suite invocations use small disposable inputs. Keep storage,
+// crash recovery, package, executable and aggregate tests on their normal paths.
+void select_fixture_tmpdir(std::string_view suite)
+{
+#ifdef __linux__
+  if (suite != "app_print" && suite != "app_rpc_queue" && suite != "app_interactive" && suite != "agent_loop_resilience")
+    return;
+  if (std::getenv("TMPDIR") || std::getenv("TMP") || std::getenv("TEMP") || std::getenv("TEMPDIR"))
+    return;
+
+  // The four suites together used less than 1 MiB. Leave headroom on small
+  // container mounts, and never treat a non-sticky shared directory as /tmp.
+  constexpr char scratch[] = "/dev/shm";
+  struct stat directory{};
+  struct statfs mount{};
+  if (::lstat(scratch, &directory) == 0 && S_ISDIR(directory.st_mode) && directory.st_uid == 0 && (directory.st_mode & S_ISVTX) != 0 &&
+      ::access(scratch, W_OK | X_OK) == 0 && ::statfs(scratch, &mount) == 0 && mount.f_type == TMPFS_MAGIC && mount.f_bsize > 0 && mount.f_ffree >= 4096 &&
+      mount.f_bavail > (16 * 1024 * 1024) / static_cast<unsigned long>(mount.f_bsize))
+    static_cast<void>(::setenv("TMPDIR", scratch, 0));
+#else
+  static_cast<void>(suite);
+#endif
+}
+
 struct OwnedTestFixtureGuard
 {
   // Create streams before initialization so setup can preload replies consumed by Context startup.
@@ -621,9 +650,13 @@ int main(int argc, char** argv)
   bool const unknown_case = argc == 3 && !selected_group && (!isolated_suite || !has_terminal_case(*isolated_suite, requested_case));
   bool const unknown_suite = argc == 2 && ordinary_suite == nullptr && isolated_suite == nullptr;
 
+  if (argc == 2 && ordinary_suite)
+    select_fixture_tmpdir(requested_suite);
+
   OwnedTestFixtureGuard owned_fixtures;
   bool const initialize_direct_terminal = argc == 2 && ordinary_suite != nullptr && is_direct_terminal_suite(ordinary_suite->name);
-  bool const initialize_isolated_terminal = argc == 3 && !unknown_case && isolated_suite != nullptr;
+  bool const pure_color_case = requested_suite == "terminal_color" && (requested_case == "srgb_round_trip" || requested_case == "osc4_protocol");
+  bool const initialize_isolated_terminal = argc == 3 && !unknown_case && isolated_suite != nullptr && !pure_color_case;
   try
   {
     if (initialize_direct_terminal)

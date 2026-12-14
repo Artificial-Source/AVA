@@ -6,6 +6,7 @@
 #include "ava/agent/subagent_coordinator.h"
 #include "ava/agent/subagent_inspector.h"
 #include "ava/agent/subagent_inspector_source.h"
+#include "ava/session/record.h"
 #include "ava/session/session_store.h"
 #include "ava/session/subagent_job_history.h"
 
@@ -816,22 +817,24 @@ void test_all_start_error_families_are_proven_unpublished()
                             .visible_after = coordinator->list("parent_running_cap").size(),
                             .rejected_worker_called = called};
        }},
-      {"identity collision exhaustion",
+      {"delivery identity collision exhaustion",
        [] {
          ava::agent::SubagentCoordinatorOptions options;
-         options.id_generator = [](std::string_view prefix) { return prefix == "job" ? "job_table" : "delivery_table"; };
+         options.id_generator = [next_job = 0](std::string_view prefix) mutable {
+           return prefix == "job" ? "job_table_" + std::to_string(++next_job) : std::string("delivery_table");
+         };
+         std::atomic<bool> called = false;
          auto coordinator = coordinator_with(std::move(options));
          static_cast<void>(complete_background(coordinator, "parent_collision_table", "child_collision_table_one", "one"));
          auto before = coordinator->list("parent_collision_table").size();
-         bool called = false;
          auto result = coordinator->start_background("parent_collision_table", {.child_session_id = "child_collision_table_two"}, [&](auto const&) {
-           called = true;
+           called.store(true, std::memory_order_release);
            return ava::agent::BackgroundJobCompletion{};
          });
          return Observation{.result = std::move(result),
                             .visible_before = before,
                             .visible_after = coordinator->list("parent_collision_table").size(),
-                            .rejected_worker_called = called};
+                            .rejected_worker_called = called.load(std::memory_order_acquire)};
        }},
       {"registry thread preflight",
        [] {
@@ -1405,7 +1408,7 @@ void test_live_inspection_path_free_refresh_failures()
                               {"raw corrupt record omitted", message.text.find("{this is not a session record}") == std::string::npos}});
   }
 
-  // Over-cap: append enough valid entries to exceed the inspector max_entries.
+  // Use non-message records so only the physical entry cap can reject the history.
   auto over_child = make_child_fixture("child_over_cap", "cap-seed");
   expect(static_cast<bool>(over_child), "over-cap fixture builds child");
   if (!over_child)
@@ -1421,17 +1424,32 @@ void test_live_inspection_path_free_refresh_failures()
   expect(over_first && (*over_first)->generation == 1, "over-cap fixture has an initial frame");
   if (!ava::tests::require(over_first.has_value(), "over-cap fixture publishes an initial inspection frame"))
     return;
-  for (std::size_t index = 0; index < ava::agent::kSubagentInspectorMaxEntries + 2; ++index)
+  auto const before_fingerprint = over_child->authority.content_fingerprint();
   {
-    auto entry = ava::session::SessionEntry{.id = "u_over_" + std::to_string(index),
-                                            .parent_id = "",
-                                            .type = ava::session::EntryType::UserMessage,
-                                            .timestamp = ava::session::now_timestamp(),
-                                            .data_json = "{\"text\":\"x\"}"};
-    expect(over_child->append_target->append(entry).has_value(), "over-cap fixture appends");
+    // The fixture retains its lease. Write all valid JSONL records as one
+    // batch to the leased file, without one durability sync per fixture entry.
+    std::ofstream out(over_child->store.session_path(), std::ios::app | std::ios::binary);
+    for (std::size_t index = 0; index < ava::agent::kSubagentInspectorMaxEntries; ++index)
+    {
+      auto line = ava::session::serialize_session_entry_line({.id = "over_" + std::to_string(index),
+                                                              .parent_id = "",
+                                                              .type = ava::session::EntryType::Error,
+                                                              .timestamp = "2026-05-01T00:00:00Z",
+                                                              .data_json = R"({"message":"bookkeeping"})"});
+      if (!ava::tests::require(line.has_value(), "over-cap fixture serializes a valid non-message entry"))
+        return;
+      out << *line << '\n';
+    }
+    out.close();
+    if (!ava::tests::require(out.good(), "over-cap fixture appends all records to the leased file"))
+      return;
   }
+  auto const after_fingerprint = over_child->authority.content_fingerprint();
+  expect(before_fingerprint && after_fingerprint && *before_fingerprint != *after_fingerprint, "over-cap fixture changes the file fingerprint");
   auto over = coordinator->inspect("parent_over_cap", over_started->job.identity.job_id, (*over_first)->generation);
-  expect(over && (*over)->refresh_unavailable && (*over)->messages.size() == 1, "over-cap live inspect is path-free refresh_unavailable with prior messages");
+  expect(over && (*over)->refresh_unavailable && (*over)->generation == (*over_first)->generation && (*over)->messages.size() == 1 &&
+             (*over)->messages.front().text == "cap-seed",
+         "live inspection one entry over the cap reports refresh unavailable and preserves the prior frame");
   if (over)
   {
     expect(!(*over)->not_modified, "over-cap does not claim not_modified");

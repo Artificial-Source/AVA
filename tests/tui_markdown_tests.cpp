@@ -782,7 +782,7 @@ void run_tui_markdown_tests()
                                                                                                            "enabled: true\n"
                                                                                                            "name: \"ava\"\n"
                                                                                                            "count: 42\n"
-                                                                                                           "# comment\n"
+                                                                                                           "# yaml comment\n"
                                                                                                            "```\n"
                                                                                                            "```cmake\n"
                                                                                                            "add_executable(ava main.cpp)\n"
@@ -845,7 +845,7 @@ void run_tui_markdown_tests()
   auto const yaml_count =
       std::ranges::find_if(highlighted_code_transcript, [](std::string const& line) { return strip_sgr(line).find("count: 42") != std::string::npos; });
   auto const yaml_comment =
-      std::ranges::find_if(highlighted_code_transcript, [](std::string const& line) { return strip_sgr(line).find("# comment") != std::string::npos; });
+      std::ranges::find_if(highlighted_code_transcript, [](std::string const& line) { return strip_sgr(line).find("# yaml comment") != std::string::npos; });
   auto const cmake_command = std::ranges::find_if(
       highlighted_code_transcript, [](std::string const& line) { return strip_sgr(line).find("add_executable(ava main.cpp)") != std::string::npos; });
   auto const cmake_option = std::ranges::find_if(highlighted_code_transcript,
@@ -921,7 +921,7 @@ void run_tui_markdown_tests()
            "tui assistant renderer highlights YAML string values");
     expect(has_active_sgr_at_text(*yaml_count, "count", kWarningSgr), "tui assistant renderer highlights YAML numeric keys");
     expect(has_active_sgr_at_text(*yaml_count, "42", kAccentSgr), "tui assistant renderer highlights YAML numeric scalar values");
-    expect(has_active_sgr_at_text(*yaml_comment, "# comment", kMutedSgr), "tui assistant renderer highlights YAML comments");
+    expect(has_active_sgr_at_text(*yaml_comment, "# yaml comment", kMutedSgr), "tui assistant renderer highlights YAML comments");
     expect(has_active_sgr_at_text(*cmake_command, "add_executable", kAccentSgr) && has_active_sgr_at_text(*cmake_option, "set", kAccentSgr) &&
                has_active_sgr_at_text(*cmake_option, "ON", kWarningSgr) && has_active_sgr_at_text(*cmake_comment, "# build comment", kMutedSgr),
            "tui assistant renderer highlights CMake commands, scalars, and comments");

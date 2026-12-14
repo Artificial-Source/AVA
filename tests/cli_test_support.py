@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import contextmanager
-import ctypes
 import json
 import os
 from pathlib import Path
@@ -15,7 +15,7 @@ import sys
 import time
 import threading
 
-from timeout_support import test_timeout
+from timeout_support import DEFAULT_DEBUG_TIMEOUT_SECONDS, test_timeout
 
 
 ENVIRONMENT_ALLOWLIST = (
@@ -123,7 +123,11 @@ def descendant_process_groups(pid: int) -> set[int]:
 
 
 def wait_for_process_groups_absent(groups: set[int], timeout: float) -> None:
-    deadline = time.monotonic() + test_timeout(timeout)
+    _wait_for_process_groups_absent(groups, test_timeout(timeout))
+
+
+def _wait_for_process_groups_absent(groups: set[int], timeout: float) -> None:
+    deadline = time.monotonic() + timeout
     while True:
         live = {group for group in groups if process_group_is_live(group)}
         if not live:
@@ -228,6 +232,8 @@ def _reap_descendants(process: subprocess.Popen) -> list[int]:
 
 def _custodian_main(command, control: socket.socket | None = None, pass_fds=()) -> int:
     """Run in a fresh interpreter, isolated from every other harness launch."""
+    import ctypes
+
     _require_procfs()
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
@@ -473,20 +479,128 @@ def run_owned(arguments, *, input=None, timeout=None, check=False, **options):
         return result
 
 
-def wait_for_response(path: Path, request_id: str, timeout: float) -> None:
-    """Wait for a correlated terminal record, never a streamed text echo."""
-    deadline = time.monotonic() + test_timeout(timeout)
+def _read_rpc_test_log(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
+def _cmake_driver_timeout(timeout: float) -> float:
+    # Match ava_cli_timeouts' [1-9][0-9]* before delegating to the Python helper.
+    if ("AVA_DEBUG_NO_TIMEOUT" in os.environ and
+            os.environ.get("AVA_DEBUG_NO_TIMEOUT_SECONDS", "").startswith("0")):
+        return DEFAULT_DEBUG_TIMEOUT_SECONDS
+    return test_timeout(timeout)
+
+
+def _wait_for_rpc(path, timeout, match, describe, *, child_pid=None, stderr_path=None):
+    deadline = time.monotonic() + _cmake_driver_timeout(timeout)
+    offset = 0
+    child_proc = Path(f"/proc/{child_pid}") if child_pid is not None else None
     while True:
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
-        for line in text.splitlines(keepends=True):
-            if not line.endswith("\n"):
-                continue
-            record = json.loads(line)
-            if record.get("type") == "response" and record.get("id") == request_id:
-                return
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"no terminal RPC response for {request_id!r} in {path}:\n{text}")
+        # Observe exit before draining stdout, so a reply written just before
+        # exit still wins over the liveness failure.
+        child_exited = False
+        if child_proc is not None:
+            status = _process_status(child_proc)
+            child_exited = status is None or status[0] in ("Z", "X", "x")
+        try:
+            with path.open("rb") as output:
+                output.seek(offset)
+                # Retry an incomplete line from its start, including split UTF-8 bytes.
+                while (line := output.readline()).endswith(b"\n"):
+                    offset += len(line)
+                    result = match(json.loads(line))
+                    if result is not None:
+                        return result
+        except FileNotFoundError:
+            pass
+        if child_exited or time.monotonic() >= deadline:
+            reason = f"RPC child {child_pid} exited; " if child_exited else ""
+            message = f"{reason}no {describe()} in {path}:\n{_read_rpc_test_log(path)}"
+            if stderr_path is not None:
+                message += f"\nRPC child stderr ({stderr_path}):\n{_read_rpc_test_log(stderr_path)}"
+            raise RuntimeError(message)
         time.sleep(0.01)
+
+
+def wait_for_responses(
+    path: Path,
+    request_ids: Iterable[str],
+    timeout: float,
+    *,
+    child_pid: int | None = None,
+    stderr_path: Path | None = None,
+) -> None:
+    """Wait for correlated terminal records, failing early if the fixture child exits."""
+    pending = dict.fromkeys(request_ids)
+    if not pending:
+        raise ValueError("at least one RPC request ID is required")
+
+    def match(record):
+        request_id = record.get("id")
+        if record.get("type") == "response" and isinstance(request_id, str):
+            pending.pop(request_id, None)
+            if not pending:
+                return True
+        return None
+
+    def describe():
+        return f"terminal RPC response for {', '.join(map(repr, pending))}"
+
+    _wait_for_rpc(path, timeout, match, describe, child_pid=child_pid, stderr_path=stderr_path)
+
+
+def _wait_for_rpc_string(path, timeout, record_type, request_id, field, **child):
+    """Fetch a string from a response or a correlated event for the next request."""
+    id_field = "id" if record_type == "response" else "correlation_id"
+    members = field.split(".")
+
+    def match(record):
+        if record.get("type") != record_type or record.get(id_field) != request_id:
+            return None
+        value = record
+        try:
+            for member in members:
+                value = value[int(member)] if isinstance(value, list) else value[member]
+        except (KeyError, IndexError, TypeError, ValueError):
+            value = None
+        if not isinstance(value, str) or not value:
+            message = (f"expected nonempty RPC string at {field!r} in {record_type} for {request_id!r}"
+                       f" in {path}:\n{json.dumps(record)}")
+            stderr_path = child.get("stderr_path")
+            if stderr_path is not None:
+                message += f"\nRPC child stderr ({stderr_path}):\n{_read_rpc_test_log(stderr_path)}"
+            raise RuntimeError(message)
+        return value
+
+    return _wait_for_rpc(path, timeout, match, lambda: f"{record_type} for {request_id!r}", **child)
+
+
+def _approve_rpc_permissions(path, timeout, request_id, reason, **child):
+    """Reply to the permission events of one prompt, then return at its terminal response."""
+    replied = set()
+
+    def match(record):
+        if record.get("type") == "response" and record.get("id") == request_id:
+            return True
+        if record.get("type") == "permission_requested" and record.get("correlation_id") == request_id:
+            resolver = record["payload"]["resolver_request_id"]
+            if resolver not in replied:
+                print(json.dumps({
+                    "id": f"reply-{resolver}", "type": "permission_reply", "request_id": resolver,
+                    "correlation_id": request_id, "decision": "allow", "reason": reason,
+                }), flush=True)
+                replied.add(resolver)
+        return None
+
+    _wait_for_rpc(path, timeout, match, lambda: f"terminal RPC response for {request_id!r}", **child)
+
+
+def wait_for_response(path: Path, request_id: str, timeout: float) -> None:
+    """Wait for a single correlated terminal record."""
+    wait_for_responses(path, (request_id,), timeout)
 
 
 if __name__ == "__main__":
@@ -505,8 +619,39 @@ if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "wait-response":
         wait_for_response(Path(sys.argv[2]), sys.argv[3], float(sys.argv[4]))
         raise SystemExit(0)
-    if len(sys.argv) != 3 or sys.argv[1] not in ("terminate-group", "group-live"):
-        raise SystemExit("usage: cli_test_support.py {terminate-group|group-live} PGID | wait-response PATH ID SECONDS")
+    if len(sys.argv) >= 5 and sys.argv[1] in ("wait-responses", "wait-rpc-string", "approve-rpc-permissions"):
+        command, *arguments = sys.argv[1:]
+        child = {}
+        if arguments[0] == "--child":
+            child = {"child_pid": int(arguments[1]), "stderr_path": Path(arguments[2])}
+            arguments = arguments[3:]
+        suffix = {
+            "wait-responses": "ID [ID ...]",
+            "wait-rpc-string": "TYPE ID FIELD",
+            "approve-rpc-permissions": "ID REASON",
+        }[command]
+        if (len(arguments) < 3 or
+                command == "wait-rpc-string" and len(arguments) != 5 or
+                command == "approve-rpc-permissions" and len(arguments) != 4):
+            raise SystemExit(f"usage: {command} [--child PID STDERR] PATH SECONDS {suffix}")
+        path = Path(arguments[0])
+        timeout = float(arguments[1])
+        rest = arguments[2:]
+        if command == "wait-responses":
+            wait_for_responses(path, rest, timeout, **child)
+        elif command == "wait-rpc-string":
+            print(json.dumps(_wait_for_rpc_string(path, timeout, *rest, **child)))
+        else:
+            _approve_rpc_permissions(path, timeout, *rest, **child)
+        raise SystemExit(0)
+    if not (len(sys.argv) == 3 and sys.argv[1] in ("terminate-group", "group-live") or
+            len(sys.argv) == 4 and sys.argv[1] == "wait-group-absent"):
+        raise SystemExit(
+            "usage: cli_test_support.py {terminate-group|group-live} PGID | wait-group-absent PGID SECONDS | "
+            "wait-response PATH ID SECONDS | wait-responses [--child PID STDERR] PATH SECONDS ID [ID ...] | "
+            "wait-rpc-string [--child PID STDERR] PATH SECONDS TYPE ID FIELD | "
+            "approve-rpc-permissions [--child PID STDERR] PATH SECONDS ID REASON"
+        )
     try:
         group = int(sys.argv[2])
         if group <= 1 or group == os.getpgrp():
@@ -517,4 +662,7 @@ if __name__ == "__main__":
         raise SystemExit(2)
     if live is not None:
         raise SystemExit(0 if live else 1)
-    terminate_process_group(group)
+    if sys.argv[1] == "wait-group-absent":
+        _wait_for_process_groups_absent({group}, _cmake_driver_timeout(float(sys.argv[3])))
+    else:
+        terminate_process_group(group)

@@ -13,6 +13,7 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,11 @@ namespace ava::tests::provider_openai_suite {
 
 void exercise_contract_sse_validation(ava::provider::OpenAIProvider const& provider)
 {
+  auto has_error_message = [](auto const& parsed, std::string_view message) {
+    return parsed && std::ranges::any_of(*parsed, [message](auto const& event) {
+             return event.type == ava::provider::StreamEventType::Error && event.error_message == message;
+           });
+  };
   std::string const sse =
       "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\r\n\r\n"
       "data: {\"type\":\"response.function_call.added\",\"call_id\":\"call_1\",\"name\":\"read_file\"}\r\n\r\n"
@@ -118,10 +124,8 @@ void exercise_contract_sse_validation(ava::provider::OpenAIProvider const& provi
                           [](auto const& event) { return event.type == ava::provider::StreamEventType::ToolCallEnd; }) &&
              std::none_of(malformed_final_arguments->begin(), malformed_final_arguments->end(),
                           [](auto const& event) { return event.type == ava::provider::StreamEventType::ToolCallEnd; }) &&
-             std::any_of(empty_final_arguments->begin(), empty_final_arguments->end(),
-                         [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; }) &&
-             std::any_of(malformed_final_arguments->begin(), malformed_final_arguments->end(),
-                         [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; }),
+             has_error_message(empty_final_arguments, "OpenAI function call output item completion requires JSON-object string arguments") &&
+             has_error_message(malformed_final_arguments, "OpenAI function call output item completion requires JSON-object string arguments"),
          "OpenAI output_item.done rejects empty or malformed final function arguments before ToolCallEnd");
 
   auto documented_done_missing_arguments = ava::provider::parse_openai_sse(
@@ -140,11 +144,10 @@ void exercise_contract_sse_validation(ava::provider::OpenAIProvider const& provi
       "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_delta_wrong\",\"type\":\"function_call\","
       "\"call_id\":\"call_delta_wrong\",\"name\":\"read_file\",\"arguments\":\"\"}}\n\n"
       "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_delta_wrong\",\"delta\":{}}\n\n");
-  auto has_error = [](auto const& parsed) {
-    return parsed && std::any_of(parsed->begin(), parsed->end(), [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; });
-  };
-  expect(has_error(documented_done_missing_arguments) && has_error(documented_done_wrong_arguments) && has_error(documented_delta_missing) &&
-             has_error(documented_delta_wrong),
+  constexpr std::string_view invalid_completion = "OpenAI documented function call arguments completion requires JSON-object string arguments";
+  constexpr std::string_view invalid_delta = "OpenAI documented function call arguments delta requires a string delta";
+  expect(has_error_message(documented_done_missing_arguments, invalid_completion) && has_error_message(documented_done_wrong_arguments, invalid_completion) &&
+             has_error_message(documented_delta_missing, invalid_delta) && has_error_message(documented_delta_wrong, invalid_delta),
          "OpenAI documented function argument delta and completion events require present string fields");
 
   auto documented_missing_call_id = ava::provider::parse_openai_sse(
@@ -178,17 +181,15 @@ void exercise_contract_sse_validation(ava::provider::OpenAIProvider const& provi
       "data: "
       "{\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_empty_name\",\"type\":\"function_call\",\"call_id\":\"opaque-empty-name\","
       "\"name\":\"\","
-      "\"arguments\":\"\"}}\n\n"
+      "\"arguments\":\"{}\"}}\n\n"
       "data: [DONE]\n\n");
+  constexpr std::string_view invalid_item = "OpenAI function call item requires bounded item ID, logical call ID, name, and string arguments";
   expect(documented_missing_name && documented_empty_name &&
              std::none_of(documented_missing_name->begin(), documented_missing_name->end(),
                           [](auto const& event) { return event.type == ava::provider::StreamEventType::ToolCallStart; }) &&
              std::none_of(documented_empty_name->begin(), documented_empty_name->end(),
                           [](auto const& event) { return event.type == ava::provider::StreamEventType::ToolCallStart; }) &&
-             std::any_of(documented_missing_name->begin(), documented_missing_name->end(),
-                         [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; }) &&
-             std::any_of(documented_empty_name->begin(), documented_empty_name->end(),
-                         [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; }),
+             has_error_message(documented_missing_name, invalid_item) && has_error_message(documented_empty_name, invalid_item),
          "OpenAI documented output items require a present nonempty function name");
   auto documented_missing_arguments = ava::provider::parse_openai_sse(
       "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_missing_arguments\",\"type\":\"function_call\","
@@ -212,17 +213,15 @@ void exercise_contract_sse_validation(ava::provider::OpenAIProvider const& provi
       "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_orphan\",\"delta\":\"{}\"}\n\n"
       "data: [DONE]\n\n");
   auto empty_documented_item_id = ava::provider::parse_openai_sse(
-      "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"\",\"arguments\":\"\"}\n\n"
+      "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"\",\"arguments\":\"{}\"}\n\n"
       "data: [DONE]\n\n");
   expect(orphan_documented_item_id && empty_documented_item_id &&
              std::none_of(orphan_documented_item_id->begin(), orphan_documented_item_id->end(),
                           [](auto const& event) { return event.type == ava::provider::StreamEventType::ToolCallStart; }) &&
              std::none_of(empty_documented_item_id->begin(), empty_documented_item_id->end(),
                           [](auto const& event) { return event.type == ava::provider::StreamEventType::ToolCallStart; }) &&
-             std::any_of(orphan_documented_item_id->begin(), orphan_documented_item_id->end(),
-                         [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; }) &&
-             std::any_of(empty_documented_item_id->begin(), empty_documented_item_id->end(),
-                         [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; }),
+             has_error_message(orphan_documented_item_id, "OpenAI function call arguments reference an unbound item ID") &&
+             has_error_message(empty_documented_item_id, "OpenAI function call arguments contain an invalid documented item ID"),
          "OpenAI documented argument events reject orphan and empty item IDs without legacy ID promotion");
   auto documented_mapping_change = ava::provider::parse_openai_sse(
       "data: "
@@ -233,14 +232,13 @@ void exercise_contract_sse_validation(ava::provider::OpenAIProvider const& provi
       "data: "
       "{\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_mapping\",\"type\":\"function_call\",\"call_id\":\"opaque-second\",\"name\":"
       "\"read_file\","
-      "\"arguments\":\"\"}"
+      "\"arguments\":\"{}\"}"
       "}\n\n"
       "data: [DONE]\n\n");
   expect(documented_mapping_change &&
              std::count_if(documented_mapping_change->begin(), documented_mapping_change->end(),
                            [](auto const& event) { return event.type == ava::provider::StreamEventType::ToolCallStart; }) == 1 &&
-             std::any_of(documented_mapping_change->begin(), documented_mapping_change->end(),
-                         [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; }),
+             has_error_message(documented_mapping_change, "OpenAI function call item changed its logical call ID or name"),
          "OpenAI documented item-id mappings reject a changed logical call_id without dispatching a replacement call");
   auto documented_name_change = ava::provider::parse_openai_sse(
       "data: "
@@ -251,11 +249,10 @@ void exercise_contract_sse_validation(ava::provider::OpenAIProvider const& provi
       "data: "
       "{\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_name\",\"type\":\"function_call\",\"call_id\":\"opaque-name\",\"name\":\"write_"
       "file\","
-      "\"arguments\":\"\"}}"
+      "\"arguments\":\"{}\"}}"
       "\n\n"
       "data: [DONE]\n\n");
-  expect(documented_name_change && std::any_of(documented_name_change->begin(), documented_name_change->end(),
-                                               [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; }),
+  expect(has_error_message(documented_name_change, "OpenAI function call item changed its logical call ID or name"),
          "OpenAI documented item-id mappings reject a changed function name");
   auto documented_mapping_collision = ava::provider::parse_openai_sse(
       "data: "
@@ -270,8 +267,7 @@ void exercise_contract_sse_validation(ava::provider::OpenAIProvider const& provi
   expect(documented_mapping_collision &&
              std::count_if(documented_mapping_collision->begin(), documented_mapping_collision->end(),
                            [](auto const& event) { return event.type == ava::provider::StreamEventType::ToolCallStart; }) == 1 &&
-             std::any_of(documented_mapping_collision->begin(), documented_mapping_collision->end(),
-                         [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; }),
+             has_error_message(documented_mapping_collision, "OpenAI function call logical call ID is already bound to another item"),
          "OpenAI documented item-id mappings reject logical call-id collisions before dispatching a second call");
 
   auto const reasoning_tool_item_json =
@@ -378,8 +374,7 @@ void exercise_contract_sse_validation(ava::provider::OpenAIProvider const& provi
       "file\",\"arguments\":\"{}\"}}\n\n"
       "data: "
       "{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_conflict\",\"arguments\":\"{\\\"path\\\":\\\"conflict.txt\\\"}\"}\n\n");
-  expect(conflicting_final_arguments && std::any_of(conflicting_final_arguments->begin(), conflicting_final_arguments->end(),
-                                                    [](auto const& event) { return event.type == ava::provider::StreamEventType::Error; }),
+  expect(has_error_message(conflicting_final_arguments, "conflicting OpenAI function call arguments"),
          "OpenAI conflicting complete function arguments fail the provider stream closed");
 
   ava::provider::OpenAIStreamParser reusable_parser;

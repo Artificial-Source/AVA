@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import shlex
 import signal
@@ -241,20 +242,43 @@ exec %s --acp 2>"$AVA_ACP_STDERR"
     return wrapper
 
 
-def assert_raw_records(records):
+def assert_raw_records(records, expected_path, expected_content):
     assert records, "acpx emitted no JSON records"
     assert all(isinstance(record, dict) and record.get("jsonrpc") == "2.0" for record in records)
     methods = [record.get("method") for record in records]
     for method in ("initialize", "session/new", "session/prompt", "session/update"):
         assert method in methods, (method, methods)
-    initialize = next(record for record in records if record.get("method") == "initialize")
+    initialize = records[methods.index("initialize")]
     assert initialize["params"]["protocolVersion"] == 1
+    assert initialize["params"]["clientCapabilities"]["fs"]["writeTextFile"] is True
     assert any(record.get("id") == initialize.get("id") and record.get("result", {}).get("protocolVersion") == 1 for record in records)
-    prompt = next(record for record in records if record.get("method") == "session/prompt")
-    assert any(
-        record.get("id") == prompt.get("id") and record.get("result", {}).get("stopReason") == "end_turn"
-        for record in records
-    ), "acpx did not expose the raw end-turn prompt response"
+
+    prompt_index = methods.index("session/prompt")
+    prompt = records[prompt_index]
+    prompt_end = next((
+        index for index, record in enumerate(records)
+        if index > prompt_index and record.get("id") == prompt["id"]
+        and record.get("result", {}).get("stopReason") == "end_turn"
+    ), None)
+    assert prompt_end is not None, "acpx did not expose the raw end-turn prompt response"
+
+    # The workspace effect alone cannot distinguish client routing from a local write.
+    assert methods.count("fs/write_text_file") == 1, "AVA did not issue exactly one client write"
+    write_index = methods.index("fs/write_text_file")
+    assert prompt_index < write_index < prompt_end, "client write was outside the prompt turn"
+    write = records[write_index]
+    assert write["params"]["sessionId"] == prompt["params"]["sessionId"]
+    assert write["params"]["path"] == expected_path
+    assert write["params"]["content"] == expected_content
+    write_id = write.get("id")
+    assert write_id is not None, "client write did not have an RPC request ID"
+    replies = [
+        records[index] for index in range(write_index + 1, prompt_end)
+        if methods[index] is None and records[index].get("id") == write_id
+    ]
+    assert (
+        len(replies) == 1 and "error" not in replies[0] and isinstance(replies[0].get("result"), dict)
+    ), "acpx did not successfully reply to the matching client write before the prompt ended"
     assert any(
         record.get("method") == "session/update"
         and record.get("params", {}).get("update", {}).get("sessionUpdate") in {"tool_call", "tool_call_update", "agent_message_chunk"}
@@ -313,13 +337,36 @@ def main():
         assert acpx.wait(25) == 0, acpx.stderr.decode(errors="replace")
         assert not acpx.stdout_reader.truncated, "acpx JSON output exceeded its bound"
         assert acpx.stderr == b"", acpx.stderr.decode(errors="replace")
+        expected_text = "rpc new\n"
+        expected_path = str(effect.resolve())
         records = [json.loads(line) for line in acpx.stdout.decode("utf-8").splitlines() if line.strip()]
-        assert_raw_records(records)
+        assert_raw_records(records, expected_path, expected_text)
 
-        assert effect.read_text(encoding="utf-8") == "rpc new\n"
-        provider_log = provider.request_log.read_text(encoding="utf-8")
-        assert "rpc new" in provider_log, "provider did not observe the client-owned tool effect"
+        expected_content = expected_text.encode("utf-8")
+        assert effect.read_bytes() == expected_content
         provider.finish(timeout=7)
+        requests = re.split(rb"^--- request \d+ ---\n", provider.request_log.read_bytes(), flags=re.MULTILINE)[1:]
+        write_arguments = {"path": str(effect), "content": expected_text}
+        write_results = []
+        for request in requests:
+            # History replay can project new IDs. Match the result against the
+            # preceding assistant call in this request, not the original ID.
+            write_call_ids = set()
+            for message in json.loads(request.partition(b"\r\n\r\n")[2])["messages"]:
+                if message["role"] == "assistant":
+                    for call in message.get("tool_calls", []):
+                        function = call["function"]
+                        if function["name"] == "write_file" and json.loads(function["arguments"]) == write_arguments:
+                            call_id = call["id"]
+                            assert isinstance(call_id, str) and call_id, "provider write call had no ID"
+                            write_call_ids.add(call_id)
+                elif message["role"] == "tool" and message.get("tool_call_id") in write_call_ids:
+                    write_results.append(json.loads(message["content"]))
+        assert len(write_results) == 1, "provider did not receive one tool result for the replayed write_file call"
+        write_result = write_results[0]
+        assert write_result["tool"] == "write_file" and write_result["ok"] is True
+        assert write_result["path"] == expected_path
+        assert write_result["bytes_written"] == len(expected_content)
         assert provider.stdout_path.read_bytes() == b"" and provider.stderr_path.read_bytes() == b""
         assert (root / "ava.stderr").read_bytes() == b"", "successful AVA stderr was not clean"
         assert (root / "ava-wrapper.proof").read_text(encoding="utf-8") == "exec ava --acp\n"

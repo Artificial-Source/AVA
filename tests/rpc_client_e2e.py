@@ -7,7 +7,6 @@ import argparse
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,8 +42,6 @@ def main() -> int:
     root.parent.mkdir(parents=True, exist_ok=True)
     temporary = tempfile.TemporaryDirectory(prefix="ava-rpc-e2e-", dir=root.parent)
     root = pathlib.Path(temporary.name)
-    shutil.rmtree(root, ignore_errors=True)
-    root.mkdir(parents=True)
     clients: list[AvaRpcClient] = []
     providers: list[FakeProvider] = []
     worker_threads: list[threading.Thread] = []

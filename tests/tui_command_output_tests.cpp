@@ -279,33 +279,47 @@ void test_unified_tool_index_chronology()
          "hydrated provider transcript tools seed the bounded index in transcript order");
 }
 
-// Protect command-output isolation and pending-tool reconciliation without conversation authority.
+// Mixed command and provider events must be partitioned before settlement.
 void test_unauthorized_command_event_tool_merge()
 {
-  auto completed_tool = [](std::optional<std::string> request_id, std::string call_id, std::string name, std::string result, std::string status) {
+  auto queue_runtime = [](std::optional<std::string> request_id, ava::event::RuntimeEvent event) {
+    ava::event::EventEnvelopeContext context{};
+    context.request_id = std::move(request_id);
+    return ava::tui::QueuedRuntimeEvent(std::move(event), std::move(context));
+  };
+  auto completed_tool = [&](std::optional<std::string> request_id, std::string call_id, std::string name, std::string result, std::string status) {
     auto payload = ava::event::ToolPayload{};
     payload.call_id = std::move(call_id);
     payload.tool = std::move(name);
     payload.text = std::move(result);
     payload.status = std::move(status);
-    auto context = ava::event::EventEnvelopeContext{};
-    context.request_id = std::move(request_id);
-    return ava::tui::QueuedRuntimeEvent(ava::event::RuntimeEvent{{}, ava::event::ToolResultEvent{.payload = std::move(payload)}}, std::move(context));
+    return queue_runtime(std::move(request_id), ava::event::RuntimeEvent{{}, ava::event::ToolResultEvent{.payload = std::move(payload)}});
   };
 
-  ava::tui::ActiveRunEvents events(true, "/compact", "request-compact", {}, {});
+  ava::tui::ActiveRunEvents events(true, "/compact private", "request-compact",
+                                   {{.label = "you", .text = "prior question"}, {.label = "ava", .text = "prior answer"}}, {});
   tui_test_support::TuiFrontEndFixture frontend;
   ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
   auto running_tool = ava::event::ToolPayload{};
   running_tool.call_id = "running-call";
   running_tool.tool = "bash";
-  auto queued = std::vector<ava::tui::QueuedTuiEvent>{
+  ava::event::CompactionPayload compact_end{};
+  compact_end.trigger = "manual";
+  compact_end.summary_bytes = 64;
+  ava::event::MessagePayload question{};
+  question.text = "genuine queued question";
+  ava::event::MessagePayload answer{};
+  answer.text = "genuine queued answer";
+  auto const queued = std::vector<ava::tui::QueuedTuiEvent>{
+      queue_runtime("request-compact", ava::event::RuntimeEvent{{}, ava::event::CompactionEndEvent{.payload = std::move(compact_end)}}),
       completed_tool("request-compact", "duplicate-call", "read_file", "event result", "success"),
-      completed_tool(std::nullopt, "missing-id-call", "read_file", "missing id result", "success"),
+      queue_runtime("request-authorized", ava::event::RuntimeEvent{{}, ava::event::UserMessageEvent{.payload = std::move(question)}}),
+      completed_tool(std::nullopt, "missing-id-call", "read_file", "LOCAL-TOOL-MUST-NOT-LEAK", "success"),
       completed_tool(std::nullopt, "canceled-call", "bash", {}, "canceled"),
-      ava::tui::QueuedRuntimeEvent(ava::event::RuntimeEvent{{}, ava::event::ToolProgressEvent{.payload = std::move(running_tool)}}, {}),
+      queue_runtime(std::nullopt, ava::event::RuntimeEvent{{}, ava::event::ToolProgressEvent{.payload = std::move(running_tool)}}),
       completed_tool("request-unauthorized", "error-call", "write_file", "tool failed", "error"),
-      completed_tool("request-authorized", "authorized-call", "grep", "must stay provider-only", "success")};
+      completed_tool("request-authorized", "authorized-call", "grep", "must stay provider-only", "success"),
+      queue_runtime("request-authorized", ava::event::RuntimeEvent{{}, ava::event::AssistantMessageEvent{.payload = std::move(answer)}})};
   events.apply_batch(queued, presentation);
   events.authorize_receipts({"request-authorized"});
 
@@ -322,6 +336,19 @@ void test_unauthorized_command_event_tool_merge()
              std::ranges::none_of(merged,
                                   [](ava::tui::ToolTimelineItem const& tool) { return tool.call_id == "authorized-call" || tool.call_id == "running-call"; }),
          "unauthorized command event tools merge by stable identity in local chronology while excluding authorized and unsettled lifecycle cards");
+  expect(std::ranges::any_of(events.aggregate().transcript, [](ava::tui::TranscriptItem const& item) { return item.label == "compaction"; }) &&
+             std::ranges::any_of(merged, [](ava::tui::ToolTimelineItem const& tool) { return tool.result_summary == "LOCAL-TOOL-MUST-NOT-LEAK"; }),
+         "mixed event fixture retains compaction and the unattributed tool before conversation settlement");
+  auto const segmented = ava::tui::settle_tui_submission(events.baseline(), events.settlement_state(), "/compact private", true,
+                                                         events.conversation_committed(), {"compaction summary recorded"}, std::move(merged), false, true);
+  auto const view = ava::tui::make_command_output_view("/compact private", segmented.command_output);
+  auto const frame = ava::tui::render_command_output(view, 72, 12);
+  expect(segmented.policy.project_conversation && segmented.policy.present_command_output && !segmented.policy.preserve_transcript &&
+             segmented.transcript.size() == 3 && segmented.transcript[0].text == "genuine queued question" && segmented.transcript[1].tool &&
+             segmented.transcript[1].tool->call_id == "authorized-call" && segmented.transcript[2].text == "genuine queued answer" &&
+             segmented.command_tools.size() == 4 && segmented.command_output == std::vector<std::string>{"compaction summary recorded"} &&
+             frame_contains(frame, "compaction summary recorded") && !frame_contains(frame, "genuine queued"),
+         "compact settles only authorized events in conversation order and keeps its local tools and summary in command output");
 }
 
 void test_buffered_runtime_event_completion_settlement()
@@ -373,45 +400,6 @@ void test_buffered_runtime_event_completion_settlement()
              dynamic.transcript.back().text == "provider answer" &&
              std::ranges::none_of(dynamic.transcript, [](ava::tui::TranscriptItem const& item) { return item.label == "you" && item.text.starts_with('/'); }),
          "production completion settlement releases committed dynamic provider events and removes only the literal slash invocation");
-
-  ava::tui::TuiEventState compact_local_events;
-  auto compact_end = ava::event::CompactionPayload{};
-  compact_end.trigger = "manual";
-  compact_end.summary_bytes = 64;
-  ava::tui::apply_runtime_event(compact_local_events, ava::event::RuntimeEvent{{}, ava::event::CompactionEndEvent{.payload = std::move(compact_end)}});
-  auto leaked_local_tool = ava::event::ToolPayload{};
-  leaked_local_tool.call_id = "missing-id-local-tool";
-  leaked_local_tool.tool = "local-only";
-  leaked_local_tool.text = "LOCAL-TOOL-MUST-NOT-LEAK";
-  leaked_local_tool.status = "success";
-  ava::tui::apply_runtime_event(compact_local_events, ava::event::RuntimeEvent{{}, ava::event::ToolResultEvent{.payload = std::move(leaked_local_tool)}});
-  auto const local_event_transcript = ava::tui::event_state_transcript_snapshot(compact_local_events);
-
-  ava::tui::TuiEventState queued_conversation_events;
-  auto queued_user = ava::event::MessagePayload{};
-  queued_user.text = "genuine queued question";
-  ava::tui::apply_runtime_event(queued_conversation_events, ava::event::RuntimeEvent{{}, ava::event::UserMessageEvent{.payload = std::move(queued_user)}});
-  auto queued_answer = ava::event::MessagePayload{};
-  queued_answer.text = "genuine queued answer";
-  ava::tui::apply_runtime_event(queued_conversation_events,
-                                ava::event::RuntimeEvent{{}, ava::event::AssistantMessageEvent{.payload = std::move(queued_answer)}});
-  auto segmented =
-      ava::tui::settle_tui_submission(baseline, queued_conversation_events, "/compact private", true, true, {"compaction summary recorded"}, {}, false, true);
-  auto const authorized_ids = std::vector<std::string>{"request-follow-up"};
-  expect(!ava::tui::detail::command_event_request_has_conversation_authority(std::nullopt, authorized_ids) &&
-             !ava::tui::detail::command_event_request_has_conversation_authority(std::optional<std::string>{"request-compact"}, authorized_ids) &&
-             ava::tui::detail::command_event_request_has_conversation_authority(std::optional<std::string>{"request-follow-up"}, authorized_ids) &&
-             local_event_transcript.size() == 2 && local_event_transcript.front().label == "compaction" && local_event_transcript.back().tool &&
-             segmented.policy.project_conversation && segmented.policy.present_command_output && !segmented.policy.preserve_transcript &&
-             segmented.command_output == std::vector<std::string>{"compaction summary recorded"} && segmented.transcript.size() == 2 &&
-             segmented.transcript.front().text == "genuine queued question" && segmented.transcript.back().text == "genuine queued answer" &&
-             std::ranges::none_of(segmented.transcript,
-                                  [](ava::tui::TranscriptItem const& item) {
-                                    return item.label == "compaction" || item.tool || item.text.find("LOCAL-TOOL-MUST-NOT-LEAK") != std::string::npos ||
-                                           item.text.find("/compact") != std::string::npos ||
-                                           item.text.find("compaction summary recorded") != std::string::npos;
-                                  }),
-         "request-authorized compact settlement keeps initial/missing-id events local while projecting only the genuine queued conversation and modal output");
 
   auto failed_follow_up = ava::tui::settle_tui_submission(baseline, ava::tui::TuiEventState{}, "/compact private", true, false,
                                                           {"compaction summary recorded", "Moonshot HTTP request failed with status 400"}, {}, false, true);

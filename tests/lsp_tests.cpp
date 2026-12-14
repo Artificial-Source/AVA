@@ -293,8 +293,7 @@ void test_lsp_manager_fake_server_symbols_and_definition()
       .process_cwd = workspace,
       .request_timeout = std::chrono::milliseconds(3000),
   });
-  expect(client.has_value(), "LSP symbols test starts fake server");
-  if (!ava::tests::require(client.has_value(), "LSP symbols fixture is available"))
+  if (!ava::tests::require(client.has_value(), client ? "LSP symbols test starts fake server" : "LSP symbols server: " + client.error().format()))
     return;
 
   auto document_symbols = (*client)->document_symbols(workspace / "main.cpp");
@@ -432,8 +431,8 @@ void test_lsp_manager_rejects_fifo_symlink_and_oversize_documents()
       .process_cwd = workspace,
       .request_timeout = std::chrono::milliseconds(1000),
   });
-  expect(client.has_value(), "LSP unsafe-document test starts fake server");
-  if (!ava::tests::require(client.has_value(), "LSP unsafe-document fixture is available"))
+  if (!ava::tests::require(client.has_value(),
+                           client ? "LSP unsafe-document test starts fake server" : "LSP unsafe-document server: " + client.error().format()))
     return;
 
   auto const fifo_path = workspace / "document.fifo";
@@ -1389,10 +1388,11 @@ void test_lsp_dispatcher_bounds_provider_json()
 void test_lsp_configured_provider_loads_project_config_lazily()
 {
   auto const workspace = make_lsp_workspace("lsp-configured-provider");
+  auto const launch_marker = workspace / "lsp-launched.txt";
   std::filesystem::create_directories(workspace / ".ava");
   std::ofstream config(workspace / ".ava" / "lsp.json", std::ios::binary | std::ios::trunc);
-  config << "{\"version\":1,\"servers\":[{\"id\":\"fake\",\"argv\":[\"" << ava::core::json::escape(AVA_FAKE_LSP_SERVER_PATH)
-         << "\"],\"file_extensions\":[\".cpp\"],\"timeout_ms\":3000}]}";
+  config << "{\"version\":1,\"servers\":[{\"id\":\"fake\",\"argv\":[\"" << ava::core::json::escape(AVA_FAKE_LSP_SERVER_PATH) << "\",\"--launch-marker\",\""
+         << ava::core::json::escape(launch_marker.string()) << "\"],\"file_extensions\":[\".cpp\"],\"timeout_ms\":3000}]}";
   config.close();
 
   auto provider = ava::lsp::make_configured_lsp_provider(ava::lsp::ConfiguredLspProviderFiles{
@@ -1422,16 +1422,18 @@ void test_lsp_configured_provider_loads_project_config_lazily()
     if (schema.find("lsp_references") != std::string::npos)
       saw_lsp_references = true;
   }
-  expect(saw_lsp_references, "configured LSP provider exposes LSP schemas without launching eagerly");
+  expect(saw_lsp_references, "configured LSP provider exposes LSP schemas");
 
   auto const dispatcher_result = ava::agent::ToolDispatcher::create_strict(context);
   if (!ava::tests::require(dispatcher_result.has_value(), dispatcher_result ? "dispatcher fixture composes" : dispatcher_result.error().format()))
     return;
   auto const& dispatcher = *dispatcher_result;
+  expect(!std::filesystem::exists(launch_marker), "provider construction, schema composition, and dispatcher creation do not launch the configured LSP server");
   auto references = dispatcher.dispatch(ava::agent::ProviderToolCall{
       .id = "call_configured_refs", .name = "lsp_references", .arguments_json = "{\"path\":\"main.cpp\",\"line\":0,\"column\":4}"});
   expect(references && references->success && references->result_text.find("\"total_locations\":2") != std::string::npos,
-         "configured LSP provider launches lazily and dispatches references");
+         "configured LSP provider dispatches references on first use");
+  expect(read_text_file_for_test(launch_marker) == "started", "first query writes a readable fake-server launch marker at " + launch_marker.string());
   expect(references && !references->payload.permission_request_ids.empty(),
          "configured LSP launch permission request id is attached to the tool result payload");
 
@@ -1780,8 +1782,15 @@ void test_lsp_builtin_discovery_safety()
   auto const workspace = root / "workspace";
   auto const system_bin = root / "system-bin";
   auto const user_bin = root / "user-bin";
+  auto const launch_marker = root / "clangd-invocations.txt";
   std::filesystem::create_directories(workspace);
-  copy_fake_lsp_executable(system_bin / "clangd");
+  ava::tests::write_test_file(launch_marker, "");
+  auto track_invocations = [&](std::filesystem::path const& bin) { std::filesystem::create_hard_link(launch_marker, bin / ".ava-fake-lsp-invocations"); };
+  auto copy_instrumented_clangd = [&](std::filesystem::path const& bin) {
+    copy_fake_lsp_executable(bin / "clangd");
+    track_invocations(bin);
+  };
+  copy_instrumented_clangd(system_bin);
 
   ava::lsp::BuiltinDiscoveryOptions options;
   options.use_default_search_directories = false;
@@ -1802,7 +1811,7 @@ void test_lsp_builtin_discovery_safety()
          "built-in discovery requires root ownership for executables found through system directories");
 
   auto const unsafe_bin = root / "unsafe-bin";
-  copy_fake_lsp_executable(unsafe_bin / "clangd");
+  copy_instrumented_clangd(unsafe_bin);
   std::filesystem::permissions(unsafe_bin, std::filesystem::perms::group_write, std::filesystem::perm_options::add);
   auto unsafe = ava::lsp::inspect_builtin_servers({"clangd"}, workspace, lsp_anchors(workspace), builtin_discovery_for_test(unsafe_bin));
   expect(unsafe.front().status == ava::lsp::BuiltinServerStatus::Unsafe && unsafe.front().reason == "unsafe_install",
@@ -1811,26 +1820,28 @@ void test_lsp_builtin_discovery_safety()
   auto const symlink_bin = root / "symlink-bin";
   std::filesystem::create_directories(symlink_bin);
   std::filesystem::create_symlink(system_bin / "clangd", symlink_bin / "clangd");
+  track_invocations(symlink_bin);
   auto symlinked = ava::lsp::inspect_builtin_servers({"clangd"}, workspace, lsp_anchors(workspace), builtin_discovery_for_test(symlink_bin));
   expect(symlinked.front().status == ava::lsp::BuiltinServerStatus::Unsafe, "built-in discovery rejects symlinked executables");
 
   auto const script_bin = root / "script-bin";
   std::filesystem::create_directories(script_bin);
+  track_invocations(script_bin);
   {
     std::ofstream script(script_bin / "clangd", std::ios::binary | std::ios::trunc);
-    script << "#!/bin/sh\nexit 0\n";
+    script << "#!/bin/sh\nprintf 'started\\n' >> \"${0%/*}/.ava-fake-lsp-invocations\"\nexit 0\n";
   }
   std::filesystem::permissions(script_bin / "clangd", std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
   auto script = ava::lsp::inspect_builtin_servers({"clangd"}, workspace, lsp_anchors(workspace), builtin_discovery_for_test(script_bin));
   expect(script.front().status == ava::lsp::BuiltinServerStatus::Unsafe, "built-in discovery rejects ambiguous script wrappers");
 
   auto const workspace_bin = workspace / "bin";
-  copy_fake_lsp_executable(workspace_bin / "clangd");
+  copy_instrumented_clangd(workspace_bin);
   auto local = ava::lsp::inspect_builtin_servers({"clangd"}, workspace, lsp_anchors(workspace), builtin_discovery_for_test(workspace_bin));
   expect(local.front().status == ava::lsp::BuiltinServerStatus::Unsafe, "built-in discovery never grants authority to a workspace-local executable");
 
   auto const hardlink_bin = root / "hardlink-bin";
-  copy_fake_lsp_executable(hardlink_bin / "clangd");
+  copy_instrumented_clangd(hardlink_bin);
   auto sealed_before_hardlink =
       ava::lsp::inspect_builtin_servers({"clangd"}, workspace, lsp_anchors(workspace), builtin_discovery_for_test(hardlink_bin, true));
   expect(sealed_before_hardlink.front().status == ava::lsp::BuiltinServerStatus::Available && sealed_before_hardlink.front().executable,
@@ -1850,8 +1861,8 @@ void test_lsp_builtin_discovery_safety()
   auto hardlinked = ava::lsp::inspect_builtin_servers({"clangd"}, workspace, lsp_anchors(workspace), builtin_discovery_for_test(hardlink_bin, true));
   expect(hardlinked.front().status == ava::lsp::BuiltinServerStatus::Unsafe, "built-in discovery rejects a user-local executable with more than one hard link");
 
-  expect(!std::filesystem::exists(root / "downloaded") && !std::filesystem::exists(root / "package-manager-marker"),
-         "passive built-in discovery performs no download or package-manager execution");
+  expect(std::filesystem::file_size(launch_marker) == 0,
+         "passive built-in discovery and failed launch revalidation never invoke the fixture, even to probe its version");
 }
 
 void test_lsp_builtin_root_selection()

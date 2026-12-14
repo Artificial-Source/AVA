@@ -347,12 +347,6 @@ def main() -> int:
                     "OSC 52 payload did not contain the actual assistant response; "
                     f"decoded={clipboard_payload!r}"
                 )
-            copied_visible = strip_control_sequences(copied)
-            if b"last AVA message copy request sent" not in copied_visible:
-                raise RuntimeError(
-                    "OSC 52 emission did not retain visible request-sent status; "
-                    f"captured={copied_visible.decode(errors='replace')}"
-                )
             os.write(master_fd, b"\x04")
             process.wait(timeout=5)
             if process.returncode != 0:

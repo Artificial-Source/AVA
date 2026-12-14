@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -276,6 +277,20 @@ void spawn_term_ignoring_descendant(Options const& options)
   {
   }
   close(readiness_pipe[0]);
+}
+
+void record_discovery_probe(char const* argv0)
+{
+  std::error_code error;
+  auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
+  if (error)
+    executable = argv0;
+
+  // Only copies with a pre-created sidecar opt in. Record before parsing
+  // arguments so even a version probe with a stripped environment is visible.
+  std::fstream marker(executable.parent_path() / ".ava-fake-lsp-invocations", std::ios::in | std::ios::out | std::ios::ate);
+  if (marker)
+    marker << "started\n";
 }
 
 void write_launch_marker(std::string const& path)
@@ -566,6 +581,7 @@ void respond_references(long long id, bool did_open)
 
 int main(int argc, char** argv)
 {
+  record_discovery_probe(argv[0]);
   auto const options = parse_options(argc, argv);
   write_builtin_clangd_marker(options);
   write_launch_marker(options.launch_marker_path);

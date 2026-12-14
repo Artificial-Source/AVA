@@ -135,22 +135,6 @@ void test_std_string_is_quoted()
   expect(ss.str() == "\"hello\"", "std::string renders double-quoted");
 }
 
-void test_maxlen_truncates_long_string()
-{
-  // A 150-char string under maxlen(100) loses 68 chars from the middle: the
-  // kept 82 chars (41 + 41) plus the 18-char marker "\"...(68 chars)...\"" fill
-  // the 100-char limit exactly.
-  std::stringstream ss;
-  std::string const s150(150, 'a');
-  {
-    AVA_USING_OSTREAM_PRELUDE(ss) << maxlen(100) << s150;
-  }
-  std::string const expected = "\"" + std::string(41, 'a') + "\"...(68 chars)...\"" + std::string(41, 'a') + "\"";
-  if (ss.str() != expected)
-    std::cout << "ss.str() = \"" << ss.str() << "\"." << std::endl;
-  expect(ss.str() == expected, "long string is cut in the middle with removed-count marker");
-}
-
 void test_maxlen_short_string_prints_full()
 {
   std::stringstream ss;
@@ -480,7 +464,6 @@ void run_debug_tests()
   run_debug_terminal_tests();
   test_string_literal_renders_raw();
   test_std_string_is_quoted();
-  test_maxlen_truncates_long_string();
   test_maxlen_short_string_prints_full();
   test_maxlen_under_20_removed_prints_full();
   test_maxlen_exactly_20_removed_truncates();

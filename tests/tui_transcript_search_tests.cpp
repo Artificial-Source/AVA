@@ -172,8 +172,8 @@ void test_transcript_search_projection_match_and_modal_updates_are_suffix_bounde
   auto const tail_realignments = cache.match_entry_realign_count();
   auto const tail_splices = cache.match_entry_splice_count();
   auto const tail_modal_rows = modal_row_build_count;
-  auto const query_builds = cache.projection_build_count();
   auto query_update = cache.update_query("RETAINED ITEM");
+  auto const query_builds = cache.projection_build_count();
   ava::tui::detail::update_transcript_search_select_list_rows(view, cache.matches(), cache.query(), query_update.first_changed_match_row,
                                                               modal_row_build_count);
   auto const query_scans = cache.match_projection_evaluation_count();
@@ -208,9 +208,8 @@ void test_transcript_search_projection_match_and_modal_updates_are_suffix_bounde
              initial_scans == ava::tui::kMaxTranscriptItems && cache.matches().size() == 1000 && tail_update.first_changed_match_row == 999 &&
              tail_builds == initial_builds + 1 && tail_layout_visits == initial_layout_visits + 1 && tail_scans == initial_scans + 1 &&
              tail_realignments == initial_realignments && tail_splices == initial_splices + 1 && tail_modal_rows == initial_modal_rows + 1 &&
-             query_builds == initial_builds + 1 && query_update.first_changed_match_row == 0 &&
-             query_scans == initial_scans + 1 + ava::tui::kMaxTranscriptItems && same_query_update.first_changed_match_row == 1000 &&
-             same_query_scans == query_scans && repeated_tail_update.first_changed_match_row == 999 &&
+             query_builds == tail_builds && query_update.first_changed_match_row == 0 && query_scans == initial_scans + 1 + ava::tui::kMaxTranscriptItems &&
+             same_query_update.first_changed_match_row == 1000 && same_query_scans == query_scans && repeated_tail_update.first_changed_match_row == 999 &&
              repeated_layout_visits == before_repeated_layout_visits + 1 && repeated_scans == before_repeated_scans + 1 &&
              repeated_realignments == before_repeated_realignments && repeated_splices == before_repeated_splices + 1 &&
              repeated_modal_rows == before_repeated_modal_rows + 1 && empty_tail_update.first_changed_match_row == 999 &&

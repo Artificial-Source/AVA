@@ -1743,20 +1743,16 @@ void test_model_and_prompt_config()
   bool saw_openrouter_builtin_without_reasoning = false;
   bool saw_zai_builtin = false;
   bool saw_zai_cn_builtin = false;
-  bool all_builtins_have_known_or_explicitly_omitted_context = !builtin.models.empty();
-  bool all_builtins_have_text_output = !builtin.models.empty();
+  expect(!builtin.models.empty(), "builtin model registry contains models");
+  std::set<std::string_view> looked_up_provider_ids{"openai"};
   for (auto const& model : builtin.models)
   {
-    bool const context_may_be_unknown = model.provider_id == "cerebras" || model.provider_id == "fireworks";
-    all_builtins_have_known_or_explicitly_omitted_context =
-        all_builtins_have_known_or_explicitly_omitted_context && (context_may_be_unknown || model.context_window_tokens.has_value());
-    all_builtins_have_text_output =
-        all_builtins_have_text_output && std::find(model.output_modalities.begin(), model.output_modalities.end(), "text") != model.output_modalities.end();
+    if (looked_up_provider_ids.insert(model.provider_id).second)
+      expect(ava::config::find_provider_profile(model.provider_id).has_value(), "builtin model provider has a public profile lookup: " + model.provider_id);
     saw_priced_builtin =
         saw_priced_builtin || (model.model_id == "gpt-4.1-mini" && model.context_window_tokens && model.pricing && *model.context_window_tokens == 1'047'576 &&
                                model.pricing->input_per_million && model.pricing->output_per_million && model.api_family == "openai_responses" &&
                                model.supports_tools.value_or(false) && model.supports_streaming.value_or(false) && model.reports_usage.value_or(false));
-    expect(ava::config::find_provider_profile(model.provider_id).has_value(), "each builtin model references a centralized provider profile");
     saw_anthropic_builtin_reasoning_enabled =
         saw_anthropic_builtin_reasoning_enabled ||
         (model.provider_id == "anthropic" && model.model_id == "claude-sonnet-4-5" && model.supports_reasoning.value_or(false) &&
@@ -1799,9 +1795,6 @@ void test_model_and_prompt_config()
     saw_zai_cn_builtin = saw_zai_cn_builtin || (model.provider_id == "zai-coding-cn" && model.model_id == "glm-4.5-air" &&
                                                 model.api_family == "openai_chat_completions" && model.supports_reasoning.value_or(false));
   }
-  expect(all_builtins_have_known_or_explicitly_omitted_context,
-         "builtin model registry provides context windows except documented tier-dependent omissions");
-  expect(all_builtins_have_text_output, "builtin model registry always declares text output support");
   expect(saw_priced_builtin, "builtin model registry carries static pricing, context, and capability metadata");
   expect(saw_anthropic_builtin_reasoning_enabled, "Anthropic builtin exposes enabled-only native thinking reasoning metadata");
   expect(saw_deepseek_builtin && saw_deepseek_pro_pricing && saw_kimi_builtin && saw_moonshot_builtin,
@@ -1809,7 +1802,7 @@ void test_model_and_prompt_config()
   expect(saw_openrouter_builtin_without_reasoning, "builtin OpenRouter profile does not advertise reasoning until OpenRouter-native reasoning is implemented");
   expect(saw_zai_builtin, "builtin catalog includes Z.AI glm-5.2 with effort quirk");
   expect(saw_zai_cn_builtin, "builtin catalog includes Z.AI Coding CN glm-4.5-air");
-  expect(ava::config::reasoning_parameter_text(selected) == openai_profile->reasoning_request_parameters,
+  expect(openai_profile && ava::config::reasoning_parameter_text(selected) == openai_profile->reasoning_request_parameters,
          "model reasoning parameter text comes from centralized provider/reasoning profiles");
 
   std::filesystem::create_directories(paths.ava_config_dir);

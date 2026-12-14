@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -100,42 +99,59 @@ def main() -> int:
         if wire.returncode != 0 or wire.stdout != wire_lines[1]:
             fail(f"real get_protocol wire output drifted: status={wire.returncode} stdout={wire.stdout!r} stderr={wire.stderr!r}")
 
-        for case in framing["cases"]:
+        batch = bytearray()
+        expected_responses: list[tuple[str, str, str | None]] = []
+        cases = framing["cases"]
+        for index, case in enumerate(cases):
+            name = case["name"]
             input_bytes = bytes.fromhex(case["input_hex"])
-            inbound = input_bytes.split(b"\n")
-            if inbound[-1] == b"":
-                inbound.pop()
+            unterminated = case.get("accepted", False)
+            if unterminated:
+                if input_bytes.endswith(b"\n") or index != len(cases) - 1:
+                    fail(f"framing case {name} must be the unterminated final record")
+                inbound = input_bytes.split(b"\n")
+            else:
+                if not input_bytes.endswith(b"\n"):
+                    fail(f"framing case {name} must end with LF")
+                inbound = input_bytes[:-1].split(b"\n")
             if case.get("strip_single_trailing_cr", False):
-                if not any(record.endswith(b"\r") for record in inbound):
-                    fail(f"framing case {case['name']} does not exercise its CR stripping contract")
-                inbound = [record[:-1] if record.endswith(b"\r") else record for record in inbound]
+                if not all(record.endswith(b"\r") for record in inbound):
+                    fail(f"framing case {name} does not exercise CRLF")
+                inbound = [record[:-1] for record in inbound]
             if "records" in case and [record.decode("utf-8") for record in inbound] != case["records"]:
-                fail(f"framing case {case['name']} inbound records drifted")
-            run = subprocess.run(
-                [str(args.ava), "--rpc", "--offline"],
-                input=bytes.fromhex(case["input_hex"]),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=workspace,
-                env=env,
-                check=False,
-                timeout=test_timeout(5),
-            )
-            try:
-                decoded = run.stdout.decode("utf-8", errors="strict")
-                records = [json.loads(line) for line in decoded.splitlines()]
-            except (UnicodeDecodeError, json.JSONDecodeError) as error:
-                fail(f"real framing case {case['name']} emitted invalid UTF-8/JSON: {error}")
-            expected_record_count = case.get("recoverable_errors", len(case.get("records", [""])))
-            if run.returncode != 0 or len(records) != expected_record_count:
-                fail(f"real framing case {case['name']} drifted: status={run.returncode} records={records!r} stderr={run.stderr!r}")
-            if case.get("accepted", False) and (input_bytes.endswith(b"\n") or not records):
-                fail(f"framing case {case['name']} did not exercise an accepted unterminated final record")
-            expected_id = case.get("recoverable_error_id", "")
-            expected_code = case.get("error_code", "invalid_request")
-            if any(record.get("id") != expected_id or record.get("success") is not False or record.get("error", {}).get("code") != expected_code
-                   for record in records):
-                fail(f"real framing case {case['name']} did not recover with {expected_id!r}/{expected_code}: {records!r}")
+                fail(f"framing case {name} inbound records drifted")
+            batch.extend(input_bytes)
+            if "response_id" in case:
+                expected_responses.append((name, case["response_id"], None))
+            else:
+                expected_id = case.get("recoverable_error_id", "")
+                expected_code = case.get("error_code", "invalid_request")
+                expected_responses.extend([(name, expected_id, expected_code)] * case.get("recoverable_errors", 1))
+
+        run = subprocess.run(
+            [str(args.ava), "--rpc", "--offline"],
+            input=batch,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=workspace,
+            env=env,
+            check=False,
+            timeout=test_timeout(5),
+        )
+        try:
+            records = [json.loads(line) for line in run.stdout.decode("utf-8", errors="strict").splitlines()]
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            fail(f"real framing stream emitted invalid UTF-8/JSON: {error}")
+        if run.returncode != 0 or len(records) != len(expected_responses):
+            fail(f"real framing stream drifted: status={run.returncode} records={records!r} stderr={run.stderr!r}")
+        for (name, expected_id, error_code), response in zip(expected_responses, records, strict=True):
+            if not isinstance(response, dict) or response.get("type") != "response" or response.get("id") != expected_id:
+                fail(f"framing case {name} expected response id {expected_id!r}, got {response!r}")
+            if error_code is None:
+                if response.get("success") is not True or response.get("result", {}).get("protocol_version") != manifest["protocol_version"]:
+                    fail(f"framing case {name} expected protocol negotiation to succeed: {response!r}")
+            elif response.get("success") is not False or response.get("error", {}).get("code") != error_code:
+                fail(f"framing case {name} expected recoverable error {error_code!r}: {response!r}")
     return 0
 
 

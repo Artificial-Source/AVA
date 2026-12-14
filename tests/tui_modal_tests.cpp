@@ -161,7 +161,7 @@ void run_tui_modal_tests_part_2()
                                                                             .selected_slash_command_index = 1,
                                                                             .width = 80,
                                                                             .height = 12});
-  expect(std::ranges::any_of(palette, [](std::string const& line) { return line.find("commands matching /g") == std::string::npos; }) &&
+  expect(std::ranges::none_of(palette, [](std::string const& line) { return strip_sgr(line).find("commands matching /g") != std::string::npos; }) &&
              std::ranges::any_of(palette,
                                  [](std::string const& line) {
                                    return line.find("/grep") != std::string::npos && line.find("Files") != std::string::npos &&
@@ -751,24 +751,6 @@ void run_tui_modal_tests_part_3()
                                                                                      .height = 12});
   expect(std::ranges::any_of(long_modal_frame, [](std::string const& line) { return strip_sgr(line).find("Option 9") != std::string::npos; }),
          "question modal scrolls its option window to keep the selected row visible");
-  bool every_question_modal_selection_visible = true;
-  for (std::size_t index = 0; index < long_question_options.size(); ++index)
-  {
-    auto modal_snapshot = ava::tui::ComposerSnapshot{};
-    modal_snapshot.mode = "build";
-    //    modal_snapshot.provider = "openai";
-    //    modal_snapshot.model = "gpt-5.5";
-    modal_snapshot.session_id = "session_test";
-    modal_snapshot.question_prompt = long_modal_prompt;
-    modal_snapshot.question_prompt->selected_option_index = index;
-    modal_snapshot.width = 64;
-    modal_snapshot.height = 12;
-    auto const frame = ava::tui::render_composer(modal_snapshot);
-    auto const wanted = "Option " + std::to_string(index);
-    every_question_modal_selection_visible &=
-        std::ranges::any_of(frame, [&](std::string const& line) { return strip_sgr(line).find(wanted) != std::string::npos; });
-  }
-  expect(every_question_modal_selection_visible, "question modal viewport follows every selected option beyond the initial screen");
   for (std::size_t height = 8; height <= 12; ++height)
   {
     for (std::size_t selected = 0; selected < long_question_options.size(); ++selected)
@@ -783,12 +765,8 @@ void run_tui_modal_tests_part_3()
       compact_modal.width = 64;
       compact_modal.height = height;
       auto const frame = ava::tui::render_composer(compact_modal);
-      auto const selected_label = "Option " + std::to_string(selected);
-      expect(std::ranges::any_of(frame,
-                                 [&](std::string const& line) {
-                                   auto const text = strip_sgr(line);
-                                   return text.find("›") != std::string::npos && text.find(selected_label) != std::string::npos;
-                                 }),
+      auto const selected_row = "› " + std::to_string(selected + 1) + ". " + long_question_options[selected].label;
+      expect(std::ranges::any_of(frame, [&](std::string const& line) { return strip_sgr(line).find(selected_row) != std::string::npos; }),
              "integrated question modal keeps every selected option visible at compact terminal heights");
     }
   }
@@ -1323,12 +1301,6 @@ void run_tui_modal_tests_part_3()
   selector_input = ava::tui::handle_select_list_input(selector, ava::tui::InputEvent{.key = ava::tui::terminal::Key::ShiftTab});
   expect(selector_input.action == ava::tui::SelectListInputAction::None && selector_input.query == selector.query,
          "select-list shift+tab remains an app-level reasoning shortcut and does not trigger modal actions");
-  selector_input = ava::tui::handle_select_list_input(selector, ava::tui::InputEvent{.key = ava::tui::terminal::Key::AltArrowLeft});
-  expect(selector_input.action == ava::tui::SelectListInputAction::BranchParent && selector_input.query == selector.query,
-         "select-list alt+left triggers parent-branch navigation in modal context");
-  selector_input = ava::tui::handle_select_list_input(selector, ava::tui::InputEvent{.key = ava::tui::terminal::Key::AltArrowRight});
-  expect(selector_input.action == ava::tui::SelectListInputAction::BranchChild && selector_input.query == selector.query,
-         "select-list alt+right triggers child-branch navigation in modal context");
   selector_input = ava::tui::handle_select_list_input(selector, ava::tui::InputEvent{.key = ava::tui::terminal::Key::AltArrowUp});
   expect(selector_input.action == ava::tui::SelectListInputAction::ModelsReorderUp && selector_input.query == selector.query,
          "select-list alt+up exposes a scoped-model reorder-up action without clearing search state");

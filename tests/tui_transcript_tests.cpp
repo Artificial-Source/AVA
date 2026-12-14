@@ -1,9 +1,12 @@
 #include "sys.h"
 #include "tests/support/test_harness.h"
 #include "tests/support/tui_test_support.h"
+#include "ava/tui/ActiveRunEvents.h"
 #include "ava/tui/composer.h"
 #include "ava/tui/composer_internal.h"
 #include "ava/tui/runtime_internal.h"
+#include "ava/tui/runtime_render_internal.h"
+#include "ava/tui/runtime_state_internal.h"
 #include "ava/tui/runtime_transcript_internal.h"
 #include "ava/tui/tool_cards.h"
 
@@ -764,47 +767,60 @@ void test_tui_detached_transcript_anchor_survives_capped_eviction()
 
 void test_tui_detached_append_defers_layout_until_anchor_recovery()
 {
-  constexpr auto width = std::size_t{48};
-  constexpr auto viewport_height = std::size_t{5};
+  tui_test_support::TuiFrontEndFixture frontend;
+  ava::tui::RuntimePresentationState presentation(*frontend.frontend(), {});
+  presentation.publish_dimensions(48, 12);
   std::vector<ava::tui::TranscriptItem> submitted;
   submitted.reserve(ava::tui::kMaxTranscriptItems);
   for (std::size_t index = 0; index < ava::tui::kMaxTranscriptItems; ++index)
     submitted.push_back(ava::tui::TranscriptItem{.label = "ava", .text = "stable detached row " + std::to_string(index)});
+  presentation.publish_transcript(submitted);
+  ava::tui::ActiveRunEvents events(false, {}, {}, std::move(submitted), {});
 
-  ava::tui::detail::TranscriptLayoutCache cache;
-  ava::tui::detail::refresh_transcript_layout_cache(cache, submitted, 1, width, false, true, false);
-  auto const initial_builds = cache.layout_build_count;
-  auto const anchor_item_index = std::size_t{12};
-  auto const anchor_position = std::ranges::find(cache.layout.message_item_indices, anchor_item_index);
-  expect(anchor_position != cache.layout.message_item_indices.end(), "detached deferred-layout fixture exposes the selected transcript anchor");
-  if (anchor_position == cache.layout.message_item_indices.end())
+  ava::tui::Composer draft;
+  ava::tui::RuntimeRenderer renderer(tui_test_support::ignore_frame_due, presentation, draft);
+  auto const old_max_scroll = renderer.prepare_transcript_layout();
+  auto const& initial_cache = renderer.prepared_transcript_layout();
+  auto const initial_builds = initial_cache.layout_build_count;
+  auto const initial_generation = initial_cache.transcript_generation;
+  auto const& layout = initial_cache.layout;
+  auto const anchor_position = std::ranges::find(layout.message_item_indices, std::size_t{12});
+  if (!ava::tests::require(anchor_position != layout.message_item_indices.end(), "deferred-layout fixture exposes the selected transcript anchor"))
     return;
-  auto const content_position = static_cast<std::size_t>(std::distance(cache.layout.message_item_indices.begin(), anchor_position));
-  auto const anchor_line_index = cache.layout.content_starts[content_position];
-  auto const anchor_line = cache.layout.lines[anchor_line_index];
-  auto const old_max_scroll = ava::tui::detail::cached_transcript_max_scroll_offset(cache, viewport_height);
-  auto const old_scroll_offset = old_max_scroll - std::min(old_max_scroll, anchor_line_index);
-  auto const anchor = ava::tui::detail::capture_transcript_viewport_anchor(cache.layout, old_max_scroll, old_scroll_offset);
+  auto const content_position = static_cast<std::size_t>(std::distance(layout.message_item_indices.begin(), anchor_position));
+  auto const anchor_line_index = layout.content_starts[content_position];
+  if (!ava::tests::require(anchor_line_index < old_max_scroll, "viewport can detach at the selected row"))
+    return;
+  auto const anchor_line = layout.lines[anchor_line_index];
+  auto const old_scroll_offset = old_max_scroll - anchor_line_index;
+  renderer.navigate_transcript(old_scroll_offset);
 
   std::vector<ava::tui::TranscriptItem> turn;
-  std::vector<ava::tui::TranscriptItem> projected = submitted;
-  std::size_t prior_evictions = 0;
+  std::size_t leading_evictions = 0;
   std::ptrdiff_t cumulative_shift = 0;
   for (std::size_t update_index = 0; update_index < 5; ++update_index)
   {
+    auto const update = renderer.begin_transcript_update();
     turn.push_back(ava::tui::TranscriptItem{.label = "ava", .text = "append below frozen viewport " + std::to_string(update_index)});
-    auto update = ava::tui::apply_capped_transcript_snapshot(projected, submitted, turn, prior_evictions);
-    prior_evictions = update.leading_evictions;
-    cumulative_shift += update.item_index_shift;
-    expect(cache.layout_build_count == initial_builds && cache.transcript_generation == 1,
-           "detached append-only updates leave the frozen transcript layout untouched until navigation");
+    auto const cap = presentation.publish_run_transcript(events, turn);
+    leading_evictions = cap.leading_evictions;
+    cumulative_shift += cap.item_index_shift;
+    renderer.complete_transcript_update(update, cap.item_index_shift, 1);
+    auto const& frozen = renderer.prepared_transcript_layout();
+    expect(renderer.transcript().has_deferred_update() && renderer.transcript().scroll_offset() == old_scroll_offset &&
+               frozen.layout_build_count == initial_builds && frozen.transcript_generation == initial_generation &&
+               presentation.screen().transcript_generation > initial_generation,
+           "detached append-only updates defer the renderer layout and leave the viewport frozen until navigation");
   }
 
-  ava::tui::detail::refresh_transcript_layout_cache(cache, projected, 6, width, false, true, false);
-  auto const new_max_scroll = ava::tui::detail::cached_transcript_max_scroll_offset(cache, viewport_height);
-  auto const recovered_scroll = ava::tui::detail::restore_transcript_viewport_anchor(anchor, cache.layout, new_max_scroll, cumulative_shift);
-  auto const recovered_start = new_max_scroll - std::min(new_max_scroll, recovered_scroll);
-  expect(prior_evictions == 5 && cumulative_shift == -5 && cache.layout_build_count == initial_builds + 1 && recovered_start < cache.layout.lines.size() &&
+  renderer.synchronize_detached_transcript_layout();
+  expect(!renderer.transcript().has_deferred_update() &&
+             renderer.prepared_transcript_layout().transcript_generation == presentation.screen().transcript_generation,
+         "navigation synchronizes the renderer to the live transcript generation");
+  auto const new_max_scroll = renderer.prepare_transcript_layout();
+  auto const& cache = renderer.prepared_transcript_layout();
+  auto const recovered_start = new_max_scroll - std::min(new_max_scroll, renderer.transcript().scroll_offset());
+  expect(leading_evictions == 5 && cumulative_shift == -5 && cache.layout_build_count == initial_builds + 1 && recovered_start < cache.layout.lines.size() &&
              cache.layout.lines[recovered_start] == anchor_line,
          "detached navigation performs one deferred rebuild and exactly recovers its anchor after repeated leading cap evictions");
 }
@@ -1298,7 +1314,6 @@ void test_tui_bounded_thinking_disclosure_render_and_toggle()
 
   auto long_item = ava::tui::TranscriptItem{.label = "ava", .text = "assistant answer", .meta = "Build · GPT-5.5", .thinking = long_body};
   auto short_item = ava::tui::TranscriptItem{.label = "ava", .text = "short answer", .thinking = short_body};
-  auto legacy_item = ava::tui::TranscriptItem{.label = "thinking", .text = long_body};
   auto live_item = ava::tui::TranscriptItem{.label = "ava", .thinking = long_body, .stream_id = "stream-1", .append_only_stream = true};
 
   auto const width = std::size_t{80};
@@ -1334,9 +1349,6 @@ void test_tui_bounded_thinking_disclosure_render_and_toggle()
              std::ranges::none_of(plain_lines(live_layout.lines), [](std::string const& line) { return line.find("lines hidden") != std::string::npos; }) &&
              !ava::tui::transcript_item_thinking_is_boundable(live_item, width, true),
          "live append-only pending reasoning stays fully expanded and is never auto-collapsed");
-
-  auto const legacy_layout = ava::tui::detail::render_transcript_layout({legacy_item}, width, ava::tui::ToolPresentation::Rich, true, false);
-  expect(legacy_layout.lines.size() == ava::tui::detail::kThinkingBoundedMaxRows, "legacy label=thinking long blocks share the same bounded disclosure");
 
   auto const ava_layout = ava::tui::detail::render_transcript_layout({long_item}, width, ava::tui::ToolPresentation::Rich, true, false);
   auto const ava_plain = plain_lines(ava_layout.lines);

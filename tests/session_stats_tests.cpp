@@ -97,7 +97,8 @@ void test_session_stats_saturates_large_usage_and_costs()
 {
   std::ostringstream maximum_cost;
   maximum_cost << std::scientific << std::setprecision(std::numeric_limits<long double>::max_digits10) << std::numeric_limits<long double>::max();
-  auto make_usage_entry = [&](std::string id, std::string parent, long long input_tokens, long long total_tokens, std::string cost) {
+  auto const cost = maximum_cost.str();
+  auto make_usage_entry = [&cost](std::string id, std::string parent, long long input_tokens, long long total_tokens) {
     return ava::session::SessionEntry{.id = std::move(id),
                                       .parent_id = std::move(parent),
                                       .type = ava::session::EntryType::AssistantMessage,
@@ -106,8 +107,8 @@ void test_session_stats_saturates_large_usage_and_costs()
                                                    std::to_string(total_tokens) + ",\"cost_usd\":" + cost + ",\"source\":\"provider\"}}"};
   };
   std::vector<ava::session::SessionEntry> const entries = {
-      make_usage_entry("large_usage_1", "", LLONG_MAX - 2, LLONG_MAX - 1, maximum_cost.str()),
-      make_usage_entry("large_usage_2", "large_usage_1", 9, 7, "1.0"),
+      make_usage_entry("large_usage_1", "", LLONG_MAX - 2, LLONG_MAX - 1),
+      make_usage_entry("large_usage_2", "large_usage_1", 9, 7),
   };
   auto const stats = ava::session::compute_session_stats(entries);
   expect(stats && stats->input_tokens && *stats->input_tokens == LLONG_MAX && stats->total_tokens && *stats->total_tokens == LLONG_MAX &&

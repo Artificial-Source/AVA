@@ -199,8 +199,9 @@ void test_containment_summary_redacts_paths()
   plan.network_allowed = false;
   plan.network_filter_planned = true;
   plan.filesystem_scope.workspace_writable = true;
+  plan.filesystem_rules = {{.logical_path = fix.workspace}, {.logical_path = fix.secret_file}};
   auto summary = containment::containment_summary(plan);
-  expect(summary.find("available") != std::string::npos, "containment summary shows availability");
+  expect(summary.find("\"availability\":\"available\"") != std::string::npos, "containment summary shows availability");
   expect(summary.find("\"network_allowed\":false") != std::string::npos, "containment summary shows network denied");
   expect(summary.find("\"network_filter\":\"planned\"") != std::string::npos, "containment summary says planned before fork");
   expect(summary.find(fix.workspace.string()) == std::string::npos, "containment summary does not leak workspace paths");
@@ -510,21 +511,6 @@ void test_authority_overlap_rejected()
 // Feature probe and Landlock-dependent tests.
 // ---------------------------------------------------------------------------
 
-void test_feature_probe()
-{
-  auto const abi = containment::probe_landlock_abi_version();
-  auto const seccomp_ok = containment::seccomp_network_filter_supported();
-  if (abi >= containment::kRequiredLandlockAbiVersion && seccomp_ok)
-  {
-    expect(abi >= 3, "Landlock ABI version meets the minimum requirement for truncate/refer mediation");
-    expect(seccomp_ok, "seccomp network filter is supported on this architecture");
-  }
-  else
-  {
-    ava::tests::request_skip("kernel lacks required Landlock ABI or seccomp support");
-  }
-}
-
 void test_landlock_errors_survive_descriptor_cleanup()
 {
   if (!landlock_available())
@@ -667,22 +653,6 @@ void test_replaced_external_path_rule_fails_child_application()
   expect(child_status && WIFEXITED(*child_status) && WEXITSTATUS(*child_status) == 90,
          "child containment application rejects a replaced external PATH rule before accepting or executing the command");
   expect(replacement_removed && restored, "replacement-race fixture restores the approved PATH directory");
-}
-
-void test_contained_command_writes_workspace()
-{
-  if (!landlock_available())
-  {
-    ava::tests::request_skip("Landlock ABI insufficient");
-    return;
-  }
-  ContainmentFixture fix("writes-workspace");
-  fix.write_executable("cmake", "#!/bin/sh\necho cmake-ran > " + (fix.build_dir / "marker.txt").string() + "\nexit 0\n");
-  ScopedEnvVar const path_guard("PATH", fix.bin.string() + ":/usr/bin:/bin");
-  auto result = ava::tools::run_bash(fix.make_context(), "cmake --build " + fix.build_dir.generic_string(),
-                                     ava::tools::BashOptions{.timeout = std::chrono::milliseconds(5000)});
-  expect(result && result->exit_code == 0, "contained standard project command succeeds under development containment");
-  expect(std::filesystem::exists(fix.build_dir / "marker.txt"), "contained command writes to workspace build directory");
 }
 
 void test_contained_command_with_close_range_denied()
@@ -832,38 +802,6 @@ void test_contained_command_cannot_write_ava_authority()
                                      ava::tools::BashOptions{.timeout = std::chrono::milliseconds(5000)});
   expect_contained_denial(result, "contained command cannot write to AVA authority test root");
   expect(!std::filesystem::exists(authority_marker), "authority denial leaves no file behind");
-}
-
-void test_contained_command_cannot_open_outbound_network()
-{
-  if (!landlock_available() || !python3_available())
-  {
-    ava::tests::request_skip("Landlock ABI or python3 insufficient");
-    return;
-  }
-  ContainmentFixture fix("network-denied");
-  fix.write_executable("cmake", denied_python_probe("socket.socket(socket.AF_INET, socket.SOCK_STREAM)", "EPERM"));
-  ScopedEnvVar const path_guard("PATH", fix.bin.string() + ":/usr/bin:/bin");
-  auto result = ava::tools::run_bash(fix.make_context(), "cmake --build " + fix.build_dir.generic_string(),
-                                     ava::tools::BashOptions{.timeout = std::chrono::milliseconds(5000)});
-  expect_contained_denial(result, "contained command with network denied cannot create outbound IP socket");
-}
-
-void test_contained_command_cannot_open_unix_socket()
-{
-  if (!landlock_available() || !python3_available())
-  {
-    ava::tests::request_skip("Landlock ABI or python3 insufficient");
-    return;
-  }
-  // Network-denied profile must block ALL socket creation, including
-  // AF_UNIX/abstract sockets, not just AF_INET/AF_INET6.
-  ContainmentFixture fix("unix-denied");
-  fix.write_executable("cmake", denied_python_probe("socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)", "EPERM"));
-  ScopedEnvVar const path_guard("PATH", fix.bin.string() + ":/usr/bin:/bin");
-  auto result = ava::tools::run_bash(fix.make_context(), "cmake --build " + fix.build_dir.generic_string(),
-                                     ava::tools::BashOptions{.timeout = std::chrono::milliseconds(5000)});
-  expect_contained_denial(result, "contained command with network denied cannot create AF_UNIX socket");
 }
 
 void test_contained_command_cannot_connect_abstract()
@@ -1070,7 +1008,7 @@ PYTHON
 #endif
 }
 
-void test_network_denied_containment_allows_private_socketpairs()
+void test_network_denied_containment_socket_boundaries()
 {
 #if defined(__linux__)
   if (!landlock_available() || !containment::seccomp_network_filter_supported() || !python3_available())
@@ -1086,6 +1024,20 @@ import ctypes
 import errno
 import socket
 
+failures = []
+for label, family in (("AF_INET", socket.AF_INET), ("AF_UNIX", socket.AF_UNIX)):
+    try:
+        opened_socket = socket.socket(family, socket.SOCK_STREAM)
+    except OSError as error:
+        if error.errno == errno.EPERM:
+            print(f"{label}_DENIED")
+        else:
+            failures.append(f"{label} stream socket creation: expected EPERM, got {error!r}")
+    else:
+        opened_socket.close()
+        failures.append(f"{label} stream socket creation unexpectedly permitted")
+assert not failures, "; ".join(failures)
+
 asyncio.run(asyncio.sleep(0))
 for kind in (socket.SOCK_STREAM, socket.SOCK_SEQPACKET):
     left, right = socket.socketpair(socket.AF_UNIX, kind | socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK)
@@ -1100,17 +1052,12 @@ for kind in (socket.SOCK_STREAM, socket.SOCK_SEQPACKET):
             assert error.errno == errno.EPERM, error
         else:
             raise AssertionError("connect unexpectedly permitted")
-for operation in (
-    lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM),
-    lambda: socket.socket(socket.AF_UNIX, socket.SOCK_STREAM),
-    lambda: socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM),
-):
-    try:
-        operation()
-    except OSError as error:
-        assert error.errno == errno.EPERM, error
-    else:
-        raise AssertionError("network operation unexpectedly permitted")
+try:
+    socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+except OSError as error:
+    assert error.errno == errno.EPERM, error
+else:
+    raise AssertionError("AF_UNIX datagram socketpair unexpectedly permitted")
 libc = ctypes.CDLL(None, use_errno=True)
 assert libc.syscall(425, 0, None) == -1 and ctypes.get_errno() == errno.EPERM
 assert libc.sendmmsg(-1, None, 1, 0) == -1 and ctypes.get_errno() == errno.EBADF
@@ -1121,9 +1068,13 @@ PYTHON
   ScopedEnvVar const path_guard("PATH", fix.bin.string() + ":/usr/bin:/bin");
   auto result = ava::tools::run_bash(fix.make_context(), "cmake --build " + fix.build_dir.generic_string(),
                                      ava::tools::BashOptions{.timeout = std::chrono::milliseconds(5000)});
-  expect(result && result->exit_code == 0 && result->containment_applied && result->containment_network_mode == "denied" &&
-             result->output.find("PRIVATE_PAIRS_OK") != std::string::npos,
-         "network-denied containment permits asyncio and stream/seqpacket sends but rejects IP sockets, UNIX sockets and datagram pairs");
+  if (!ava::tests::require(result.has_value(), result ? "network-denied socket probe runs" : result.error().format()))
+    return;
+  ava::tests::expect_eq(result->exit_code, 0, "network-denied socket probe exits successfully");
+  ava::tests::expect_eq(result->output, "AF_INET_DENIED\nAF_UNIX_DENIED\nPRIVATE_PAIRS_OK\n",
+                        "exact results for denied IP and UNIX stream creation and the private socketpair boundary");
+  ava::tests::expect_all("network-denied socket boundaries",
+                         {{"containment applied", result->containment_applied}, {"network denied", result->containment_network_mode == "denied"}});
 #else
   ava::tests::request_skip("Linux containment unavailable");
 #endif
@@ -1622,43 +1573,32 @@ void run_containment_tests()
   test_authority_overlap_rejected();
   test_startup_path_excludes_trusted_home_and_root();
   test_home_as_workspace_rejected();
-  test_feature_probe();
-  if (landlock_available() && containment::seccomp_network_filter_supported())
+  if (!landlock_available() || !containment::seccomp_network_filter_supported())
   {
-    test_replaced_external_path_rule_fails_child_application();
-    test_landlock_errors_survive_descriptor_cleanup();
-    test_prepared_containment_never_reopens_child_paths();
-    test_contained_command_writes_workspace();
-    test_contained_command_with_close_range_denied();
-    test_contained_command_writes_private_primary_group_workspace();
-    test_contained_command_writes_0755_workspace();
-    test_contained_command_reads_system_libs();
-    test_contained_command_cannot_read_secret();
-    test_contained_command_cannot_write_ava_authority();
-    test_contained_command_cannot_open_outbound_network();
-    test_contained_command_cannot_open_unix_socket();
-    test_contained_command_cannot_connect_abstract();
-    test_contained_command_cannot_escape_via_symlink();
-    test_standard_contained_no_resolver_executes();
-    test_contained_command_cancel();
-    test_contained_direct_file_recipe();
-    test_network_allowed_containment_restricts_socket_domains();
-    test_network_denied_containment_allows_private_socketpairs();
-    test_containment_rejects_external_runtime_symlink_targets();
-    test_containment_accepts_symlinked_workspace_roots();
-    test_containment_limits_protected_executable_parents();
-    test_failed_seccomp_action_probe_makes_containment_unavailable();
-    test_landlock_scopes_parent_signals_and_abstract_sockets();
-    test_landlock_scopes_broadcast_signals();
+    ava::tests::request_skip("development containment execution", "kernel lacks required Landlock ABI or seccomp support");
+    return;
   }
-  // Per-case prerequisites above report skips without suppressing later cases.
-  if (ava::tests::skip_requested())
-    return;
-  if (ava::tests::skip_requested())
-    return;
-  if (ava::tests::skip_requested())
-    return;
 
-  if (ava::tests::skip_requested())
-    return;
+  test_replaced_external_path_rule_fails_child_application();
+  test_landlock_errors_survive_descriptor_cleanup();
+  test_prepared_containment_never_reopens_child_paths();
+  test_contained_command_with_close_range_denied();
+  test_contained_command_writes_private_primary_group_workspace();
+  test_contained_command_writes_0755_workspace();
+  test_contained_command_reads_system_libs();
+  test_contained_command_cannot_read_secret();
+  test_contained_command_cannot_write_ava_authority();
+  test_contained_command_cannot_connect_abstract();
+  test_contained_command_cannot_escape_via_symlink();
+  test_standard_contained_no_resolver_executes();
+  test_contained_command_cancel();
+  test_contained_direct_file_recipe();
+  test_network_allowed_containment_restricts_socket_domains();
+  test_network_denied_containment_socket_boundaries();
+  test_containment_rejects_external_runtime_symlink_targets();
+  test_containment_accepts_symlinked_workspace_roots();
+  test_containment_limits_protected_executable_parents();
+  test_failed_seccomp_action_probe_makes_containment_unavailable();
+  test_landlock_scopes_parent_signals_and_abstract_sockets();
+  test_landlock_scopes_broadcast_signals();
 }

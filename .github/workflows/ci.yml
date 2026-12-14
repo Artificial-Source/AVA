@@ -211,6 +211,9 @@ jobs:
             --require ava_release.provenance --require ava_release.install_component \
             --require ava_release.package_linux --require ava_release.package_linux.archive \
             --require ava_release.package_linux.paths --require ava_release.package_linux.snapshots \
+            --require ava_release.package_linux.snapshots.supplied_binary_swap \
+            --require ava_release.package_linux.snapshots.source_build_pinning \
+            --require ava_release.package_linux.snapshots.strict_rejection \
             --require ava_release.package_linux.cleanup --require ava_release.package_linux.inputs \
             --require ava_release.candidate_contract --require ava_release.publication_dry_run \
             --require ava_release.artifact_inspection

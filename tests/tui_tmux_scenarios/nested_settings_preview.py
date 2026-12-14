@@ -6,6 +6,7 @@ import re
 import time
 
 from tui_smoke_helpers import (
+    CSI_U_ESCAPE,
     POLL_INTERVAL,
     SmokeContext,
     capture,
@@ -75,7 +76,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         send_literal(tmux_exe, session, "/reload theme", before="C-u")
         wait_for(tmux_exe, session, r"/reload theme", f"{label}: reload draft")
         # Dismiss the reload-target completion, so that Enter submits the command instead of accepting a completion.
-        send_keys(tmux_exe, session, "Escape")
+        send_literal(tmux_exe, session, CSI_U_ESCAPE)
         wait_for_absent(tmux_exe, session, r"(?m)^\s*│\s+›\s+theme\s+Reload", f"{label}: reload completion dismissed")
         send_keys(tmux_exe, session, "Enter")
         wait_for(tmux_exe, session, r"display theme reloaded", label)
@@ -139,7 +140,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Theme",
-        r"Settings › Theme|Dark|Light|Plain|sunrise",
+        r"Dark|Light|Plain|sunrise",
         "display section before theme preview cancel",
     )
     before_preview = display_config.read_text(encoding="utf-8") if display_config.exists() else ""
@@ -160,7 +161,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Theme",
-        r"Settings › Theme|Dark|Light|Plain|sunrise",
+        r"Dark|Light|Plain|sunrise",
         "display section before theme confirm",
     )
     send_literal(tmux_exe, session, "light")
@@ -219,7 +220,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
     if "Settings › Theme" not in rebased:
         raise RuntimeError(f"external reload discarded the settings display frame\nscreen:\n{rebased}")
     save_evidence(root, "nested-settings-external-during-preview", rebased)
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_settings_root(tmux_exe, session, "esc after external rebase")
     close_nested_settings("closed after external rebase")
     # Hand edits of display.json are not reloaded automatically: apply the external edit explicitly.
@@ -254,7 +255,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Theme",
-        r"Settings › Theme|Dark|Light|Plain|sunrise",
+        r"Dark|Light|Plain|sunrise",
         "display section before unconfigured custom theme preview",
     )
     wait_for(tmux_exe, session, r"Dark[^\n]*current", "dark authority applied before sunrise preview")
@@ -274,7 +275,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Display",
-        r"Settings › Display|Images off|Width 60",
+        r"Images off|Width 60",
         "display section before image controls",
     )
     image_before = display_config.read_text(encoding="utf-8")
@@ -308,7 +309,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
     # Mouse selection in nested theme stays non-persisting.
     close_nested_settings("closed display settings before mouse theme")
     send_keys(tmux_exe, session, "C-u")
-    open_settings_section(tmux_exe, session, "Theme", r"Settings › Theme|Dark|Light", "theme rows before mouse selection")
+    open_settings_section(tmux_exe, session, "Theme", r"Dark|Light", "theme rows before mouse selection")
     send_literal(tmux_exe, session, "theme")
     mouse_rows = wait_for(tmux_exe, session, r"Search\s{2}theme", "theme rows for mouse select")
     dark_row = next(
@@ -349,7 +350,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Workspace",
-        r"Settings › Workspace|Trust project",
+        r"Trust project",
         "workspace section before trust action",
     )
     send_literal(tmux_exe, session, "Trust project")
@@ -376,7 +377,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Workspace",
-        r"Settings › Workspace|Trust project",
+        r"Trust project",
         "workspace section after trust action",
     )
     trust_row = wait_for(tmux_exe, session, r"trust trusted · enabled", "trust summary refreshed to trusted")
@@ -389,7 +390,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Workspace",
-        r"Settings › Workspace|Clear trust decision",
+        r"Clear trust decision",
         "workspace section before trust clear",
     )
     send_literal(tmux_exe, session, "Clear trust decision")
@@ -417,7 +418,7 @@ def scenario_nested_settings_preview(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Input",
-        r"Settings › Input|Reload",
+        r"Reload",
         "input section before keybinding reload",
     )
     send_literal(tmux_exe, session, "reload")

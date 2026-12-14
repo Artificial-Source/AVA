@@ -287,7 +287,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     )
     if "│  /help" in help_output:
         raise RuntimeError(f"active-run /help rendered its invocation as chat\nscreen:\n{help_output}")
-    send_keys(tmux_exe, active_session, "Escape")
+    send_literal(tmux_exe, active_session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, active_session, r"Command /help", "active-run help output closed")
     send_literal(tmux_exe, active_session, "/write active-card.txt active card detail", after="Enter")
     active_card_seed = wait_for(
@@ -402,7 +402,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     if "/jobs show missing-job" in active_jobs_output:
         raise RuntimeError(f"active /jobs leaked its arguments into command output chrome\nscreen:\n{active_jobs_output}")
     save_evidence(root, "active-run-local-command-output", active_jobs_output)
-    send_keys(tmux_exe, active_session, "Escape")
+    send_literal(tmux_exe, active_session, CSI_U_ESCAPE)
     active_jobs_closed = wait_for_absent(tmux_exe, active_session, r"Command /jobs", "active /jobs output closed")
     if "/jobs show missing-job" in active_jobs_closed:
         raise RuntimeError(f"active /jobs invocation remained in transcript after closing output\nscreen:\n{active_jobs_closed}")
@@ -434,7 +434,7 @@ def scenario_active_run(ctx: SmokeContext) -> None:
     compact_active_card = open_active_local_tool("/tool write", r"write.*wrote 18 bytes", "active local tool history compact modal")
     if "changed:" in compact_active_card or "ACTIVE-OLD-LINE-25" in compact_active_card:
         raise RuntimeError(f"active compact local history unexpectedly rendered expanded details\nscreen:\n{compact_active_card}")
-    send_keys(tmux_exe, active_session, "Escape")
+    send_literal(tmux_exe, active_session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, active_session, r"Command /tool", "active compact local tool history closed")
 
     set_active_details("rich")

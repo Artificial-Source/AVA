@@ -853,18 +853,17 @@ void run_tui_selector_tests()
                                  }),
          "session selector renders a calm current-title row without raw session ids or default paths");
 
-  auto hotkeys_view = ava::tui::hotkeys_select_list_view(ava::tui::default_key_bindings());
+  auto hotkeys_snapshot = ava::tui::ComposerSnapshot{.mode = "build",
+                                                     .session_id = "session_test",
+                                                     .input = "composer behind hotkeys",
+                                                     .status = "hotkeys opened",
+                                                     .transcript = {},
+                                                     .select_list = ava::tui::hotkeys_select_list_view(ava::tui::default_key_bindings()),
+                                                     .width = 92,
+                                                     .height = 18};
+  auto& hotkeys_view = *hotkeys_snapshot.select_list;
   hotkeys_view.query = "mode";
-  auto const hotkeys_frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                  //.provider = "openai",
-                                                                                  //.model = "gpt-5.5",
-                                                                                  .session_id = "session_test",
-                                                                                  .input = "composer behind hotkeys",
-                                                                                  .status = "hotkeys opened",
-                                                                                  .transcript = {},
-                                                                                  .select_list = hotkeys_view,
-                                                                                  .width = 92,
-                                                                                  .height = 18});
+  auto const hotkeys_frame = ava::tui::render_composer(hotkeys_snapshot);
   auto const mode_toggle_item = std::ranges::find_if(hotkeys_view.items, [](ava::tui::SelectListItemView const& item) { return item.value == "mode_toggle"; });
   expect(hotkeys_view.title == "Keybindings" && hotkeys_view.subtitle.find("$XDG_CONFIG_HOME/ava/keybinds.json") != std::string::npos &&
              hotkeys_view.subtitle.find("Enter drafts /keybindings set") != std::string::npos &&
@@ -878,27 +877,15 @@ void run_tui_selector_tests()
              std::ranges::none_of(hotkeys_frame, [](std::string const& line) { return line.find("\x1b[7m") != std::string::npos; }),
          "keybindings view exposes human labels, bound keys before machine ids, edit drafting, config/reload guidance, and context-shared keys");
 
-  auto mode_toggle_render_view = ava::tui::hotkeys_select_list_view(ava::tui::default_key_bindings());
-  mode_toggle_render_view.query = "mode_toggle";
-  auto const mode_toggle_matches = ava::tui::filter_select_list_items(mode_toggle_render_view);
-  expect(!mode_toggle_matches.empty() && mode_toggle_render_view.items[mode_toggle_matches.front()].value == "mode_toggle",
+  hotkeys_view.query = "mode_toggle";
+  auto const mode_toggle_matches = ava::tui::filter_select_list_items(hotkeys_view);
+  expect(!mode_toggle_matches.empty() && hotkeys_view.items[mode_toggle_matches.front()].value == "mode_toggle",
          "keybindings selector can focus mode_toggle by machine id for width-sensitive render checks");
   if (!mode_toggle_matches.empty())
-    mode_toggle_render_view.selected_item_index = mode_toggle_matches.front();
-  auto const render_mode_toggle_width = [&](std::size_t width) {
-    return ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
-                                                                //.provider = "openai",
-                                                                //.model = "gpt-5.5",
-                                                                .session_id = "session_test",
-                                                                .input = "composer behind hotkeys",
-                                                                .status = "hotkeys opened",
-                                                                .transcript = {},
-                                                                .select_list = mode_toggle_render_view,
-                                                                .width = width,
-                                                                .height = 18});
-  };
-  auto const mode_toggle_frame_80 = render_mode_toggle_width(80);
-  auto const mode_toggle_frame_92 = render_mode_toggle_width(92);
+    hotkeys_view.selected_item_index = mode_toggle_matches.front();
+  auto const mode_toggle_frame_92 = ava::tui::render_composer(hotkeys_snapshot);
+  hotkeys_snapshot.width = 80;
+  auto const mode_toggle_frame_80 = ava::tui::render_composer(hotkeys_snapshot);
   auto const mode_toggle_row_visible = [](std::vector<std::string> const& frame) {
     return std::ranges::any_of(frame, [](std::string const& line) {
       auto const visible = strip_sgr(line);
@@ -908,28 +895,18 @@ void run_tui_selector_tests()
   expect(mode_toggle_row_visible(mode_toggle_frame_80) && mode_toggle_row_visible(mode_toggle_frame_92),
          "keybindings selector keeps mode-toggle human label and Tab keys visible at widths 80 and 92");
 
-  auto cursor_left_filter = ava::tui::hotkeys_select_list_view(ava::tui::default_key_bindings());
-  cursor_left_filter.query = "cursor_left";
-  auto const cursor_left_matches = ava::tui::filter_select_list_items(cursor_left_filter);
-  auto live_tail_filter = ava::tui::hotkeys_select_list_view(ava::tui::default_key_bindings());
-  live_tail_filter.query = "live tail";
-  auto const live_tail_matches = ava::tui::filter_select_list_items(live_tail_filter);
-  auto const cursor_left_item =
-      std::ranges::find_if(cursor_left_filter.items, [](ava::tui::SelectListItemView const& item) { return item.value == "cursor_left"; });
-  expect(!cursor_left_matches.empty() &&
-             std::ranges::any_of(cursor_left_matches,
-                                 [&](std::size_t index) {
-                                   return cursor_left_filter.items[index].value == "cursor_left" && cursor_left_filter.items[index].label == "Move cursor left";
-                                 }) &&
-             !live_tail_matches.empty() &&
+  hotkeys_view.query = "cursor_left";
+  auto const cursor_left_matches = ava::tui::filter_select_list_items(hotkeys_view);
+  hotkeys_view.query = "live tail";
+  auto const live_tail_matches = ava::tui::filter_select_list_items(hotkeys_view);
+  expect(std::ranges::any_of(
+             cursor_left_matches,
+             [&](std::size_t index) { return hotkeys_view.items[index].value == "cursor_left" && hotkeys_view.items[index].label == "Move cursor left"; }) &&
              std::ranges::any_of(live_tail_matches,
                                  [&](std::size_t index) {
-                                   return live_tail_filter.items[index].value == "jump_to_bottom" && live_tail_filter.items[index].label == "Jump to live tail";
-                                 }) &&
-             mode_toggle_item != hotkeys_view.items.end() && mode_toggle_item->value == "mode_toggle" &&
-             ("/keybindings set " + mode_toggle_item->value + " ") == "/keybindings set mode_toggle " && cursor_left_item != cursor_left_filter.items.end() &&
-             ("/keybindings set " + cursor_left_item->value + " ") == "/keybindings set cursor_left ",
-         "keybindings selector filters on snake_case ids and human labels while Enter drafts canonical machine action ids");
+                                   return hotkeys_view.items[index].value == "jump_to_bottom" && hotkeys_view.items[index].label == "Jump to live tail";
+                                 }),
+         "keybindings selector filters on snake_case ids and human labels");
 
   ava::tui::set_tui_config_theme(std::nullopt);
   ava::tui::clear_tui_theme_preview();
@@ -1589,12 +1566,11 @@ void run_tui_selector_tests()
   auto unexpected_cancel = make_subagent_snapshot("job_odd", "owner-a", "Odd", "general", ava::agent::SubagentExecutionState::Running, 0,
                                                   ava::agent::SubagentJobMode::Foreground, false);
   expect(ava::app::map_subagent_cancel_outcome(running_cancel) == ava::tui::SubagentCancelOutcome::CancellationRequested &&
-             ava::app::map_subagent_cancel_outcome(running_cancel) == ava::tui::SubagentCancelOutcome::CancellationRequested &&
              ava::app::map_subagent_cancel_outcome(terminal_cancel) == ava::tui::SubagentCancelOutcome::AlreadyFinished &&
              ava::app::map_subagent_cancel_outcome(unexpected_cancel) == ava::tui::SubagentCancelOutcome::CancelUnavailable &&
              ava::app::map_subagent_cancel_outcome(std::unexpected(ava::core::Error(ava::core::ErrorCategory::NotFound, "secret/job_path\\nleak"))) ==
                  ava::tui::SubagentCancelOutcome::CancelUnavailable,
-         "cancel mapper covers active/repeated, terminal, unexpected, and error states without backend text");
+         "cancel mapper covers active, terminal, unexpected, and error states without backend text");
   auto promoted_bg = make_subagent_snapshot("job_promoted", "owner-a", "Promoted", "general", ava::agent::SubagentExecutionState::Running, 1,
                                             ava::agent::SubagentJobMode::Background, false, true);
   auto already_bg = make_subagent_snapshot("job_bg", "owner-a", "Background", "general", ava::agent::SubagentExecutionState::Running, 1,

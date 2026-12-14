@@ -1129,7 +1129,15 @@ void test_dispatcher_patch_cancellation_and_bounds(std::filesystem::path const& 
   }
 
   auto const too_large_patch_path = workspace / "too-large-patch.txt";
-  ava::tests::write_test_file(too_large_patch_path, "old" + std::string((10 * 1024 * 1024) + 1, 'x'));
+  {
+    std::ofstream oversized(too_large_patch_path, std::ios::binary | std::ios::trunc);
+    oversized << "old";
+    oversized.seekp(10 * 1024 * 1024 + 3);
+    oversized.put('x');
+    oversized.close();
+    if (!ava::tests::require(static_cast<bool>(oversized), "create sparse oversized patch target"))
+      return;
+  }
   auto too_large_patch = dispatcher.dispatch(
       ava::agent::ProviderToolCall{.id = "call_too_large_patch",
                                    .name = "apply_patch",
@@ -1786,7 +1794,13 @@ void test_task_mode_and_job_tool_controls()
   }
 }
 
-void exercise_job_wait_parent_cancellation_keeps_background_running(std::filesystem::path const& workspace, bool abandon_at_checkpoint = false)
+enum class JobWaitScenario
+{
+  DeadlineThenCancel,
+  Abandon
+};
+
+void exercise_job_wait_parent_cancellation_keeps_background_running(std::filesystem::path const& workspace, JobWaitScenario scenario)
 {
   auto coordinator_result = ava::agent::SubagentCoordinator::create();
   expect(coordinator_result.has_value(), "parent-cancel wait fixture creates coordinator");
@@ -1796,21 +1810,21 @@ void exercise_job_wait_parent_cancellation_keeps_background_running(std::filesys
   struct WorkerState
   {
     std::mutex mutex;
-    std::condition_variable changed;
+    std::condition_variable_any changed;
     bool started = false;
     bool release = false;
     bool cancellation_checkpoint = false;
+    bool waited_before_checkpoint = false;
     bool release_cancellation = false;
     bool checkpoint_timed_out = false;
     bool dispatch_finished = false;
   };
   auto state = std::make_shared<WorkerState>();
   auto started = coordinator->start_background("wait-owner", {.child_session_id = "independent-child"}, [state](auto const& context) {
-    std::stop_callback wake(context.stop_token, [&] { state->changed.notify_all(); });
     std::unique_lock lock(state->mutex);
     state->started = true;
     state->changed.notify_all();
-    state->changed.wait(lock, [&] { return state->release || context.stop_token.stop_requested(); });
+    state->changed.wait(lock, context.stop_token, [&] { return state->release; });
     return ava::agent::BackgroundJobCompletion{
         .state = context.stop_token.stop_requested() ? ava::agent::BackgroundJobState::Canceled : ava::agent::BackgroundJobState::Completed,
         .final_text = "independent child finished",
@@ -1821,27 +1835,40 @@ void exercise_job_wait_parent_cancellation_keeps_background_running(std::filesys
     return;
   {
     std::unique_lock lock(state->mutex);
-    expect(state->changed.wait_until(lock, ava::tests::now_plus_seconds(3), [&] { return state->started; }), "independent background worker starts");
+    if (!ava::tests::require(state->changed.wait_until(lock, ava::tests::now_plus_seconds(3), [&] { return state->started; }),
+                             "independent background worker starts"))
+      return;
   }
   auto const job_id = started->job.identity.job_id;
-  auto deadline_dispatcher_result = ava::agent::ToolDispatcher::create_strict(ava::tools::ToolContext{.workspace_dir = workspace, .session_id = "wait-owner"},
-                                                                              ava::agent::ToolDispatchServices{.subagent_coordinator = coordinator});
-  if (!ava::tests::require(deadline_dispatcher_result.has_value(),
-                           deadline_dispatcher_result ? "dispatcher fixture composes" : deadline_dispatcher_result.error().format()))
-    return;
-  auto& deadline_dispatcher = *deadline_dispatcher_result;
-  auto timed_out = deadline_dispatcher.dispatch(ava::agent::ProviderToolCall{
-      .id = "sliced_deadline_wait", .name = "job", .arguments_json = "{\"action\":\"wait\",\"job_id\":\"" + job_id + "\",\"timeout_ms\":125}"});
-  expect(timed_out && timed_out->success && timed_out->result_text.find("\"timed_out\":true") != std::string::npos,
-         "job wait reports the overall deadline expiring while its background worker remains blocked");
+  if (scenario == JobWaitScenario::DeadlineThenCancel)
+  {
+    auto deadline_dispatcher_result = ava::agent::ToolDispatcher::create_strict(ava::tools::ToolContext{.workspace_dir = workspace, .session_id = "wait-owner"},
+                                                                                ava::agent::ToolDispatchServices{.subagent_coordinator = coordinator});
+    if (!ava::tests::require(deadline_dispatcher_result.has_value(),
+                             deadline_dispatcher_result ? "dispatcher fixture composes" : deadline_dispatcher_result.error().format()))
+      return;
+    auto const wait_started = std::chrono::steady_clock::now();
+    auto timed_out = deadline_dispatcher_result->dispatch(ava::agent::ProviderToolCall{
+        .id = "sliced_deadline_wait", .name = "job", .arguments_json = "{\"action\":\"wait\",\"job_id\":\"" + job_id + "\",\"timeout_ms\":125}"});
+    ava::tests::expect_all("job wait reports the overall deadline expiring while its background worker remains blocked",
+                           {{"overall timeout", timed_out && timed_out->success && timed_out->result_text.find("\"timed_out\":true") != std::string::npos},
+                            {"waited for the requested deadline", std::chrono::steady_clock::now() - wait_started >= std::chrono::milliseconds(125)}});
+  }
   std::atomic_bool cancel_requested = false;
   auto const deadline = ava::tests::now_plus_seconds(5);
   auto dispatcher_result = ava::agent::ToolDispatcher::create_strict(
       ava::tools::ToolContext{.workspace_dir = workspace,
                               .cancel_requested =
-                                  [&] {
+                                  [&, checks = 0, wait_started = std::chrono::steady_clock::time_point{}]() mutable {
+                                    // Dispatch checks before entering the executor, then job wait checks before and after its first slice.
+                                    ++checks;
+                                    if (checks == 2)
+                                      wait_started = std::chrono::steady_clock::now();
+                                    if (checks != 3)
+                                      return cancel_requested.load();
                                     std::unique_lock lock(state->mutex);
                                     state->cancellation_checkpoint = true;
+                                    state->waited_before_checkpoint = std::chrono::steady_clock::now() - wait_started >= ava::agent::kJobWaitCancellationSlice;
                                     state->changed.notify_all();
                                     if (!state->changed.wait_until(lock, deadline, [&] { return state->release_cancellation; }))
                                       state->checkpoint_timed_out = true;
@@ -1872,11 +1899,12 @@ void exercise_job_wait_parent_cancellation_keeps_background_running(std::filesys
   {
     std::unique_lock lock(state->mutex);
     auto const signaled = state->changed.wait_until(lock, deadline, [&] { return state->cancellation_checkpoint || state->dispatch_finished; });
-    ava::tests::expect_all("job dispatch reaches a cancellation checkpoint rather than returning early",
+    ava::tests::expect_all("running job wait reaches its cancellation checkpoint rather than returning early",
                            {{"checkpoint signaled", signaled},
                             {"checkpoint entered", state->cancellation_checkpoint},
+                            {"waited for a slice", state->waited_before_checkpoint},
                             {"checkpoint did not time out", !state->checkpoint_timed_out}});
-    if (abandon_at_checkpoint)
+    if (scenario == JobWaitScenario::Abandon)
       return;
     cancel_requested = true;
     state->release_cancellation = true;
@@ -1890,7 +1918,7 @@ void exercise_job_wait_parent_cancellation_keeps_background_running(std::filesys
   auto still_running = coordinator->snapshot("wait-owner", job_id);
   cleanup.reset();
   auto completed = coordinator->wait("wait-owner", job_id, std::chrono::seconds(3));
-  ava::tests::expect_all("parent cancellation at a dispatch checkpoint returns typed cancellation",
+  ava::tests::expect_all("parent cancellation during a job wait returns typed cancellation",
                          {{"failed tool result", canceled && !canceled->success},
                           {"typed cancellation", canceled && canceled->payload.status == ava::agent::ToolResultStatus::Canceled}});
   ava::tests::expect_all("canceling the parent dispatch leaves its independent background job able to complete",
@@ -1908,8 +1936,8 @@ void test_job_wait_parent_cancellation_keeps_background_running()
   if (child == 0)
   {
     auto const failures_before = ava::tests::failures();
-    exercise_job_wait_parent_cancellation_keeps_background_running(workspace);
-    exercise_job_wait_parent_cancellation_keeps_background_running(workspace, true);
+    exercise_job_wait_parent_cancellation_keeps_background_running(workspace, JobWaitScenario::DeadlineThenCancel);
+    exercise_job_wait_parent_cancellation_keeps_background_running(workspace, JobWaitScenario::Abandon);
     ::_exit(ava::tests::failures() == failures_before ? 0 : 1);
   }
   ava::tests::ScopedChild child_owner(child);

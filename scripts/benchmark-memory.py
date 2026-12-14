@@ -32,6 +32,7 @@ import sys
 import tempfile
 import termios
 import time
+from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -68,7 +69,7 @@ def parse_proc_stat(stat_text: str) -> Tuple[int, str]:
     closing = stat_text.rfind(")")
     if opening < 0 or closing <= opening:
         raise ValueError("malformed /proc stat record")
-    fields_after_comm = stat_text[closing + 1 :].split()
+    fields_after_comm = stat_text[closing + 1 :].split(None, 2)
     # Fields after comm begin with field 3 (state), then field 4 (ppid).
     if len(fields_after_comm) < 2:
         raise ValueError("short /proc stat record")
@@ -76,26 +77,29 @@ def parse_proc_stat(stat_text: str) -> Tuple[int, str]:
 
 
 def descendant_pids(root_pid: int) -> List[int]:
-    parents: Dict[int, int] = {}
+    children: Dict[int, List[int]] = defaultdict(list)
     try:
-        proc_entries = list(Path("/proc").iterdir())
+        proc_entries = os.listdir("/proc")
     except OSError:
         proc_entries = []
-    for entry in proc_entries:
-        if not entry.name.isdigit():
+    for name in proc_entries:
+        if not name.isdigit():
             continue
         try:
-            ppid, _ = parse_proc_stat((entry / "stat").read_text())
-            parents[int(entry.name)] = ppid
+            with open(f"/proc/{name}/stat") as stat:
+                ppid, _ = parse_proc_stat(stat.read())
+            children[ppid].append(int(name))
         except (OSError, ValueError):
             continue
 
     found = {root_pid}
-    while True:
-        additions = {pid for pid, ppid in parents.items() if ppid in found} - found
-        if not additions:
-            return sorted(found)
-        found.update(additions)
+    pending = [root_pid]
+    while pending:
+        for pid in children.get(pending.pop(), ()):
+            if pid not in found:
+                found.add(pid)
+                pending.append(pid)
+    return sorted(found)
 
 
 def read_process_tree(root_pid: int) -> Dict[str, object]:

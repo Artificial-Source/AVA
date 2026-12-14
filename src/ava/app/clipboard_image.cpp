@@ -20,7 +20,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -55,8 +54,7 @@ struct HelperTestInjection
   std::string executable;
   std::string scenario;
   std::string invocation_log;
-  std::chrono::milliseconds preparation_delay = 0ms;
-  mutable bool preparation_delay_used = false;
+  std::chrono::milliseconds elapsed_preparation = 0ms;
 
   AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
 };
@@ -102,9 +100,7 @@ ava::core::Result<CapturedCommand> capture_command_stdout(ava::process::ProcessS
   if (argv.empty())
     return std::unexpected(clipboard_error(ava::core::ErrorCategory::InvalidArgument, "clipboard helper command is empty"));
 
-  auto const helper_deadline = ava::process::saturating_deadline_add(Clock::now(), timeout);
-  auto const cleanup_deadline = ava::process::saturating_deadline_add(helper_deadline, kCleanupBudget);
-  auto const settlement_deadline = ava::process::saturating_deadline_add(cleanup_deadline, kSettlementObservationBudget);
+  auto helper_deadline = ava::process::saturating_deadline_add(Clock::now(), timeout);
 
   auto operation = session_process_scope.operation();
   if (!operation)
@@ -117,15 +113,14 @@ ava::core::Result<CapturedCommand> capture_command_stdout(ava::process::ProcessS
     return std::unexpected(clipboard_error(ava::core::ErrorCategory::Configuration, "failed to create clipboard helper process environment"));
   }
 
-  // One test-only delay proves that parent-side authority/environment work can
-  // exhaust the same absolute deadline without creating a process record.
-  if (test_injection != nullptr && test_injection->preparation_delay > 0ms && !test_injection->preparation_delay_used)
-  {
-    test_injection->preparation_delay_used = true;
-    std::this_thread::sleep_for(test_injection->preparation_delay);
-  }
+  // Simulate elapsed preparation against the same deadline without waiting.
+  if (test_injection != nullptr)
+    helper_deadline -= test_injection->elapsed_preparation;
   if (Clock::now() >= helper_deadline)
     return CapturedCommand{};
+
+  auto const cleanup_deadline = ava::process::saturating_deadline_add(helper_deadline, kCleanupBudget);
+  auto const settlement_deadline = ava::process::saturating_deadline_add(cleanup_deadline, kSettlementObservationBudget);
 
   auto& supervisor = operation->supervisor();
   auto reservation = supervisor.reserve(operation->owner_prefix(), ava::process::ProcessRoleV1::ClipboardHelper,
@@ -523,7 +518,7 @@ bool contains_nul(std::string_view value) noexcept
 }
 
 ava::core::Result<HelperTestInjection> make_test_injection(std::filesystem::path const& executable, std::string scenario,
-                                                           std::filesystem::path const& invocation_log, std::chrono::milliseconds preparation_delay = 0ms)
+                                                           std::filesystem::path const& invocation_log, std::chrono::milliseconds elapsed_preparation = 0ms)
 {
   auto const executable_value = executable.string();
   auto const log_value = invocation_log.string();
@@ -539,16 +534,16 @@ ava::core::Result<HelperTestInjection> make_test_injection(std::filesystem::path
   {
     return std::unexpected(clipboard_error(ava::core::ErrorCategory::InvalidArgument, "fake clipboard helper log must be one absolute path"));
   }
-  if (preparation_delay < 0ms || preparation_delay > 10s)
+  if (elapsed_preparation < 0ms || elapsed_preparation > 10s)
   {
-    return std::unexpected(clipboard_error(ava::core::ErrorCategory::InvalidArgument, "fake clipboard helper preparation delay is invalid"));
+    return std::unexpected(clipboard_error(ava::core::ErrorCategory::InvalidArgument, "fake clipboard helper elapsed preparation is invalid"));
   }
 
   return HelperTestInjection{
       .executable = executable_value,
       .scenario = std::move(scenario),
       .invocation_log = log_value,
-      .preparation_delay = preparation_delay,
+      .elapsed_preparation = elapsed_preparation,
   };
 }
 
@@ -571,12 +566,12 @@ ava::core::Result<std::optional<ava::session::ImageAttachmentRef>> testing::Clip
   return import_clipboard_image_attachment_impl(store, session_process_scope, &*injection);
 }
 
-ava::core::Result<bool> testing::ClipboardImageTestAccess::capture_list_after_preparation_delay(ava::process::ProcessScopeV1 const& session_process_scope,
-                                                                                                std::filesystem::path const& executable, std::string scenario,
-                                                                                                std::filesystem::path const& invocation_log,
-                                                                                                std::chrono::milliseconds preparation_delay)
+ava::core::Result<bool> testing::ClipboardImageTestAccess::capture_list_with_elapsed_preparation(ava::process::ProcessScopeV1 const& session_process_scope,
+                                                                                                 std::filesystem::path const& executable, std::string scenario,
+                                                                                                 std::filesystem::path const& invocation_log,
+                                                                                                 std::chrono::milliseconds elapsed_preparation)
 {
-  auto injection = make_test_injection(executable, std::move(scenario), invocation_log, preparation_delay);
+  auto injection = make_test_injection(executable, std::move(scenario), invocation_log, elapsed_preparation);
   if (!injection)
     return std::unexpected(std::move(injection.error()));
   auto captured = capture_command_stdout(session_process_scope, {"wl-paste", "--list-types"}, kListTimeout, kMaxTypeListBytes, false, &*injection);

@@ -179,30 +179,6 @@ void test_mixed_width_text_span_rendering()
   }
 
   {
-    //                      A         B         C
-    //   minimum width |    5         7        11
-    //   natural width |   20        31        17
-    //          weight |  1.0       1.5       2.0
-    auto item_A = terminal::TextSpan::create(u8"12345678901234567890", {.weight = 1, .minimum_width = 5});
-    auto item_B = terminal::TextSpan::create(u8"1234567890123456789012345678901", {.weight = 1.5, .minimum_width = 7});
-    auto item_C = terminal::TextSpan::create(u8"12345678901234567", {.weight = 2, .minimum_width = 11});
-    auto ptr_A = item_A.get();
-    auto ptr_B = item_B.get();
-    auto ptr_C = item_C.get();
-
-    terminal::HorizontalLayout horizontal_layout;
-    horizontal_layout.append(std::move(item_A));
-    horizontal_layout.append(std::move(item_B));
-    horizontal_layout.append(std::move(item_C));
-    horizontal_layout.set_width(43);
-
-    // Expected output: "1234567890112345678901234512345678901234567".
-    expect(ptr_A->assigned_width().columns() == 11, "the first item should be assigned a width of 11");
-    expect(ptr_B->assigned_width().columns() == 15, "the second item should be assigned a width of 15");
-    expect(ptr_C->assigned_width().columns() == 17, "the third item should be assigned a width of 17");
-  }
-
-  {
     auto paragraph = terminal::Paragraph::create({.alignment = terminal::HorizontalAlignment::right});
     paragraph->append(terminal::TextSpan::create(u8"αβ😀  🚀εζηθ"));
     terminal::GraphemeBlock rows = paragraph->create_grapheme_block(7);

@@ -11,6 +11,7 @@ from test_timing_trace import timed_operation, timing_poll
 
 from fake_provider import FakeProvider
 from tui_smoke_helpers import (
+    CSI_U_ESCAPE,
     POLL_INTERVAL,
     SmokeContext,
     capture,
@@ -20,6 +21,7 @@ from tui_smoke_helpers import (
     wait_for,
     wait_for_absent,
     wait_for_screen_change,
+    wait_for_screen_state,
 )
 
 
@@ -134,7 +136,7 @@ def _finish_main(tmux_exe: object, session: str) -> None:
     # Local command output is modal by design; close a final report before
     # sending the ordinary idle exit key, but do not arm idle Escape handling.
     if re.search(r"Command /|Command !", capture(tmux_exe, session)):
-        send_keys(tmux_exe, session, "Escape")
+        send_literal(tmux_exe, session, CSI_U_ESCAPE)
         wait_for_absent(tmux_exe, session, r"Command /|Command !", "final local command output closed")
     exit_session(tmux_exe, session)
 
@@ -142,7 +144,7 @@ def _finish_main(tmux_exe: object, session: str) -> None:
 # Match settings while open with either empty or active compact search chrome.
 _SETTINGS_OPEN_PATTERN = r"Settings ›|Search\s{2}\S|Enter open · Esc close|Enter select · Esc back"
 # Root-only markers: section titles always include the breadcrumb separator.
-_SETTINGS_ROOT_PATTERN = r"(?s)Settings.*Theme.*Display.*Model.*Input.*Workspace.*Tools"
+_SETTINGS_ROOT_PATTERN = r"(?ms)^[ \t]*Settings[ \t]*\n.*Theme.*Display.*Model.*Input.*Workspace.*Tools"
 # A filtered root can show only one section, but its standalone heading never
 # contains the nested-section breadcrumb separator.
 _SETTINGS_ROOT_FRAME_PATTERN = r"(?m)^\s*Settings\s*$"
@@ -197,9 +199,7 @@ def open_settings_root(tmux_exe: object, session: str, label: str = "settings ro
     _ensure_empty_composer(tmux_exe, session, label)
     send_literal(tmux_exe, session, "/settings")
     wait_for(tmux_exe, session, _COMPOSER_SETTINGS_DRAFT_PATTERN, f"{label} command draft")
-    before = capture(tmux_exe, session)
     send_keys(tmux_exe, session, "Enter")
-    wait_for_screen_change(tmux_exe, session, before, f"{label} open redraw")
     return wait_for(tmux_exe, session, _SETTINGS_ROOT_PATTERN, label)
 
 
@@ -220,29 +220,37 @@ def open_settings_section(
     wait_for(tmux_exe, session, rf"Search\s{{2}}{query_pattern}", f"{label} section filter")
     # Jump to the best/first match. Weak fuzzy hits can leave the previous root row
     # selected (for example Display's value settings:section.display matching "Sessions").
-    send_keys(tmux_exe, session, "Home")
-    before = capture(tmux_exe, session)
-    send_keys(tmux_exe, session, "Enter")
-    # Wait for the section frame itself before typing nested filters so the first
-    # filter character is not lost to the still-closing root key handler.
-    wait_for_screen_change(tmux_exe, session, before, f"{label} section open redraw")
-    return wait_for(tmux_exe, session, section_marker, label)
+    send_keys(tmux_exe, session, "Home", "Enter")
+    heading = re.compile(rf"(?m)^[ \t]*Settings › {re.escape(section_query)}\b[^\n]*$")
+    footer = re.compile(r"(?m)^[ \t]*Enter select · Esc back$")
+    row = re.compile(section_marker)
+
+    def section_ready(screen: str) -> bool:
+        # The title can paint first. Only match the expected row inside the
+        # finished modal, not in the title, subtitle, or surrounding transcript.
+        title = heading.search(screen)
+        if title is None:
+            return False
+        end = footer.search(screen, title.end() + 1)
+        return end is not None and row.search(screen, title.end() + 1, end.start()) is not None
+
+    return wait_for_screen_state(tmux_exe, session, section_ready, label)
 
 
 def clear_settings_filter(tmux_exe: object, session: str, label: str = "settings filter cleared") -> str:
     """Clear the current section filter with Backspace (Ctrl+U is a composer-only draft clear)."""
 
-    before = capture(tmux_exe, session)
-    # Select-list filters are short; bound the clear so a stuck modal cannot hang the smoke.
-    for _ in range(48):
-        screen = capture(tmux_exe, session)
-        if not re.search(r"Search\s{2}\S", screen):
-            return screen
-        send_keys(tmux_exe, session, "BSpace")
-    after = capture(tmux_exe, session)
-    if after == before or re.search(r"Search\s{2}\S", after):
-        raise RuntimeError(f"{label}; filter did not clear\nscreen:\n{after}")
-    return after
+    screen = capture(tmux_exe, session)
+    search_row = r"(?m)^[ \t]*Search  \S"
+    if not re.search(search_row, screen):
+        return screen
+    query = re.search(r"(?m)^[ \t]*Search  ([^█\n]+)█$", screen)
+    if query is None:
+        raise RuntimeError(f"{label}; expected a visible settings filter and cursor\nscreen:\n{screen}")
+    # These scenarios use short visible filters. Queue each backspace in order,
+    # but only observe the result once there should be no filter left.
+    send_keys(tmux_exe, session, *(("BSpace",) * len(query[1])))
+    return wait_for_absent(tmux_exe, session, search_row, label)
 
 
 def close_settings(tmux_exe: object, session: str, label: str = "settings closed", close_key: str = "Escape") -> None:
@@ -255,10 +263,12 @@ def close_settings(tmux_exe: object, session: str, label: str = "settings closed
         if not re.search(_SETTINGS_OPEN_PATTERN, screen):
             return
         before = screen
-        send_keys(tmux_exe, session, close_key)
+        if close_key == CSI_U_ESCAPE:
+            send_literal(tmux_exe, session, CSI_U_ESCAPE)
+        else:
+            send_keys(tmux_exe, session, close_key)
         try:
-            # A normal bare Escape settles after AVA's 100 ms ambiguity window.
-            # Retry after 500 ms instead of turning an ignored key into a two-second stall.
+            # Wait for each back-stack step before sending another cancel.
             wait_for_screen_change(tmux_exe, session, before, f"{label} esc {attempt + 1}", timeout=0.5)
         except RuntimeError:
             # Already closed or visually identical root/composer transition.

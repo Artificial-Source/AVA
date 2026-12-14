@@ -3,7 +3,10 @@
 
 json_escape()
 {
-  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+  case "$1" in
+    *'\'*|*'"'*) printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' ;;
+    *) printf '%s' "$1" ;;
+  esac
 }
 
 classify_failure()

@@ -126,52 +126,43 @@ def assert_display_validation(script, root):
 
 
 def create_startup_provider(root):
-    provider_release = root / "startup-provider-release"
-    os.mkfifo(provider_release, 0o600)
-    provider = root / "fake-provider.py"
-    write_executable(
-        provider,
-        """#!/usr/bin/python3
-import os
-from pathlib import Path
-import signal
-import sys
-port = Path(sys.argv[1])
-port.write_text("12345\\n", encoding="utf-8")
-port.with_name("provider-pid").write_text(f"{os.getpid()}\\n", encoding="utf-8")
-if len(sys.argv) > 4 and sys.argv[4] == "text-delayed":
-    with Path(RELEASE_FIFO).open("rb", buffering=0) as release:
-        release.read(1)
-    raise SystemExit(42)
-signal.pause()
-""".replace("RELEASE_FIFO", repr(str(provider_release))),
-    )
-    return provider, provider_release
+    # Both startup faults stop in the lifecycle phase, before any request.
+    provider = root / "idle-provider"
+    write_executable(provider, """#!/bin/sh
+printf '12345\\n' > "$1" || exit 1
+exec /bin/sleep infinity
+""")
+    return provider
 
 
 def assert_bounded_logs(root, *, expect_tail):
     phase_roots = list(root.glob("ava-zed-dogfood.*/phases/*"))
     assert phase_roots
+    if expect_tail:
+        assert sorted(phase.name for phase in phase_roots) == ["cancellation", "lifecycle"]
     for phase_root in phase_roots:
         for log_name in ("zed.stdout", "zed.stderr"):
             log = phase_root / "raw" / log_name
             if log.exists():
                 assert log.stat().st_size <= 16 * 1024 * 1024
         if expect_tail:
-            assert "tail-on-term" in (phase_root / "raw/zed.stdout").read_text(encoding="utf-8")
+            lines = (phase_root / "raw/zed.stdout").read_text(encoding="utf-8").splitlines()
+            assert lines == ["capture-started", "tail-on-term"], (phase_root, lines)
+            assert (phase_root / "raw/zed.stderr").is_file(), phase_root
 
 
 def assert_startup_exit(script, root):
-    provider, _ = create_startup_provider(root)
-    exit_zed = root / "zed-exit.py"
+    provider = create_startup_provider(root)
+    trimmed_zed = root / "zed exit "
+    exit_zed = root / (trimmed_zed.name + "\n")
+    write_executable(trimmed_zed, "#!/bin/sh\nexit 1\n")
     write_executable(
         exit_zed,
-        f"""#!/usr/bin/python3
-import sys
-if len(sys.argv) > 1 and sys.argv[1] == "--version":
-    print("Zed 1.9.0 {ZED_COMMIT}")
-    raise SystemExit(0)
-raise SystemExit(0)
+        f"""#!/bin/sh
+if [ "${{1:-}}" = --version ]; then
+    printf '%s\\n' 'Zed 1.9.0 {ZED_COMMIT}'
+fi
+exit 0
 """,
     )
     exited = run_zed(script, root, provider, exit_zed)
@@ -181,43 +172,8 @@ raise SystemExit(0)
     assert_bounded_logs(root, expect_tail=False)
 
 
-def assert_file_limit(script, root):
-    provider, provider_release = create_startup_provider(root)
-    limit_file = root / "zed-limit.txt"
-    limit_zed = root / "zed-limit.py"
-    write_executable(
-        limit_zed,
-        f"""#!/usr/bin/python3
-from pathlib import Path
-import os
-import resource
-import signal
-import sys
-if len(sys.argv) > 1 and sys.argv[1] == "--version":
-    print("Zed 1.9.0 {ZED_COMMIT}")
-    raise SystemExit(0)
-with Path({str(limit_file)!r}).open("a", encoding="utf-8") as output:
-    output.write(f"{{resource.getrlimit(resource.RLIMIT_FSIZE)[0]}}\\n")
-def stop(_signal, _frame):
-    print("tail-on-term", flush=True)
-    raise SystemExit(0)
-signal.signal(signal.SIGTERM, stop)
-print("capture-started", flush=True)
-if Path(os.environ["AVA_ZED_DOGFOOD_PHASE_ROOT"]).name == "cancellation":
-    with Path({str(provider_release)!r}).open("wb", buffering=0) as release:
-        release.write(b"1")
-signal.pause()
-""",
-    )
-    limited = run_zed(script, root, provider, limit_zed, stdin="incomplete\n")
-    assert limited.returncode != 0
-    limits = [int(value) for value in limit_file.read_text(encoding="utf-8").splitlines()]
-    assert limits == [EXPECTED_ZED_FILE_LIMIT, EXPECTED_ZED_FILE_LIMIT], limits
-    assert_bounded_logs(root, expect_tail=True)
-
-
 def assert_capture_limit(script, root):
-    provider, _ = create_startup_provider(root)
+    provider = create_startup_provider(root)
     capped_zed = root / "zed-capped.py"
     write_executable(
         capped_zed,
@@ -339,6 +295,7 @@ def assert_missing_request_blocks_cancellation(script, root):
             """.replace("RELEASE_FIFO", repr(str(missing_release)))
         ),
     )
+    limit_file = root / "zed-limit.txt"
     idle_zed = root / "idle-zed.py"
     write_executable(
         idle_zed,
@@ -347,12 +304,21 @@ def assert_missing_request_blocks_cancellation(script, root):
             #!/usr/bin/python3
             import os
             from pathlib import Path
+            import resource
             import signal
             import sys
             if len(sys.argv) > 1 and sys.argv[1] == "--version":
                 print("Zed 1.9.0 {ZED_COMMIT}")
                 raise SystemExit(0)
-            if Path(os.environ["AVA_ZED_DOGFOOD_PHASE_ROOT"]).name == "cancellation":
+            phase = Path(os.environ["AVA_ZED_DOGFOOD_PHASE_ROOT"]).name
+            with Path({str(limit_file)!r}).open("a", encoding="utf-8") as output:
+                output.write(f"{{phase}} {{resource.getrlimit(resource.RLIMIT_FSIZE)[0]}}\\n")
+            def stop(_signal, _frame):
+                print("tail-on-term", flush=True)
+                raise SystemExit(0)
+            signal.signal(signal.SIGTERM, stop)
+            print("capture-started", flush=True)
+            if phase == "cancellation":
                 with Path({str(missing_release)!r}).open("wb", buffering=0) as release:
                     release.write(b"1")
             signal.pause()
@@ -366,19 +332,23 @@ def assert_missing_request_blocks_cancellation(script, root):
         idle_zed,
         stdin="fail\nlifecycle intentionally skipped\npass\nthis pass must not be recorded\n",
     )
-    assert missing.returncode != 0
+    assert missing.returncode == 2, (missing.returncode, missing.stderr)
     assert "no cancellation outcome was requested" in missing.stderr, missing.stderr
     assert "PROVIDER REQUEST 0 CONFIRMED" not in missing.stderr
     assert "Record cancellation phase outcome" not in missing.stderr
     reports = list(root.glob("ava-zed-dogfood.*/operator-observations.tsv"))
     assert len(reports) == 1
-    assert "cancellation\tpass" not in reports[0].read_text(encoding="utf-8")
+    observations = reports[0].read_text(encoding="utf-8")
+    assert "lifecycle\tfail\tlifecycle intentionally skipped" in observations
+    assert "cancellation\tpass" not in observations
+    limits = limit_file.read_text(encoding="utf-8").splitlines()
+    assert limits == [f"{phase} {EXPECTED_ZED_FILE_LIMIT}" for phase in ("lifecycle", "cancellation")], limits
+    assert_bounded_logs(root, expect_tail=True)
 
 
 SCENARIOS = {
     "display": assert_display_validation,
     "startup_exit": assert_startup_exit,
-    "file_limit": assert_file_limit,
     "capture_limit": assert_capture_limit,
     "cancellation_gate": assert_cancellation_waits_for_provider_gate,
     "missing_request": assert_missing_request_blocks_cancellation,

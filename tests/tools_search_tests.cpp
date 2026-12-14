@@ -398,47 +398,34 @@ void test_search_gitignore_rules()
   expect(::chmod(workspace.c_str(), 0700) == 0, "ignore-rule workspace is owner-only");
   ava::tools::ToolContext const context{.workspace_dir = workspace, .mode = ava::agent::Mode::Build};
 
-  expect(ava::tools::write_file(context, workspace / ".gitignore",
-                                "*.log\n"
-                                "!keep.log\n"
-                                "cache/\n"
-                                "aaa_ignored/\n"
-                                "logs/**/*.tmp\n"
-                                "private/   \n"
-                                "customer\\ data/\n"
-                                "\\#literal\n"
-                                "\\!literal\n"
-                                "wildcard_private/*\n"
-                                "!wildcard_private/\\*.txt\n")
-             .has_value(),
-         "ignore setup writes root .gitignore");
-  expect(ava::tools::write_file(context, workspace / "app.log", "hidden root log\n").has_value(), "ignore setup writes root ignored file");
-  expect(ava::tools::write_file(context, workspace / "keep.log", "visible negated log\n").has_value(), "ignore setup writes negated file");
-  expect(ava::tools::write_file(context, workspace / "cache" / "data.txt", "hidden cache\n").has_value(), "ignore setup writes directory-only ignored file");
-  expect(ava::tools::write_file(context, workspace / "logs" / "deep" / "trace.tmp", "hidden double star\n").has_value(),
-         "ignore setup writes double-star ignored file");
-  expect(ava::tools::write_file(context, workspace / "private" / "data.txt", "hidden trailing spaces\n").has_value(),
-         "ignore setup writes file ignored by trailing-space rule");
-  expect(ava::tools::write_file(context, workspace / "customer data" / "data.txt", "hidden escaped space\n").has_value(),
-         "ignore setup writes file ignored by escaped-space rule");
-  expect(ava::tools::write_file(context, workspace / "#literal", "hidden escaped comment\n").has_value(),
-         "ignore setup writes file ignored by escaped comment rule");
-  expect(ava::tools::write_file(context, workspace / "!literal", "hidden escaped negation\n").has_value(),
-         "ignore setup writes file ignored by escaped negation rule");
-  expect(ava::tools::write_file(context, workspace / "wildcard_private" / "customer.txt", "hidden wildcard\n").has_value(),
-         "ignore setup writes file hidden by wildcard directory rule");
-  expect(ava::tools::write_file(context, workspace / "wildcard_private" / "*.txt", "visible literal star\n").has_value(),
-         "ignore setup writes file re-included by escaped wildcard negation");
-  expect(ava::tools::write_file(context, workspace / "src" / ".gitignore", "/local.txt\n").has_value(), "ignore setup writes nested .gitignore");
-  expect(ava::tools::write_file(context, workspace / "src" / "local.txt", "hidden nested local\n").has_value(), "ignore setup writes nested ignored file");
-  expect(ava::tools::write_file(context, workspace / "src" / "nested" / "local.txt", "visible nested child\n").has_value(),
-         "ignore setup writes file outside nested anchored rule");
+  ava::tests::write_test_file(workspace / ".gitignore",
+                              "*.log\n"
+                              "!keep.log\n"
+                              "cache/\n"
+                              "aaa_ignored/\n"
+                              "logs/**/*.tmp\n"
+                              "private/   \n"
+                              "customer\\ data/\n"
+                              "\\#literal\n"
+                              "\\!literal\n"
+                              "wildcard_private/*\n"
+                              "!wildcard_private/\\*.txt\n");
+  ava::tests::write_test_file(workspace / "app.log", "hidden root log\n");
+  ava::tests::write_test_file(workspace / "keep.log", "visible negated log\n");
+  ava::tests::write_test_file(workspace / "cache" / "data.txt", "hidden cache\n");
+  ava::tests::write_test_file(workspace / "logs" / "deep" / "trace.tmp", "hidden double star\n");
+  ava::tests::write_test_file(workspace / "private" / "data.txt", "hidden trailing spaces\n");
+  ava::tests::write_test_file(workspace / "customer data" / "data.txt", "hidden escaped space\n");
+  ava::tests::write_test_file(workspace / "#literal", "hidden escaped comment\n");
+  ava::tests::write_test_file(workspace / "!literal", "hidden escaped negation\n");
+  ava::tests::write_test_file(workspace / "wildcard_private" / "customer.txt", "hidden wildcard\n");
+  ava::tests::write_test_file(workspace / "wildcard_private" / "*.txt", "visible literal star\n");
+  ava::tests::write_test_file(workspace / "src" / ".gitignore", "/local.txt\n");
+  ava::tests::write_test_file(workspace / "src" / "local.txt", "hidden nested local\n");
+  ava::tests::write_test_file(workspace / "src" / "nested" / "local.txt", "visible nested child\n");
   for (int index = 0; index < 50; ++index)
-  {
-    expect(ava::tools::write_file(context, workspace / "aaa_ignored" / ("ignored" + std::to_string(index) + ".txt"), "ignored traversal budget\n").has_value(),
-           "ignore setup writes ignored directory entry");
-  }
-  expect(ava::tools::write_file(context, workspace / "zzz_late.txt", "visible late file\n").has_value(), "ignore setup writes a late visible file");
+    ava::tests::write_test_file(workspace / "aaa_ignored" / ("ignored" + std::to_string(index) + ".txt"), "ignored traversal budget\n");
+  ava::tests::write_test_file(workspace / "zzz_late.txt", "visible late file\n");
 
   auto const has_path = [](ava::tools::GlobResult const& result, std::filesystem::path const& path) {
     return std::ranges::any_of(result.paths, [&path](auto const& candidate) { return candidate == path; });
@@ -483,8 +470,7 @@ void test_search_gitignore_rules()
   std::filesystem::create_directories(workspace / "symlinked", symlink_error);
   symlink_error.clear();
   std::filesystem::create_symlink(external_ignore, workspace / "symlinked" / ".gitignore", symlink_error);
-  expect(ava::tools::write_file(context, workspace / "symlinked" / "visible.txt", "visible symlink ignore\n").has_value(),
-         "ignore setup writes file next to symlinked .gitignore");
+  ava::tests::write_test_file(workspace / "symlinked" / "visible.txt", "visible symlink ignore\n");
   if (!symlink_error)
   {
     auto symlink_glob = ava::tools::glob_files(context, "symlinked/visible.txt");

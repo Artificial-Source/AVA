@@ -3056,63 +3056,30 @@ void run_tui_composer_rendering_tests_part_1()
            "plain TUI output keeps image previews on the textual fallback path without ANSI or graphics escapes");
   }
 
-  auto const reasoning_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                    //.provider = "openai",
-                                                                                    //.model = "gpt-5.5",
-                                                                                    .session_id = "session_test",
-                                                                                    .input = "explain this",
-                                                                                    .status = "ready",
-                                                                                    .transcript = {},
-                                                                                    .width = 80,
-                                                                                    .height = 10});
-  expect(std::ranges::any_of(reasoning_lines,
-                             [](std::string const& line) {
-                               auto const visible = strip_sgr(line);
-                               return visible.find("GPT-5.5") != std::string::npos && visible.find("Build") == std::string::npos &&
-                                      visible.find("OpenAI") == std::string::npos && visible.find("low") == std::string::npos;
-                             }),
-         "tui keeps mode, provider, and reasoning level out of the composer footer");
+  {
+    ava::tui::ComposerSnapshot footer_snapshot{
+        .mode = "build", .session_id = "session_test", .input = "explain this", .status = "ready", .transcript = {}, .width = 80, .height = 10};
+    frontend.set_reasoning_capabilities(true, {"low", "default"});
+    frontend.set_reasoning("low");
+    auto const build_footer = strip_sgr(ava::tui::render_composer(footer_snapshot).back());
+    expect(build_footer.contains("GPT-5.5") && !build_footer.contains("Build") && !build_footer.contains("OpenAI") && !build_footer.contains("low"),
+           "tui keeps build mode, provider, and selected reasoning level out of the composer footer");
 
-  auto const default_reasoning_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
-                                                                                            //.provider = "openai",
-                                                                                            //.model = "gpt-5.5",
-                                                                                            .session_id = "session_test",
-                                                                                            .input = "explain this",
-                                                                                            .status = "ready",
-                                                                                            .transcript = {},
-                                                                                            .width = 80,
-                                                                                            .height = 10});
-  expect(std::ranges::any_of(default_reasoning_lines,
-                             [](std::string const& line) {
-                               auto const visible = strip_sgr(line);
-                               return visible.find("GPT-5.5") != std::string::npos && visible.find("Build") == std::string::npos &&
-                                      visible.find("OpenAI") == std::string::npos && visible.find("default") == std::string::npos;
-                             }),
-         "tui renders only the model when context metadata is unavailable");
-  expect(
-      std::ranges::none_of(default_reasoning_lines, [](std::string const& line) { return strip_sgr(line).find("session session_test") != std::string::npos; }),
-      "tui keeps the session id out of the composer footer");
+    frontend.set_reasoning("default");
+    frontend.set_active_token_estimates(std::nullopt, 0);
+    auto const default_reasoning_footer = strip_sgr(ava::tui::render_composer(footer_snapshot).back());
+    expect(default_reasoning_footer.contains("GPT-5.5") && !default_reasoning_footer.contains("default") && !default_reasoning_footer.contains("ctx ") &&
+               !default_reasoning_footer.contains("session_test"),
+           "tui omits default reasoning, unknown token usage, and the session ID from the composer footer");
 
-  auto const plan_mode_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "plan",
-                                                                                    //.provider = "openai",
-                                                                                    //.model = "gpt-5.5",
-                                                                                    .session_id = "session_test",
-                                                                                    .input = "",
-                                                                                    .status = "ready",
-                                                                                    .transcript = {},
-                                                                                    .width = 80,
-                                                                                    .height = 10});
-  expect(std::ranges::any_of(default_reasoning_lines,
-                             [](std::string const& line) {
-                               auto const visible = strip_sgr(line);
-                               return visible.find("GPT-5.5") != std::string::npos && visible.find("Build") == std::string::npos;
-                             }) &&
-             std::ranges::any_of(plan_mode_lines,
-                                 [](std::string const& line) {
-                                   auto const visible = strip_sgr(line);
-                                   return visible.find("GPT-5.5") != std::string::npos && visible.find("Plan") == std::string::npos;
-                                 }),
-         "tui keeps build and plan mode badges out of the composer footer");
+    frontend.set_reasoning(std::nullopt);
+    frontend.set_prompt_metadata(ava::agent::Mode::Plan, 0);
+    footer_snapshot.mode = "plan";
+    footer_snapshot.input.clear();
+    auto const plan_footer = strip_sgr(ava::tui::render_composer(footer_snapshot).back());
+    expect(plan_footer.contains("GPT-5.5") && !plan_footer.contains("Plan"), "tui keeps the plan mode badge out of the composer footer");
+    frontend.set_prompt_metadata(ava::agent::Mode::Build, 0);
+  }
 
   frontend.set_active_token_estimates(1'000, 300);
   auto const token_margin_lines = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
@@ -3582,8 +3549,9 @@ void run_tui_composer_rendering_tests_part_4()
            "session identity projection reports initial, clean, dirty no-op, and registered replacement values");
     expect(identity_drawer_text.find("session " + replacement_identity.session_id) != std::string::npos &&
                identity_drawer_text.find("path " + expected_replacement_path) != std::string::npos &&
-               identity_drawer_text.find("stale-sidebar-id") == std::string::npos && identity_drawer_text.find("/stale/sidebar/path") == std::string::npos,
-           "session drawer sources ID and path from the live identity projection rather than sidebar transport values");
+               identity_drawer_text.find("stale-composer-id") == std::string::npos &&
+               identity_drawer_text.find("path " + initial_session_path.first) == std::string::npos,
+           "session drawer uses the replaced frontend identity, not the previous path or the stale composer ID");
   }
 
   {
@@ -3785,50 +3753,37 @@ void run_tui_composer_rendering_tests_part_4()
           std::ranges::none_of(idle_after_completed_activity_frame, [](std::string const& line) { return strip_sgr(line).find("idle") != std::string::npos; }),
       "tui automatic side rail omits completed assistant activity history and idle placeholders");
 
-  frontend.set_active_token_estimates(std::nullopt, 0);
-  frontend.set_prompt_metadata(ava::agent::Mode::Build, 0);
-  auto absent_reasoning_renders_as_unknown_only_in_drawer = [&]() {
+  {
+    frontend.set_active_token_estimates(std::nullopt, 0);
+    frontend.set_prompt_metadata(ava::agent::Mode::Build, 0);
     frontend.set_reasoning(std::nullopt);
-    frontend.set_git_branch({});
-    ava::tui::SidebarSnapshot const sidebar{.mode = "build"};
+    frontend.set_git_branch("unknown");
+    // The live frontend always supplies a count, even when its context source list is empty.
+    ava::tui::SidebarSnapshot const sidebar{.mode = "build", .context_source_count = 91};
     auto const compact_text = tui_test_support::join_visible_lines(tui_test_support::side_rail_lines(*frontend.frontend(), sidebar, 40));
-    auto const snapshot = ava::tui::ComposerSnapshot{.mode = "build",
-                                                     .session_id = "session_test",
-                                                     .input = "",
-                                                     .status = "ready",
-                                                     .transcript = {},
-                                                     .width = 100,
-                                                     .height = 40,
-                                                     .sidebar = sidebar,
-                                                     .sidebar_drawer_visible = true};
-    auto const drawer_text = tui_test_support::join_visible_lines(ava::tui::render_composer(snapshot));
-    return compact_text.find("Context") != std::string::npos && compact_text.find("context sources 0") != std::string::npos &&
-           compact_text.find("usage unknown") == std::string::npos && compact_text.find("reasoning unknown") == std::string::npos &&
-           drawer_text.find("usage unknown") != std::string::npos && drawer_text.find("reasoning unknown") != std::string::npos;
+    auto const drawer_text = tui_test_support::join_visible_lines(ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
+                                                                                                                       .session_id = "session_test",
+                                                                                                                       .input = "",
+                                                                                                                       .status = "ready",
+                                                                                                                       .transcript = {},
+                                                                                                                       .width = 100,
+                                                                                                                       .height = 40,
+                                                                                                                       .sidebar = sidebar,
+                                                                                                                       .sidebar_drawer_visible = true}));
+    expect(compact_text.contains("Context") && compact_text.contains("context sources 0") && !compact_text.contains("context sources 91") &&
+               !compact_text.contains("unknown"),
+           "tui side rail uses the live known-zero count instead of the stale sidebar count and omits unknown context values");
+    expect(drawer_text.contains("usage unknown") && drawer_text.contains("reasoning unknown"), "tui retains unknown usage and reasoning in the drawer");
+  }
+
+  auto const live_session_id = frontend.session_id_metadata().first;
+  auto const live_session_path = frontend.session_path_metadata().first;
+  auto const live_workspace = frontend.workspace_root_metadata().first;
+  auto const omits_drawer_identity = [&](std::string_view text) {
+    // Check labels as well as the values: a path or session ID could be clipped in the narrow rail.
+    return !text.contains(live_session_id) && !text.contains(live_session_path) && !text.contains(live_workspace) && !text.contains("│  session ") &&
+           !text.contains("│  path ") && !text.contains("│  workspace root ");
   };
-  expect(absent_reasoning_renders_as_unknown_only_in_drawer(),
-         "tui renders unknown usage and reasoning in the drawer while omitting them from the compact side rail");
-
-  frontend.set_reasoning(std::nullopt);
-  frontend.set_git_branch("unknown");
-  auto const unknown_side_rail_frame = tui_test_support::side_rail_lines(*frontend.frontend(),
-                                                                         ava::tui::SidebarSnapshot{
-                                                                             .mode = "build",
-                                                                             //.provider = "openai",
-                                                                         },
-                                                                         18);
-  expect(std::ranges::any_of(unknown_side_rail_frame, [](std::string const& line) { return strip_sgr(line).find("context sources 0") != std::string::npos; }) &&
-             std::ranges::none_of(unknown_side_rail_frame, [](std::string const& line) { return strip_sgr(line).find("unknown") != std::string::npos; }),
-         "tui automatic side rail omits the Context group and placeholders when all context values are unknown");
-
-  auto const zero_context_side_rail_frame = tui_test_support::side_rail_lines(*frontend.frontend(),
-                                                                              ava::tui::SidebarSnapshot{.mode = "build",
-                                                                                                        //.provider = "openai",
-                                                                                                        .context_source_count = 0},
-                                                                              18);
-  expect(
-      std::ranges::any_of(zero_context_side_rail_frame, [](std::string const& line) { return strip_sgr(line).find("context sources 0") != std::string::npos; }),
-      "tui automatic side rail distinguishes a known zero context source count from unknown context data");
 
   frontend.set_active_token_estimates(170'000, 10'000);
   frontend.set_git_branch("develop");
@@ -3841,8 +3796,7 @@ void run_tui_composer_rendering_tests_part_4()
                                                                                                         .session_entry_count = 42},
                                                                               20);
   expect(
-      std::ranges::none_of(long_session_side_rail_frame,
-                           [](std::string const& line) { return strip_sgr(line).find("path /tmp/ava/sessions") != std::string::npos; }) &&
+      std::ranges::all_of(long_session_side_rail_frame, omits_drawer_identity) &&
           std::ranges::none_of(long_session_side_rail_frame, [](std::string const& line) { return strip_sgr(line).find("entries 42") != std::string::npos; }) &&
           std::ranges::any_of(long_session_side_rail_frame, [](std::string const& line) { return strip_sgr(line).find("usage 180k") != std::string::npos; }) &&
           std::ranges::none_of(long_session_side_rail_frame,
@@ -3868,8 +3822,7 @@ void run_tui_composer_rendering_tests_part_4()
              curated_idle_text.find("AVA") == std::string::npos && curated_idle_text.find("live session") == std::string::npos &&
              curated_idle_text.find("Activity") == std::string::npos && curated_idle_text.find("Modified Files") == std::string::npos &&
              curated_idle_text.find("idle") == std::string::npos && curated_idle_text.find("no file changes") == std::string::npos &&
-             curated_idle_text.find("unknown") == std::string::npos && curated_idle_text.find("raw-session-id") == std::string::npos &&
-             curated_idle_text.find("/raw/session/path") == std::string::npos && curated_idle_text.find("/raw/workspace") == std::string::npos &&
+             curated_idle_text.find("unknown") == std::string::npos && omits_drawer_identity(curated_idle_text) &&
              curated_idle_text.find("999") == std::string::npos && curated_idle_text.find("9.9.9") == std::string::npos &&
              std::ranges::all_of(curated_idle_side_rail,
                                  [](std::string const& line) {
@@ -3949,9 +3902,9 @@ void run_tui_composer_rendering_tests_part_4()
              curated_populated_text.find("branch develop") != std::string::npos && curated_populated_text.find("reasoning high") != std::string::npos &&
              curated_populated_text.find("usage 180k") != std::string::npos && curated_populated_text.find("context pressure") == std::string::npos &&
              curated_populated_text.find("context sources 7") != std::string::npos && curated_populated_text.find("completed-history") == std::string::npos &&
-             curated_populated_text.find("raw-populated-session") == std::string::npos && curated_populated_text.find("/raw/populated") == std::string::npos &&
-             curated_populated_text.find("entries 42") == std::string::npos && curated_populated_text.find("8.8.8") == std::string::npos &&
-             session_group_row == 0 && activity_group_row < curated_populated_side_rail_lines.size() && blank_before(activity_group_row) &&
+             omits_drawer_identity(curated_populated_text) && curated_populated_text.find("entries 42") == std::string::npos &&
+             curated_populated_text.find("8.8.8") == std::string::npos && session_group_row == 0 &&
+             activity_group_row < curated_populated_side_rail_lines.size() && blank_before(activity_group_row) &&
              modified_group_row < curated_populated_side_rail_lines.size() && blank_before(modified_group_row) &&
              context_group_row < curated_populated_side_rail_lines.size() && blank_before(context_group_row) &&
              std::ranges::none_of(
@@ -4372,7 +4325,7 @@ void run_tui_composer_rendering_tests_part_4()
     }
   }
 
-  ava::tui::SidebarSnapshot const stress_sidebar{
+  ava::tui::SidebarSnapshot stress_sidebar{
       .activity =
           {ava::tui::SidebarActivityItem{
                .id = "running", .label = "compaction", .detail = "compaction started tokens~9000/8000", .status = ava::tui::ToolTimelineStatus::Running},
@@ -4383,27 +4336,26 @@ void run_tui_composer_rendering_tests_part_4()
       //.model = "gpt-5.5",
       .version = "test",
       .context_source_count = 2};
-  std::vector<std::size_t> const stress_widths = {1, 20, 28, 40, 72, 111, 112, 160};
-  std::vector<std::size_t> const stress_heights = {1, 8, 10, 18, 32};
+  ava::tui::ComposerSnapshot stress_snapshot{.mode = "build",
+                                             .session_id = "session_resize_stress",
+                                             .input = "draft line one\nsecond draft line with \xE7\x95\x8C",
+                                             .status = "ready",
+                                             .processing = true,
+                                             .transcript = std::move(stress_transcript),
+                                             .transcript_scroll_offset = 50,
+                                             .input_cursor = std::string::npos,
+                                             .sidebar = std::move(stress_sidebar),
+                                             .tool_presentation = ava::tui::ToolPresentation::Expanded,
+                                             .thinking_visible = true};
+  constexpr std::array<std::size_t, 8> stress_widths = {1, 20, 28, 40, 72, 111, 112, 160};
+  constexpr std::array<std::size_t, 5> stress_heights = {1, 8, 10, 18, 32};
   for (auto const width : stress_widths)
   {
+    stress_snapshot.width = width;
     for (auto const height : stress_heights)
     {
-      auto frame = ava::tui::render_composer(ava::tui::ComposerSnapshot{.mode = "build",
-                                                                        //.provider = "openai",
-                                                                        //.model = "gpt-5.5",
-                                                                        .session_id = "session_resize_stress",
-                                                                        .input = "draft line one\nsecond draft line with \xE7\x95\x8C",
-                                                                        .status = "ready",
-                                                                        .processing = true,
-                                                                        .transcript = stress_transcript,
-                                                                        .transcript_scroll_offset = 50,
-                                                                        .width = width,
-                                                                        .height = height,
-                                                                        .input_cursor = std::string::npos,
-                                                                        .sidebar = stress_sidebar,
-                                                                        .tool_presentation = ava::tui::ToolPresentation::Expanded,
-                                                                        .thinking_visible = true});
+      stress_snapshot.height = height;
+      auto const frame = ava::tui::render_composer(stress_snapshot);
       auto const effective_width = std::max<std::size_t>(ava::tui::detail::kMinWidth, width);
       auto const effective_height = std::max<std::size_t>(ava::tui::detail::kMinHeight, height);
       expect(frame.size() == effective_height &&

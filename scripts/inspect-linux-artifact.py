@@ -62,6 +62,44 @@ def command(*args: str) -> str:
     return subprocess.check_output(args, text=True, env={**os.environ, "LC_ALL": "C"})
 
 
+def instruction_mnemonics(binary: pathlib.Path) -> set[str]:
+    args = ("objdump", "-d", "-M", "intel", "--insn-width=16", str(binary))
+    process = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, env={**os.environ, "LC_ALL": "C"})
+    instructions = set()
+    try:
+        with process.stdout as disassembly:
+            for line in disassembly:
+                match = re.match(r"\s*[0-9a-f]+:\s+((?:[0-9a-f]{2} )+)\s+(.+)", line)
+                if not match:
+                    continue
+                encoding = match[1].split()
+                # EVEX uses 0x62 in 64-bit mode, even with only xmm/ymm operands.
+                # APX uses REX2 (0xd5). Neither extension belongs to x86-64-v2.
+                while encoding and encoding[0] in {"26", "2e", "36", "3e", "64", "65", "66", "67", "f0", "f2", "f3"}:
+                    encoding.pop(0)
+                if encoding and encoding[0] in {"62", "d5", "c4", "c5"}:
+                    raise ValueError(f"instruction encoding exceeds x86-64-v2: {line.strip()}")
+                parts = match[2].split()
+                while parts and (parts[0] in PREFIXES or parts[0].startswith("rex.")):
+                    parts.pop(0)
+                if not parts:
+                    continue  # Padding prefix at the end of an objdump line.
+                mnemonic = parts[0]
+                if mnemonic not in ALLOWED or re.search(r"\b(?:zmm\d+|k[0-7])\b|\{(?:sae|[rz][nud]-sae)\}", match[2]):
+                    raise ValueError(f"instruction outside reviewed x86-64-v2 allowlist: {line.strip()}")
+                instructions.add(mnemonic)
+        returncode = process.wait(timeout=5)
+    except BaseException:
+        # No need to let a read-only disassembler finish after rejection.
+        # Avoid Popen's context manager here: its implicit wait is unbounded.
+        process.kill()
+        process.wait(timeout=1)
+        raise
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, args)
+    return instructions
+
+
 def inspect(binary: pathlib.Path) -> dict:
     header = command("readelf", "-hW", str(binary))
     if "Advanced Micro Devices X86-64" not in header or "ELF64" not in header:
@@ -86,28 +124,7 @@ def inspect(binary: pathlib.Path) -> dict:
             if not re.fullmatch(r"\d+(?:\.\d+)+", version) or tuple(map(int, version.split("."))) > tuple(map(int, FLOOR[family].split("."))):
                 raise ValueError(f"{family}_{version} exceeds {family}_{FLOOR[family]}")
         versions[family] = max(found, key=lambda x: tuple(map(int, x.split("."))))
-    instructions = set()
-    disassembly = command("objdump", "-d", "-M", "intel", "--insn-width=16", str(binary))
-    for line in disassembly.splitlines():
-        match = re.match(r"\s*[0-9a-f]+:\s+((?:[0-9a-f]{2} )+)\s+(.+)", line)
-        if not match:
-            continue
-        encoding = match[1].split()
-        # EVEX uses 0x62 in 64-bit mode, even with only xmm/ymm operands.
-        # APX uses REX2 (0xd5). Neither extension belongs to x86-64-v2.
-        while encoding and encoding[0] in {"26", "2e", "36", "3e", "64", "65", "66", "67", "f0", "f2", "f3"}:
-            encoding.pop(0)
-        if encoding and encoding[0] in {"62", "d5", "c4", "c5"}:
-            raise ValueError(f"instruction encoding exceeds x86-64-v2: {line.strip()}")
-        parts = match[2].split()
-        while parts and (parts[0] in PREFIXES or parts[0].startswith("rex.")):
-            parts.pop(0)
-        if not parts:
-            continue  # Padding prefix at the end of an objdump line.
-        mnemonic = parts[0]
-        instructions.add(mnemonic)
-        if mnemonic not in ALLOWED or re.search(r"\b(?:zmm\d+|k[0-7])\b|\{(?:sae|[rz][nud]-sae)\}", match[2]):
-            raise ValueError(f"instruction outside reviewed x86-64-v2 allowlist: {line.strip()}")
+    instructions = instruction_mnemonics(binary)
     if not instructions:
         raise ValueError("no instruction evidence")
     with binary.open("rb") as stream:
@@ -142,7 +159,7 @@ def main() -> int:
             args.output.write_text(report)
         print(report, end="")
         return 0
-    except (ValueError, OSError, subprocess.CalledProcessError, tarfile.TarError) as error:
+    except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as error:
         parser.exit(1, f"artifact inspection failed: {error}\n")
 
 

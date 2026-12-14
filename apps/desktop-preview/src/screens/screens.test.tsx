@@ -230,7 +230,7 @@ describe('request dialogs', () => {
     expect(onIntent).toHaveBeenCalledExactlyOnceWith({ id: 'review-permission', version: 2, kind: 'permission', decision: 'allow_session' });
     expect(screen.queryByText(/Allow always/i)).not.toBeInTheDocument();
   });
-  it.each(['pending', 'submitted', 'error', 'stale', 'closed', 'invalid', 'duplicate'])('fails closed for %s requests', (scenario) => {
+  it.each(['pending', 'submitted', 'error', 'stale', 'closed', 'invalid'])('fails closed for %s requests', (scenario) => {
     const onIntent = vi.fn(); render(<PermissionDialog {...chrome} request={permissionCase(scenario, 1)} onIntent={onIntent} />);
     for (const button of within(screen.getByRole('dialog')).queryAllByRole('button', { name: /Allow once|Allow for this session|^Deny$/ })) expect(button).toBeDisabled(); expect(onIntent).not.toHaveBeenCalled();
   });

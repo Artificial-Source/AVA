@@ -1180,7 +1180,6 @@ void test_startup_overview_snapshot_bounds_order_redaction()
   expect(first.overview_toggle_keys.empty(), "default bindings leave app.overview.toggle unbound");
 
   auto bound = ava::tui::parse_key_bindings_json(R"({"app.overview.toggle":"F6"})");
-  expect(bound.has_value(), "overview toggle keybinding parses");
   if (!require(bound.has_value(), "overview toggle fixture has parsed key bindings"))
     return;
   input.key_bindings = &(*bound);

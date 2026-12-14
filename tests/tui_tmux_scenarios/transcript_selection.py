@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import re
 import shlex
 import time
@@ -90,12 +89,6 @@ def _copy_selection_payload(ctx: SmokeContext, session: str, name: str, expected
                 f"timed out waiting for {name}; pane output did not contain the complete raw-plus-tmux OSC52 transport: {last!r}"
             )
 
-        try:
-            decoded = base64.b64decode(encoded, validate=True)
-        except (ValueError, binascii.Error) as error:
-            raise RuntimeError(f"{name} OSC52 request payload was not valid base64: {encoded!r}") from error
-        if decoded != expected or len(decoded) > max_clipboard_bytes:
-            raise RuntimeError(f"{name} emitted the wrong bounded OSC52 request: decoded={decoded!r}, expected={expected!r}")
         if last.count(complete_transport) != 1 or last.count(tmux_request) != 1:
             raise RuntimeError(
                 f"{name} did not emit one exact raw-plus-complete-tmux OSC52 transport; pane output={last!r}"

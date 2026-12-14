@@ -13,6 +13,7 @@
 #include "ava/app/runtime/Session.h"
 #include "ava/config/auth.h"
 #include "ava/provider/openai_provider.h"
+#include "ava/core/json.h"
 #include "ava/core/thread.h"
 
 #include <chrono>
@@ -139,6 +140,7 @@ void test_app_rpc_cancel_affects_subsequent_prompt()
   ava::app::runtime::OpenContext open_context;
   open_context.workspace_dir = workspace;
   open_context.current_dir = workspace;
+  open_context.mode = ava::agent::Mode::Build;
   open_context.paths = paths;
   auto session = ava::app::runtime::Session::open(open_context);
   expect(session.has_value(), "RPC cancel test opens runtime session");
@@ -158,23 +160,37 @@ void test_app_rpc_cancel_affects_subsequent_prompt()
   ava::core::JoinThread rpc_thread = ava::core::JoinThread::create("rpc_thread", [&] {
     result = ava::app::run_rpc_loop(unlocked_session, open_context, provider, transport, runtime_options, in, out, [&] noexcept { input_buffer.close(); });
   });
-  input_buffer.push("{\"id\":\"cancel\",\"type\":\"cancel\"}\n");
-  bool const canceled = output_buffer.wait_contains("\"id\":\"cancel\"", std::chrono::seconds(2));
-  input_buffer.push("{\"id\":\"state\",\"type\":\"get_state\"}\n");
-  bool const state_reported_cancel = output_buffer.wait_contains("\"cancel_requested\":true", std::chrono::seconds(2));
+  input_buffer.push("{\"id\":\"cancel\",\"type\":\"cancel\"}\n{\"id\":\"state\",\"type\":\"get_state\"}\n");
+  bool const state_ready = wait_for_rpc_response(output_buffer, "state", std::chrono::seconds(2));
   input_buffer.push("{\"id\":\"prompt\",\"type\":\"prompt\",\"message\":\"should run\"}\n");
-  bool const completed = output_buffer.wait_contains("prompt after cancel", std::chrono::seconds(2));
-  expect(wait_for_rpc_response(output_buffer, "prompt", std::chrono::seconds(2)), "RPC prompt after cancel reaches its terminal response before EOF");
+  bool const completed = wait_for_rpc_response(output_buffer, "prompt", std::chrono::seconds(2));
+  input_buffer.push("{\"id\":\"state-after\",\"type\":\"get_state\"}\n");
+  bool const state_after_ready = wait_for_rpc_response(output_buffer, "state-after", std::chrono::seconds(2));
   input_buffer.close();
   rpc_thread.join();
   auto const jsonl = output_buffer.str();
-  expect(result.has_value(), "RPC cancel loop completes after prompt response");
-  expect(transport.requests().size() == 1, "RPC stale cancel flag is cleared when a subsequent prompt starts");
-  expect(jsonl.find("\"id\":\"cancel\"") != std::string::npos && jsonl.find("\"cancel_requested\":true") != std::string::npos &&
-             jsonl.find("\"name\":\"cancel_requested\"") != std::string::npos && jsonl.find("\"payload_type\":\"cancellation\"") != std::string::npos &&
-             canceled && state_reported_cancel && completed && jsonl.find("\"id\":\"prompt\"") != std::string::npos &&
-             jsonl.find("\"success\":true") != std::string::npos,
-         "RPC idle cancel updates state until the next accepted prompt clears it and runs normally");
+
+  auto const response = [&](std::string_view id) { return rpc_response_line(jsonl, id).value_or(""); };
+  auto const cancel = response("cancel");
+  auto const state = response("state");
+  expect_all(
+      "RPC idle cancel emits cancellation and latches it in the correlated state response",
+      {{"idle cancellation", cancel.find("\"success\":true") != std::string_view::npos && cancel.find("\"active_run\":false") != std::string_view::npos &&
+                                 cancel.find("\"cancel_requested\":true") != std::string_view::npos},
+       {"cancellation event",
+        jsonl.find("\"name\":\"cancel_requested\"") != std::string::npos && jsonl.find("\"payload_type\":\"cancellation\"") != std::string::npos},
+       {"latched state",
+        state_ready && state.find("\"success\":true") != std::string_view::npos && state.find("\"cancel_requested\":true") != std::string_view::npos}});
+  auto const prompt = response("prompt");
+  auto const answer = ava::core::json::object_field(prompt, "result").value_or("{}");
+  auto const state_after = response("state-after");
+  expect_all("RPC next prompt clears idle cancellation and returns its own answer",
+             {{"loop succeeds", result.has_value()},
+              {"one provider request", transport.requests().size() == 1},
+              {"correlated prompt succeeds", completed && prompt.find("\"success\":true") != std::string_view::npos},
+              {"final answer", ava::core::json::string_field(answer, "final_text") == "prompt after cancel"},
+              {"cleared state", state_after_ready && state_after.find("\"success\":true") != std::string_view::npos &&
+                                    state_after.find("\"cancel_requested\":false") != std::string_view::npos}});
 }
 
 void test_app_rpc_active_prompt_cancel_unblocks_pending_permission()

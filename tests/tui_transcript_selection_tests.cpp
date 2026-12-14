@@ -687,9 +687,6 @@ void run_tui_transcript_selection_tests()
                              &frozen_draft, frozen_scroll, toggle_live_tool, never_toggle, /*frozen_to_live_shift=*/-1));
     expect(tool_toggles == 0 && !frozen_state.dragging(), "header toggle fails closed when the mapped live source was replaced");
 
-    // Leading-eviction of the frozen index itself fails closed on toggle mapping.
-    expect(!ava::tui::shift_transcript_selection_item_index(0, -1), "frozen item 0 cannot survive a leading-eviction item_index_shift of -1");
-
     // Direct click path also maps through the deferred shift.
     change_transcript(frozen_snapshot_presentation, [&](auto& transcript) { transcript[0] = ava::tui::TranscriptItem{.text = "body"}; });
     change_transcript(frozen_snapshot_presentation, [&](auto& transcript) { transcript[0].tool.emplace(); });

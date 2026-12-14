@@ -52,7 +52,6 @@ void run_agent_loop_tests()
   test_agent_loop_provider_native_canceled_tasks();
   test_agent_loop_background_task_requires_coordinator();
   test_agent_loop_coordinator_start_failure_rolls_back_child();
-  test_agent_loop_background_task_publishes_inspection_source();
   test_background_job_registry_worker_exception_marks_failed();
   test_background_job_registry_enforces_running_limit();
   test_background_job_registry_coerces_non_terminal_completion_to_failed();

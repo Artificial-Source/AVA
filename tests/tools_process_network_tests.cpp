@@ -1330,46 +1330,58 @@ void test_payload_command_audits_persist_no_markers_or_recipes()
       {.label = "opaque URL query", .command = "curl 'https://example.test/upload?key=payload-query-marker-c213'", .marker = "payload-query-marker-c213"},
   };
 
-  bool all_denied_before_execution = true;
+  std::vector<std::string> denial_ids;
+  denial_ids.reserve(cases.size());
   for (auto const& test_case : cases)
   {
+    auto& denial_id = denial_ids.emplace_back();
     ava::tools::ToolContext context{
         .workspace_dir = workspace,
         .mode = ava::agent::Mode::Build,
         .permission_resolver = [](ava::permissions::PermissionPrompt const&) -> ava::core::Result<ava::permissions::PermissionResolutionDecision> {
           return ava::permissions::PermissionResolution::Deny;
         },
-        .permission_audit_sink = [&store, &lease](ava::tools::PermissionAuditEvent const& event) -> ava::core::VoidResult {
-          return store.append(*lease, ava::session::SessionEntry{.id = ava::core::make_id("entry"),
-                                                                 .parent_id = {},
-                                                                 .type = ava::session::EntryType::PermissionDecision,
-                                                                 .timestamp = ava::session::now_timestamp(),
-                                                                 .data_json = ava::tools::permission_audit_data_json(event)});
+        .permission_audit_sink = [&store, &lease, &denial_id](ava::tools::PermissionAuditEvent const& event) -> ava::core::VoidResult {
+          ava::session::SessionEntry const entry{.id = ava::core::make_id("entry"),
+                                                 .parent_id = {},
+                                                 .type = ava::session::EntryType::PermissionDecision,
+                                                 .timestamp = ava::session::now_timestamp(),
+                                                 .data_json = ava::tools::permission_audit_data_json(event)};
+          if (event.resolution == "deny")
+            denial_id = entry.id;
+          return store.append(*lease, entry);
         },
         .redact_permission_audit_arguments = false,
     };
     auto result = run_bash_for_test(context, test_case.command);
-    all_denied_before_execution = all_denied_before_execution && !result && result.error().format().find("resolution: deny") != std::string::npos;
+    expect(!result && result.error().format().find("resolution: deny") != std::string::npos, "payload command denied before execution: " + test_case.label);
   }
 
   auto entries = store.load(*lease);
-  bool markers_absent = entries.has_value();
-  bool stable_recipe_keys_absent = entries.has_value();
-  bool recipe_displays_empty = entries.has_value();
-  if (entries)
+  if (!ava::tests::require(entries.has_value(), "payload command audits load from the session"))
+    return;
+  for (std::size_t index = 0; index < cases.size(); ++index)
   {
-    for (auto const& entry : *entries)
-    {
-      if (entry.type != ava::session::EntryType::PermissionDecision)
-        continue;
-      for (auto const& test_case : cases) markers_absent = markers_absent && entry.data_json.find(test_case.marker) == std::string::npos;
-      stable_recipe_keys_absent = stable_recipe_keys_absent && entry.data_json.find("\"global_recipe_key\":\"\"") != std::string::npos &&
-                                  entry.data_json.find("\"workspace_recipe_key\":\"\"") != std::string::npos;
-      recipe_displays_empty = recipe_displays_empty && entry.data_json.find("\"recipe_display\":\"\"") != std::string::npos;
-    }
+    expect(!denial_ids[index].empty() && std::ranges::any_of(*entries,
+                                                             [&](ava::session::SessionEntry const& entry) {
+                                                               return entry.type == ava::session::EntryType::PermissionDecision &&
+                                                                      entry.id == denial_ids[index] &&
+                                                                      entry.data_json.find("\"resolution\":\"deny\"") != std::string::npos;
+                                                             }),
+           "persisted denial for payload command: " + cases[index].label);
   }
-  expect(all_denied_before_execution && entries && markers_absent && stable_recipe_keys_absent && recipe_displays_empty,
-         "JSON body and file/config payload commands persist one-shot redacted audits with no payload markers or stable recipe keys");
+  for (auto const& entry : *entries)
+  {
+    if (entry.type != ava::session::EntryType::PermissionDecision)
+      continue;
+    auto const& json = entry.data_json;
+    ava::tests::expect_all(
+        "persisted one-shot payload command audit is redacted",
+        {{"no payload markers", std::ranges::none_of(cases, [&](auto const& test_case) { return json.find(test_case.marker) != std::string::npos; })},
+         {"no global recipe key", json.find("\"global_recipe_key\":\"\"") != std::string::npos},
+         {"no workspace recipe key", json.find("\"workspace_recipe_key\":\"\"") != std::string::npos},
+         {"no recipe display", json.find("\"recipe_display\":\"\"") != std::string::npos}});
+  }
 }
 
 void test_command_permission_user_guidance_propagation()

@@ -3,24 +3,15 @@
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
-import subprocess
-import sys
-import tempfile
-import unittest
+
+from verifier_test_support import VerifierTestCase, run_tests
 
 
-class AssertCommentTests(unittest.TestCase):
-    script: Path
-
+class AssertCommentTests(VerifierTestCase):
     def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary_directory.name) / "repo"
+        super().setUp()
         (self.root / "src/ava").mkdir(parents=True)
-
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
 
     def write_source(self, relative: str, content: str) -> Path:
         path = self.root / "src/ava" / relative
@@ -28,27 +19,18 @@ class AssertCommentTests(unittest.TestCase):
         path.write_text(content, encoding="utf-8")
         return path
 
-    def run_checker(self) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, str(self.script), str(self.root)],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
     def test_compliant_assertion_passes(self) -> None:
         self.write_source(
             "ok.cpp",
             '#include "sys.h"\n\nvoid f()\n{\n  // The caller must pass a live session; fix the call site.\n  ASSERT(session);\n}\n',
         )
-        result = self.run_checker()
+        result = self.run_cli()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("assert comments: verified (1 assertions in 1 files)", result.stdout)
 
     def test_missing_comment_fails(self) -> None:
         self.write_source("bad.cpp", "void f()\n{\n  ASSERT(session);\n}\n")
-        result = self.run_checker()
+        result = self.run_cli()
         self.assertEqual(result.returncode, 1)
         self.assertIn("src/ava/bad.cpp:3: ASSERT has no // or one-line /* ... */ comment", result.stderr)
 
@@ -197,14 +179,5 @@ class AssertCommentTests(unittest.TestCase):
         self.assertIn("0 assertions in 0 files", result.stdout)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--script", required=True, type=Path)
-    arguments = parser.parse_args()
-    AssertCommentTests.script = arguments.script.resolve(strict=True)
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(AssertCommentTests)
-    return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_tests(AssertCommentTests))

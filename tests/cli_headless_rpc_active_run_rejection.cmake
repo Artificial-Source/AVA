@@ -13,20 +13,7 @@ endif()
 # Timeouts for this driver. Honors AVA_DEBUG_NO_TIMEOUT at runtime (this
 # script runs via `cmake -P`, so $ENV{...} is live) so a hung driver is not
 # killed -- and does not kill its `ava` subprocess via the driver's EXIT
-# trap -- before a debugger can be attached. Each AVA_TIMEOUT_<n> /
-# AVA_POLL_<n> defaults to its authored value; setting AVA_DEBUG_NO_TIMEOUT
-# stretches all of them to one hour (or AVA_DEBUG_NO_TIMEOUT_SECONDS). Poll
-# caps are scaled at 20 iterations/second to match the sleep 0.05 loops.
-set(AVA_TIMEOUT_30 30)
-set(AVA_POLL_200 200)
-if(DEFINED ENV{AVA_DEBUG_NO_TIMEOUT})
-  set(AVA_DEBUG_SECONDS 3600)
-  if(DEFINED ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS} AND "$ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS}" MATCHES "^[1-9][0-9]*$")
-    set(AVA_DEBUG_SECONDS "$ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS}")
-  endif()
-  set(AVA_TIMEOUT_30 "${AVA_DEBUG_SECONDS}")
-  math(EXPR AVA_POLL_200 "${AVA_DEBUG_SECONDS} * 20")
-endif()
+# trap -- before a debugger can be attached.
 
 include("${CMAKE_CURRENT_LIST_DIR}/cli_test_common.cmake")
 ava_cli_timeouts(30)
@@ -51,7 +38,7 @@ file(REMOVE_RECURSE "${TEST_ROOT}")
 file(MAKE_DIRECTORY "${WORKSPACE}" "${HOME_DIR}" "${CONFIG_DIR}/ava" "${STATE_DIR}" "${DATA_DIR}")
 ava_cli_isolated_env(AVA_CLI_ENV "${TEST_ROOT}")
 ava_cli_shell_env(AVA_CLI_ENV_SHELL ${AVA_CLI_ENV})
-ava_cli_driver_support(AVA_CLI_DRIVER_SUPPORT "${TEST_ROOT}")
+ava_cli_driver_support(AVA_CLI_DRIVER_SUPPORT "${TEST_ROOT}" "${RPC_ERR}")
 file(WRITE "${CONFIG_DIR}/ava/models.json"
      "{\"default_provider\":\"moonshot\",\"default_model\":\"ava-headless-fake\","
      "\"models\":[{\"provider\":\"moonshot\",\"id\":\"ava-headless-fake\",\"family\":\"fake\","
@@ -84,48 +71,11 @@ file(WRITE "${DRIVER_FILE}"
 "printf '%s\\n' '{\"id\":\"prompt2\",\"type\":\"prompt\",\"message\":\"second prompt\"}' >&3\n"
 "# Obtain every expected competing result before releasing the provider gate:\n"
 "# get_state succeeds while messages/context/prompt are rejected.\n"
-"i=0\n"
-"while ! grep -q '\"id\":\"state-active\"' \"${RPC_OUT}\" 2>/dev/null || ! grep -q '\"id\":\"messages-active\"' \"${RPC_OUT}\" 2>/dev/null || ! grep -q '\"id\":\"context-active\"' \"${RPC_OUT}\" 2>/dev/null || ! grep -q '\"id\":\"prompt2\"' \"${RPC_OUT}\" 2>/dev/null; do\n"
-"  if ! kill -0 \"$ava_pid\" 2>/dev/null; then\n"
-"    echo \"ava exited before competing active-run replies\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  i=$((i + 1))\n"
-"  if [ \"$i\" -gt ${AVA_POLL_200} ]; then\n"
-"    echo \"timed out waiting for competing active-run replies\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  sleep 0.05\n"
-"done\n"
+"ava_wait_responses \"${RPC_OUT}\" 30 state-active messages-active context-active prompt2 || exit 1\n"
 "fake_provider_release 0 || exit 1\n"
-"i=0\n"
-"while ! grep -q '\"id\":\"prompt\".*\"success\":true' \"${RPC_OUT}\" 2>/dev/null; do\n"
-"  if ! kill -0 \"$ava_pid\" 2>/dev/null; then\n"
-"    echo \"ava exited before prompt succeeded\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  i=$((i + 1))\n"
-"  if [ \"$i\" -gt ${AVA_POLL_200} ]; then\n"
-"    echo \"timed out waiting for prompt success\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  sleep 0.05\n"
-"done\n"
+"ava_wait_responses \"${RPC_OUT}\" 30 prompt || exit 1\n"
 "printf '%s\\n' '{\"id\":\"messages-after\",\"type\":\"get_messages\"}' >&3\n"
-"ava_wait_response \"${RPC_OUT}\" \"prompt\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"state-active\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"messages-active\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"context-active\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"prompt2\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"messages-after\" 30 || exit 1\n"
+"ava_wait_responses \"${RPC_OUT}\" 30 messages-after || exit 1\n"
 "exec 3>&-\n"
 "wait \"$ava_pid\"\n"
 "ava_status=$?\n"
@@ -175,12 +125,11 @@ ava_rpc_expect_in_line("${AVA_OUTPUT}" "prompt2" error.code "\"active_run\"")
 ava_rpc_expect_in_line("${AVA_OUTPUT}" "prompt2" error.category "\"invalid_argument\"")
 ava_rpc_expect_in_line("${AVA_OUTPUT}" "prompt" success "true")
 ava_rpc_expect_in_line("${AVA_OUTPUT}" "prompt" result.final_text "\"headless active prompt complete\"")
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "messages-after" success "true")
 ava_rpc_response_line(COLLECTION "${AVA_OUTPUT}" "messages-after")
+ava_cli_expect_json("${COLLECTION}" success "true")
 ava_cli_expect_type("${COLLECTION}" result.messages ARRAY)
-ava_rpc_expect_in_line("${AVA_OUTPUT}" "messages-after" result.message_count "2")
-ava_rpc_response_line(RESPONSE "${AVA_OUTPUT}" "messages-after")
-ava_cli_expect_contains("${RESPONSE}"
+ava_cli_expect_json("${COLLECTION}" result.message_count "2")
+ava_cli_expect_contains("${COLLECTION}"
         "\"type\":\"assistant_message\""
 )
 ava_rpc_forbid("${AVA_OUTPUT}" "messages-active" "context-active" "prompt2")

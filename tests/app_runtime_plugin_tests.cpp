@@ -876,8 +876,7 @@ void test_runtime_plugin_event_hook_uses_admitted_run_cancellation_scope()
   open_context.paths = paths;
   open_context.application_process_scope = *application_scope;
   auto session = ava::app::runtime::Session::open(open_context);
-  expect(session.has_value(), session ? "runtime event cancellation fixture opens a scoped session" : session.error().format());
-  if (!require(session.has_value(), "event cancellation session is ready"))
+  if (!require(session.has_value(), session ? "runtime event cancellation fixture opens a scoped session" : session.error().format()))
     return;
 
   std::shared_ptr<ava::app::SessionRunController> controller;

@@ -1054,43 +1054,65 @@ void test_plugin_runner_contained_failures()
                           {"stderr metadata", exited_format.find("stderr_bytes") != std::string::npos}});
 
   auto const oversized_dir = root / "plugins" / "com.example.oversized";
-  write_text(oversized_dir / "plugin.sh", "read line\nprintf '%s\\n' '" + std::string(200, 'x') + "'\n");
+  std::filesystem::create_directories(oversized_dir);
   auto oversized_options = runner_options(workspace, std::chrono::milliseconds(500));
-  oversized_options.max_record_bytes = 64;
-  auto oversized = ava::plugin::PluginProcess::start(runner_manifest(oversized_dir, "com.example.oversized", "plugin.sh"), oversized_options);
-  expect(!oversized && oversized.error().message().find("size cap") != std::string::npos, "plugin runner rejects oversized protocol records");
-
-  auto const flood_dir = root / "plugins" / "com.example.flood";
-  write_text(flood_dir / "plugin.sh",
-             "read line\n"
-             "while :; do printf x; done\n");
-  auto flood_options = runner_options(workspace, std::chrono::milliseconds(500));
-  flood_options.max_record_bytes = 64;
-  auto flood = ava::plugin::PluginProcess::start(runner_manifest(flood_dir, "com.example.flood", "plugin.sh"), flood_options);
-  expect(!flood && flood.error().message().find("size cap") != std::string::npos, "plugin runner bounds newline-free stdout floods");
+  oversized_options.max_record_bytes = 2048;
+  auto reject_inbound = [&](bool complete_record, std::string label) {
+    auto manifest = runner_manifest(oversized_dir, "com.example.oversized", "unused");
+    std::string response(oversized_options.max_record_bytes + 1, 'x');
+    if (complete_record)
+      response.push_back('\n');
+    auto const response_bytes = std::to_string(response.size());
+    manifest.entrypoint.command = AVA_FAKE_PLUGIN_CHILD_PATH;
+    manifest.entrypoint.args.clear();
+    manifest.entrypoint.args.reserve(2);
+    manifest.entrypoint.args.emplace_back("raw-initialize-response");
+    manifest.entrypoint.args.push_back(std::move(response));
+    auto process = ava::plugin::PluginProcess::start(std::move(manifest), oversized_options);
+    auto has_metadata = [&](std::string_view key, std::string_view value) {
+      return !process && std::ranges::any_of(process.error().context(), [&](auto const& entry) { return entry.key == key && entry.value == value; });
+    };
+    if (!process)
+      label += ": " + process.error().format();
+    ava::tests::expect_all(label, {{"inbound record size error", !process && process.error().message() == "plugin protocol record exceeds size cap"},
+                                   {"output limit", has_metadata("output_limit", "true")},
+                                   {"complete record count", has_metadata("queued_records", complete_record ? "1" : "0")},
+                                   {"response bytes", has_metadata("queued_bytes", response_bytes)}});
+  };
+  reject_inbound(true, "plugin runner rejects an oversized complete stdout record");
+  reject_inbound(false, "plugin runner bounds newline-free stdout while the peer is still open");
 }
 
-void test_plugin_runner_tool_calls()
+void test_plugin_runner_request_exchanges()
 {
-  auto const root = create_empty_root("plugin-runner-tools");
+  auto const root = create_empty_root("plugin-runner-requests");
 
   auto const workspace = root / "workspace";
-  auto const plugin_dir = root / "plugins" / "com.example.toolrunner";
+  auto const plugin_dir = root / "plugins" / "com.example.runnerrequests";
   std::filesystem::create_directories(workspace);
 
   write_text(plugin_dir / "plugin.sh",
-             "read line\n"
+             "IFS= read -r line\n"
              "printf '%s\\n' '{\"id\":\"ava_1\",\"type\":\"initialized\",\"api_version\":\"ava."
              "plugin.v1\",\"plugin_version\":\"0.1.0\",\"contributions\":{}}'\n"
-             "read line\n"
+             "IFS= read -r line\n"
              "printf '%s\\n' \"$line\" > tool-request.txt\n"
              "printf '%s\\n' '{\"id\":\"ava_tool_call_1\",\"type\":\"tool.result\",\"ok\":true,"
              "\"content\":\"Added todo\",\"metadata\":{\"count\":1}}'\n"
-             "while read line; do :; done\n");
+             "IFS= read -r line\n"
+             "printf '%s\\n' \"$line\" > command-request.txt\n"
+             "printf '%s\\n' '{\"id\":\"ava_command_cmd_1\",\"type\":\"command.result\",\"ok\":true,"
+             "\"content\":\"Command complete\",\"metadata\":{\"count\":2}}'\n"
+             "IFS= read -r line\n"
+             "printf '%s\\n' \"$line\" > event-request.txt\n"
+             "printf '%s\\n' '{\"id\":\"ava_event_event_1\",\"type\":\"event.observed\",\"ok\":true,"
+             "\"content\":\"observed\",\"metadata\":{\"count\":1}}'\n"
+             "while IFS= read -r line; do :; done\n");
 
-  auto process = ava::plugin::PluginProcess::start(runner_manifest(plugin_dir, "com.example.toolrunner", "plugin.sh"),
-                                                   runner_options(workspace, std::chrono::milliseconds(500)));
-  expect(process.has_value(), process ? "plugin runner starts before tool call" : "plugin runner starts before tool call: " + process.error().format());
+  auto const options = runner_options(workspace, std::chrono::milliseconds(500));
+  auto start = [&] { return ava::plugin::PluginProcess::start(runner_manifest(plugin_dir, "com.example.runnerrequests", "plugin.sh"), options); };
+  auto process = start();
+  expect(process.has_value(), process ? "plugin runner starts before request exchanges" : "plugin runner request fixture: " + process.error().format());
   if (process)
   {
     auto result = (*process)->call_tool("todo_add", "{\"text\":\"write tests\"}", "call_1");
@@ -1101,13 +1123,45 @@ void test_plugin_runner_tool_calls()
     expect(request.find("\"type\":\"tool.call\"") != std::string::npos && request.find("\"tool\":\"todo_add\"") != std::string::npos &&
                request.find("\"text\":\"write tests\"") != std::string::npos && request.find(workspace.string()) != std::string::npos,
            "plugin runner sends bounded tool call request context");
-    auto pre_canceled = (*process)->call_tool("todo_add", "{}", "pre_canceled", [] { return true; });
-    expect(
-        !pre_canceled && pre_canceled.error().code() == ava::core::ErrorCode::Canceled && pre_canceled.error().message().find("canceled") != std::string::npos,
-        "plugin runner maps cancellation before a tool call to a deterministic typed canceled error");
+
+    auto command = (*process)->call_command("todo", "{\"filter\":\"open\"}", "cmd_1");
+    expect(command && command->ok && command->content == "Command complete" && command->metadata_json.find("\"count\":2") != std::string::npos,
+           command ? "plugin runner exchanges command.call/command.result records"
+                   : "plugin runner exchanges command.call/command.result records: " + command.error().format());
+    auto const command_request = read_text(plugin_dir / "command-request.txt");
+    expect(command_request.find("\"type\":\"command.call\"") != std::string::npos && command_request.find("\"command\":\"todo\"") != std::string::npos &&
+               command_request.find("\"filter\":\"open\"") != std::string::npos && command_request.find(workspace.string()) != std::string::npos,
+           "plugin runner sends bounded command call request context");
+
+    auto event = (*process)->observe_event("tool_result", "{\"tool\":\"demo\"}", "event_1");
+    expect(event && event->ok && event->content == "observed" && event->metadata_json.find("\"count\":1") != std::string::npos,
+           event ? "plugin runner exchanges event.observe/event.observed records"
+                 : "plugin runner exchanges event.observe/event.observed records: " + event.error().format());
+    auto const event_request = read_text(plugin_dir / "event-request.txt");
+    expect(event_request.find("\"type\":\"event.observe\"") != std::string::npos && event_request.find("\"event\":\"tool_result\"") != std::string::npos &&
+               event_request.find("\"tool\":\"demo\"") != std::string::npos && event_request.find(workspace.string()) != std::string::npos,
+           "plugin runner sends bounded event observation request context");
+
     auto shutdown = (*process)->shutdown(std::chrono::milliseconds(500));
-    expect(shutdown.has_value(), "plugin runner shuts down after tool call");
+    expect(shutdown.has_value(), "plugin runner shuts down after successful request exchanges");
   }
+
+  // Cancellation settles the child; do not use the successful peer to exercise that path.
+  auto canceled_process = start();
+  if (!ava::tests::require(canceled_process.has_value(), canceled_process ? "pre-canceled tool fixture initializes" : canceled_process.error().format()))
+    return;
+  auto pre_canceled = (*canceled_process)->call_tool("todo_add", "{}", "pre_canceled", [] { return true; });
+  expect(!pre_canceled && pre_canceled.error().code() == ava::core::ErrorCode::Canceled && pre_canceled.error().message().find("canceled") != std::string::npos,
+         "plugin runner maps cancellation before a tool call to a deterministic typed canceled error");
+  auto shutdown = (*canceled_process)->shutdown(std::chrono::milliseconds(500));
+  expect(shutdown.has_value(), "plugin runner shuts down after the pre-canceled tool call");
+}
+
+void test_plugin_runner_tool_failures()
+{
+  auto const root = create_empty_root("plugin-runner-tools");
+  auto const workspace = root / "workspace";
+  std::filesystem::create_directories(workspace);
 
   auto const malformed_dir = root / "plugins" / "com.example.toolmalformed";
   write_text(malformed_dir / "plugin.sh",
@@ -1184,79 +1238,6 @@ void test_plugin_runner_tool_calls()
     expect(!result && result_format.find("exit 9") != std::string::npos && result_format.find("CANARY_PLUGIN_STDERR_TOOL_61c8") == std::string::npos &&
                result_format.find("stderr_bytes") != std::string::npos,
            "plugin runner reports tool-time process exits with safe stderr metadata: " + result_format);
-  }
-}
-
-void test_plugin_runner_command_calls()
-{
-  auto const root = create_empty_root("plugin-runner-commands");
-
-  auto const workspace = root / "workspace";
-  auto const plugin_dir = root / "plugins" / "com.example.commandrunner";
-  std::filesystem::create_directories(workspace);
-
-  write_text(plugin_dir / "plugin.sh",
-             "read line\n"
-             "printf '%s\\n' '{\"id\":\"ava_1\",\"type\":\"initialized\",\"api_version\":\"ava."
-             "plugin.v1\",\"plugin_version\":\"0.1.0\",\"contributions\":{}}'\n"
-             "read line\n"
-             "printf '%s\\n' \"$line\" > command-request.txt\n"
-             "printf '%s\\n' '{\"id\":\"ava_command_cmd_1\",\"type\":\"command.result\",\"ok\":true,"
-             "\"content\":\"Command complete\",\"metadata\":{\"count\":2}}'\n"
-             "while read line; do :; done\n");
-
-  auto process = ava::plugin::PluginProcess::start(runner_manifest(plugin_dir, "com.example.commandrunner", "plugin.sh"),
-                                                   runner_options(workspace, std::chrono::milliseconds(500)));
-  expect(process.has_value(), process ? "plugin runner starts before command call" : "plugin runner starts before command call: " + process.error().format());
-  if (process)
-  {
-    auto result = (*process)->call_command("todo", "{\"filter\":\"open\"}", "cmd_1");
-    expect(result && result->ok && result->content == "Command complete" && result->metadata_json.find("\"count\":2") != std::string::npos,
-           result ? "plugin runner exchanges command.call/command.result records"
-                  : "plugin runner exchanges command.call/command.result records: " + result.error().format());
-    auto const request = read_text(plugin_dir / "command-request.txt");
-    expect(request.find("\"type\":\"command.call\"") != std::string::npos && request.find("\"command\":\"todo\"") != std::string::npos &&
-               request.find("\"filter\":\"open\"") != std::string::npos && request.find(workspace.string()) != std::string::npos,
-           "plugin runner sends bounded command call request context");
-    auto shutdown = (*process)->shutdown(std::chrono::milliseconds(500));
-    expect(shutdown.has_value(), "plugin runner shuts down after command call");
-  }
-}
-
-void test_plugin_runner_event_observation()
-{
-  auto const root = create_empty_root("plugin-runner-events");
-
-  auto const workspace = root / "workspace";
-  auto const plugin_dir = root / "plugins" / "com.example.eventrunner";
-  std::filesystem::create_directories(workspace);
-
-  write_text(plugin_dir / "plugin.sh",
-             "read line\n"
-             "printf '%s\n' '{\"id\":\"ava_1\",\"type\":\"initialized\",\"api_version\":\"ava."
-             "plugin.v1\",\"plugin_version\":\"0.1.0\",\"contributions\":{}}'\n"
-             "read line\n"
-             "printf '%s\n' \"$line\" > event-request.txt\n"
-             "printf '%s\n' '{\"id\":\"ava_event_event_1\",\"type\":\"event.observed\",\"ok\":true,"
-             "\"content\":\"observed\",\"metadata\":{\"count\":1}}'\n"
-             "while read line; do :; done\n");
-
-  auto process = ava::plugin::PluginProcess::start(runner_manifest(plugin_dir, "com.example.eventrunner", "plugin.sh"),
-                                                   runner_options(workspace, std::chrono::milliseconds(500)));
-  expect(process.has_value(),
-         process ? "plugin runner starts before event observation" : "plugin runner starts before event observation: " + process.error().format());
-  if (process)
-  {
-    auto result = (*process)->observe_event("tool_result", "{\"tool\":\"demo\"}", "event_1");
-    expect(result && result->ok && result->content == "observed" && result->metadata_json.find("\"count\":1") != std::string::npos,
-           result ? "plugin runner exchanges event.observe/event.observed records"
-                  : "plugin runner exchanges event.observe/event.observed records: " + result.error().format());
-    auto const request = read_text(plugin_dir / "event-request.txt");
-    expect(request.find("\"type\":\"event.observe\"") != std::string::npos && request.find("\"event\":\"tool_result\"") != std::string::npos &&
-               request.find("\"tool\":\"demo\"") != std::string::npos && request.find(workspace.string()) != std::string::npos,
-           "plugin runner sends bounded event observation request context");
-    auto shutdown = (*process)->shutdown(std::chrono::milliseconds(500));
-    expect(shutdown.has_value(), "plugin runner shuts down after event observation");
   }
 }
 
@@ -2605,9 +2586,8 @@ void run_plugin_tests()
   test_plugin_runner_initializes_and_shuts_down();
   test_plugin_runner_rejects_oversized_buffered_extra_records();
   test_plugin_runner_contained_failures();
-  test_plugin_runner_tool_calls();
-  test_plugin_runner_command_calls();
-  test_plugin_runner_event_observation();
+  test_plugin_runner_request_exchanges();
+  test_plugin_runner_tool_failures();
   test_plugin_runner_compacts_multiline_json_records();
   test_plugin_runner_compacts_multiline_proxy_metadata();
   test_enabled_plugin_dynamic_resources_list_and_read();

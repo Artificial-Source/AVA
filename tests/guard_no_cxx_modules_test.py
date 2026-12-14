@@ -14,21 +14,9 @@ import subprocess
 import tempfile
 import unittest
 
-CLEAN_NINJA = """\
+CXX_NINJA = """\
 rule cxx
-  command = g++ -O2 -c $in -o $out
-build obj.o: cxx src.cc
-"""
-
-MODULES_TS_NINJA = """\
-rule cxx
-  command = g++ -fmodules-ts -fmodule-mapper= -fdeps-format=p1689r5 -c $in -o $out
-build obj.o: cxx src.cc
-"""
-
-DEPS_ONLY_NINJA = """\
-rule cxx
-  command = clang++ -fdeps-format=p1689r5 -c $in -o $out
+  command = {compiler} {flag} -c $in -o $out
 build obj.o: cxx src.cc
 """
 
@@ -64,25 +52,25 @@ class GuardNoCxxModulesTests(unittest.TestCase):
         )
 
     def test_clean_commands_pass(self) -> None:
-        result = self.run_guard(self.make_build_dir("clean", CLEAN_NINJA))
+        build_ninja = CXX_NINJA.format(compiler="g++", flag="-O2")
+        result = self.run_guard(self.make_build_dir("clean", build_ninja))
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("no -fmodules*/-fmodule-*/-fdeps-* flags", result.stdout)
 
-    def test_modules_ts_and_mapper_flags_are_rejected(self) -> None:
-        result = self.run_guard(self.make_build_dir("modules", MODULES_TS_NINJA))
+    def test_forbidden_flag_families_are_rejected_independently(self) -> None:
+        for name, compiler, flag in (
+            ("modules", "g++", "-fmodules-ts"),
+            ("mapper", "g++", "-fmodule-mapper="),
+            ("deps", "clang++", "-fdeps-format=p1689r5"),
+        ):
+            with self.subTest(flag=flag):
+                build_ninja = CXX_NINJA.format(compiler=compiler, flag=flag)
+                result = self.run_guard(self.make_build_dir(name, build_ninja))
 
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("module scanner flags unsupported", result.stderr)
-        self.assertIn("-fmodules-ts", result.stderr)
-        self.assertIn("-fmodule-mapper=", result.stderr)
-        self.assertIn("-fdeps-format=p1689r5", result.stderr)
-
-    def test_deps_flag_alone_is_rejected(self) -> None:
-        result = self.run_guard(self.make_build_dir("deps", DEPS_ONLY_NINJA))
-
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("-fdeps-format=p1689r5", result.stderr)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("module scanner flags unsupported", result.stderr)
+                self.assertIn(flag, result.stderr)
 
     def test_ninja_failure_is_not_hidden(self) -> None:
         result = self.run_guard(self.make_build_dir("unconfigured", None))

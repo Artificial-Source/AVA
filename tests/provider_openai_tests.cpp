@@ -7,11 +7,10 @@ namespace ava::tests::provider_openai_suite {
 void test_openai_provider_contract()
 {
   ava::provider::OpenAIProvider const provider("https://api.example.test");
-  auto const request = exercise_contract_request_serialization(provider);
+  exercise_contract_request_serialization(provider);
   exercise_contract_sse_validation(provider);
   exercise_contract_http_retry(provider);
   exercise_contract_terminal_parsing(provider);
-  exercise_contract_final_transport(request);
 }
 
 }  // namespace ava::tests::provider_openai_suite

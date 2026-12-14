@@ -639,7 +639,6 @@ void test_acp_negotiated_client_filesystem_and_terminal_routing()
   configure_acp_tool_test_model(root);
   auto const paths = ava::tests::app_test_paths(root);
   auto const note = workspace / "note.txt";
-  ava::tests::write_test_file(note, "local bytes");
 
   auto ready = [](std::string id, CallResult result) {
     std::promise<CallResult> promise;
@@ -1025,7 +1024,8 @@ void test_acp_permission_once_always_reject_cancel_invalid_and_hard_policy_matri
 {
   using namespace ava::app::acp;
 
-  auto run_case = [](std::string_view option_id, bool cancelled, bool hard_deny, int expected_requests, bool expect_file, bool expect_cancelled) {
+  // The ordinary allow_once case is covered by the one-shot mutation and audit test above.
+  auto run_case = [](std::string_view option_id, bool cancelled, bool hard_deny, int expected_requests) {
     auto root_owner = ScopedTestDirectory::create_unique(temp_root(), "acp-permission-matrix-");
     auto const root = root_owner.path();
     auto workspace = root / "workspace";
@@ -1076,25 +1076,21 @@ void test_acp_permission_once_always_reject_cancel_invalid_and_hard_policy_matri
                   .params_json = std::string("{\"sessionId\":\"") + *id + "\",\"prompt\":[{\"type\":\"text\",\"text\":\"permission matrix\"}]}"},
           {});
     service.shutdown();
-    bool const canceled_result = result && *result == R"({"stopReason":"cancelled"})";
-    bool const completed_result = result && *result == R"({"stopReason":"end_turn"})";
+    auto const expected_outcome = cancelled ? R"({"stopReason":"cancelled"})" : R"({"stopReason":"end_turn"})";
     auto const case_name = std::string("ACP permission matrix option=") + std::string(option_id) + " cancelled=" + std::to_string(cancelled) +
                            " hard_deny=" + std::to_string(hard_deny);
     ava::tests::expect_all(case_name, {{"session created", id.has_value()},
                                        {"permission request count", requests.load() == expected_requests},
-                                       {"terminal outcome", expect_cancelled ? canceled_result : completed_result}});
-    ava::tests::expect_eq(execution_started.load(std::memory_order_acquire), expect_file, case_name + " execution-start update");
-    ava::tests::expect_eq(std::filesystem::exists(workspace / target), expect_file, case_name + " filesystem effect");
-    if (expect_file)
-      ava::tests::expect_eq(read_acp_test_file(workspace / target), std::string("matrix-secret"), case_name + " approved file content");
+                                       {"terminal outcome", result && *result == expected_outcome},
+                                       {"no execution-start update", !execution_started.load(std::memory_order_acquire)},
+                                       {"no filesystem effect", !std::filesystem::exists(workspace / target)}});
   };
 
-  run_case("allow_once", false, false, 2, true, false);
-  run_case("reject_once", false, false, 2, false, false);
-  run_case("reject_always", false, false, 2, false, false);
-  run_case("allow_once", true, false, 1, false, true);
-  run_case("not_offered", false, false, 2, false, false);
-  run_case("allow_always", false, true, 0, false, false);
+  run_case("reject_once", false, false, 2);
+  run_case("reject_always", false, false, 2);
+  run_case("allow_once", true, false, 1);
+  run_case("not_offered", false, false, 2);
+  run_case("allow_always", false, true, 0);
 }
 
 void test_acp_close_timeout_is_internal_error_with_eventual_cleanup()

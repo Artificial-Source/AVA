@@ -431,13 +431,18 @@ void test_emit_isolates_all_construction_failures()
 {
   auto collector = std::make_shared<CollectingObserver>();
   ava::observability::RunObservation clock_failure(collector, std::make_shared<ThrowingClock>(), std::make_shared<ThrowingIds>());
-  clock_failure.emit(ava::observability::TraceEventType::AgentRunStart, {}, [](auto&) { throw std::runtime_error("enricher failure"); });
-  expect(clock_failure.counters().callback_failures == 1, "throwing clock and enricher are isolated by emit");
+  clock_failure.emit(ava::observability::TraceEventType::AgentRunStart, {});
+  expect(clock_failure.counters().callback_failures == 1 && collector->events.empty(), "throwing clock is isolated before observer delivery");
   expect(clock_failure.next_id("run").empty() && clock_failure.counters().callback_failures == 2, "throwing ID generator is isolated by emit boundary state");
-  ava::observability::RunObservation observer_failure(std::make_shared<ThrowingObserver>(), std::make_shared<FixedClock>(1),
-                                                      std::make_shared<ava::observability::CounterIdGenerator>());
-  observer_failure.emit(ava::observability::TraceEventType::AgentRunStart, {});
-  expect(observer_failure.counters().callback_failures == 1, "throwing observer is isolated by emit");
+
+  ava::observability::RunObservation enricher_failure(collector, std::make_shared<FixedClock>(1));
+  bool enricher_called = false;
+  enricher_failure.emit(ava::observability::TraceEventType::AgentRunStart, {}, [&enricher_called](auto&) {
+    enricher_called = true;
+    throw std::runtime_error("enricher failure");
+  });
+  expect(enricher_called && enricher_failure.counters().callback_failures == 1 && collector->events.empty(),
+         "throwing enricher is reached, accounted for, and isolated before observer delivery");
 }
 
 void test_trace_validator_and_scoring_manifest()
@@ -748,7 +753,6 @@ void exercise_session_attachment_generation_alias_stress()
   auto second = std::make_shared<ava::observability::RunObservation>(collector, std::make_shared<FixedClock>(1000),
                                                                      std::make_shared<ava::observability::CounterIdGenerator>());
   auto store = ava::session::SessionStore::create_ephemeral(root);
-  expect(store.has_value(), "create aliased ephemeral store for attachment stress");
   if (!ava::tests::require(store.has_value(), "attachment stress creates its aliased store"))
     return;
   auto alias = *store;
@@ -1019,8 +1023,6 @@ void test_disabled_and_enabled_runs_preserve_authoritative_session_semantics()
     auto result = loop.run_turn("scripted prompt", store, provider, transport);
     expect(result && result->final_text == "ok", "scripted fake-provider semantic characterization run succeeds");
     auto loaded = store.load();
-    expect(loaded.has_value(), "scripted fake-provider semantic characterization session loads");
-
     ScriptedRunArtifacts artifacts;
     if (!ava::tests::require(loaded.has_value(), "scripted observer comparison loads its authoritative history"))
       return artifacts;
@@ -1470,15 +1472,17 @@ void test_process_cancellation_and_bounded_output_observation()
   expect(result && result->canceled,
          result ? "process cancellation remains a normal bash result" : "process cancellation remains a normal bash result: " + result.error().format());
   std::lock_guard lock(collector->mutex);
-  auto const output_events = 0U;  // Schema v1 has no per-output-chunk event.
+  auto const process_events = std::ranges::count_if(collector->events, [](auto const& event) {
+    return event.type == ava::observability::TraceEventType::ProcessStart || event.type == ava::observability::TraceEventType::ProcessResult;
+  });
   auto const start = std::find_if(collector->events.begin(), collector->events.end(), [](auto const& event) {
     return event.type == ava::observability::TraceEventType::ProcessStart && event.outcome == ava::observability::TraceOutcome::Started;
   });
   auto const terminal = std::find_if(collector->events.begin(), collector->events.end(), [](auto const& event) {
     return event.type == ava::observability::TraceEventType::ProcessResult && event.outcome == ava::observability::TraceOutcome::Canceled;
   });
-  expect(output_events == 0 && start != collector->events.end() && terminal != collector->events.end() && start->call_id == terminal->call_id &&
-             start->call_id.starts_with("process-"),
+  expect(process_events == 2 && start != collector->events.end() && terminal != collector->events.end() && start->call_id == terminal->call_id &&
+             start->call_id.starts_with("process-") && start->call_id != context.current_call_id,
          "canceled-before-spawn process emits one generated start/result pair without raw call IDs");
 }
 

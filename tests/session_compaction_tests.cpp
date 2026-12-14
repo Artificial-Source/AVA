@@ -671,6 +671,9 @@ void test_compaction_context_reconstruction()
 
 void test_tool_content_parts_reconstruction()
 {
+  ava::agent::HistoryReplayTarget const tools_target{
+      .provider_id = "test", .model_id = "test-tools", .api_family = "test_api", .reasoning_format = "", .supports_tools = true, .supports_images = false};
+  ava::agent::MessageBuildOptions const tools_options{.target = tools_target};
   std::string const long_result(80, 'r');
   std::vector<ava::session::SessionEntry> const entries = {ava::session::SessionEntry{.id = "tool_call",
                                                                                       .parent_id = "",
@@ -686,14 +689,8 @@ void test_tool_content_parts_reconstruction()
                                                                                                    "\"success\":false,\"result\":\"" +
                                                                                                    long_result + "\"}"}};
 
-  auto messages = ava::agent::build_provider_messages_from_entries(
-      entries, ava::agent::MessageBuildOptions{.max_tool_result_context_bytes = 48,
-                                               .target = ava::agent::HistoryReplayTarget{.provider_id = "test",
-                                                                                         .model_id = "test-tools",
-                                                                                         .api_family = "test_api",
-                                                                                         .reasoning_format = "",
-                                                                                         .supports_tools = true,
-                                                                                         .supports_images = false}});
+  auto messages =
+      ava::agent::build_provider_messages_from_entries(entries, ava::agent::MessageBuildOptions{.max_tool_result_context_bytes = 48, .target = tools_target});
   expect(messages && messages->size() == 2, "tool entries reconstruct as provider messages");
   if (!messages || messages->size() != 2)
     return;
@@ -728,13 +725,7 @@ void test_tool_content_parts_reconstruction()
                                  .timestamp = "2026-04-27T00:00:02Z",
                                  .data_json = "{\"call_id\":\"call_permission\",\"name\":\"read_file\","
                                               "\"success\":true,\"result\":\"permission result\"}"}};
-  auto permission_messages = ava::agent::build_provider_messages_from_entries(
-      permission_entries, ava::agent::MessageBuildOptions{.target = ava::agent::HistoryReplayTarget{.provider_id = "test",
-                                                                                                    .model_id = "test-tools",
-                                                                                                    .api_family = "test_api",
-                                                                                                    .reasoning_format = "",
-                                                                                                    .supports_tools = true,
-                                                                                                    .supports_images = false}});
+  auto permission_messages = ava::agent::build_provider_messages_from_entries(permission_entries, tools_options);
   expect(permission_messages && permission_messages->size() == 2, "permission decisions are internal metadata during provider replay");
   if (!permission_messages || permission_messages->size() != 2)
     return;
@@ -771,13 +762,7 @@ void test_tool_content_parts_reconstruction()
                                  .timestamp = "2026-04-27T00:00:04Z",
                                  .data_json = "{\"call_id\":\"call_batch_second\",\"name\":\"read_file\","
                                               "\"success\":true,\"result\":\"second result\"}"}};
-  auto paired_batch_messages = ava::agent::build_provider_messages_from_entries(
-      paired_batch_entries, ava::agent::MessageBuildOptions{.target = ava::agent::HistoryReplayTarget{.provider_id = "test",
-                                                                                                      .model_id = "test-tools",
-                                                                                                      .api_family = "test_api",
-                                                                                                      .reasoning_format = "",
-                                                                                                      .supports_tools = true,
-                                                                                                      .supports_images = false}});
+  auto paired_batch_messages = ava::agent::build_provider_messages_from_entries(paired_batch_entries, tools_options);
   expect(paired_batch_messages && paired_batch_messages->size() == 2,
          "provider-order portable multi-tool pairs replay as one request-local tool-use/tool-result batch");
   if (!paired_batch_messages || paired_batch_messages->size() != 2)
@@ -806,17 +791,33 @@ void test_tool_content_parts_reconstruction()
     return true;
   };
 
+  auto no_tools_target = tools_target;
+  no_tools_target.supports_tools = false;
+  auto no_tools_messages = ava::agent::build_provider_messages_from_entries(permission_entries, ava::agent::MessageBuildOptions{.target = no_tools_target});
+  expect(no_tools_messages && no_tools_messages->size() == 2 && content_parts_empty(*no_tools_messages) &&
+             (*no_tools_messages)[0].content.find("Tool call (read_file)") != std::string::npos &&
+             (*no_tools_messages)[1].content.find("permission result") != std::string::npos,
+         "a complete tool pair becomes labelled text for a target without tool support");
+
   std::vector<ava::session::SessionEntry> const detached_batch_entries = {paired_batch_entries[0], paired_batch_entries[1], paired_batch_entries[3],
                                                                           paired_batch_entries[2], paired_batch_entries[4]};
-  auto detached_batch_messages = ava::agent::build_provider_messages_from_entries(detached_batch_entries);
-  expect(detached_batch_messages && detached_batch_messages->size() == 5 && content_parts_empty(*detached_batch_messages),
-         "native multi-tool replay requires contiguous call/result pairs and falls back when results are detached from their calls");
+  auto detached_batch_messages = ava::agent::build_provider_messages_from_entries(detached_batch_entries, tools_options);
+  expect(detached_batch_messages && detached_batch_messages->size() == 5 && content_parts_empty(*detached_batch_messages) &&
+             (*detached_batch_messages)[1].content.find("first.txt") != std::string::npos &&
+             (*detached_batch_messages)[2].content.find("second.txt") != std::string::npos &&
+             (*detached_batch_messages)[3].content.find("first result") != std::string::npos &&
+             (*detached_batch_messages)[4].content.find("second result") != std::string::npos,
+         "native multi-tool replay preserves detached calls and results as text in encounter order");
 
   std::vector<ava::session::SessionEntry> const reordered_batch_entries = {paired_batch_entries[0], paired_batch_entries[1], paired_batch_entries[4],
                                                                            paired_batch_entries[3], paired_batch_entries[2]};
-  auto reordered_batch_messages = ava::agent::build_provider_messages_from_entries(reordered_batch_entries);
-  expect(reordered_batch_messages && reordered_batch_messages->size() == 5 && content_parts_empty(*reordered_batch_messages),
-         "native multi-tool replay rejects reordered tool results instead of attaching them to the wrong calls");
+  auto reordered_batch_messages = ava::agent::build_provider_messages_from_entries(reordered_batch_entries, tools_options);
+  expect(reordered_batch_messages && reordered_batch_messages->size() == 5 && content_parts_empty(*reordered_batch_messages) &&
+             (*reordered_batch_messages)[1].content.find("first.txt") != std::string::npos &&
+             (*reordered_batch_messages)[2].content.find("second result") != std::string::npos &&
+             (*reordered_batch_messages)[3].content.find("second.txt") != std::string::npos &&
+             (*reordered_batch_messages)[4].content.find("first result") != std::string::npos,
+         "native multi-tool replay does not bind reordered tool results to the wrong calls");
 
   constexpr std::string_view truncation_marker = "\n[AVA: tool result content truncated]";
   std::string const euro = std::string("\xE2") + "\x82" + "\xAC";
@@ -835,17 +836,12 @@ void test_tool_content_parts_reconstruction()
                                                                                                         "\"success\":true,\"result\":\"" +
                                                                                                         utf8_result + "\"}"}};
   auto utf8_messages = ava::agent::build_provider_messages_from_entries(
-      utf8_entries, ava::agent::MessageBuildOptions{.max_tool_result_context_bytes = truncation_marker.size() + 4,
-                                                    .target = ava::agent::HistoryReplayTarget{.provider_id = "test",
-                                                                                              .model_id = "test-tools",
-                                                                                              .api_family = "test_api",
-                                                                                              .reasoning_format = "",
-                                                                                              .supports_tools = true,
-                                                                                              .supports_images = false}});
+      utf8_entries, ava::agent::MessageBuildOptions{.max_tool_result_context_bytes = truncation_marker.size() + 4, .target = tools_target});
   expect(utf8_messages && utf8_messages->size() == 2, "utf8 tool entries reconstruct as provider messages");
   if (!utf8_messages || utf8_messages->size() != 2)
     return;
-  expect((*utf8_messages)[1].content_parts[0].text.rfind("abc\n[AVA: tool result content truncated]", 0) == 0 &&
+  expect((*utf8_messages)[1].content_parts.size() == 1 &&
+             (*utf8_messages)[1].content_parts[0].text.rfind("abc\n[AVA: tool result content truncated]", 0) == 0 &&
              (*utf8_messages)[1].content_parts[0].text.find(euro) == std::string::npos,
          "native tool-result truncation avoids splitting utf8 code points");
 
@@ -862,12 +858,13 @@ void test_tool_content_parts_reconstruction()
                                  .timestamp = "2026-04-27T00:00:01Z",
                                  .data_json = "{\"call_id\":\"call_success_prefix\",\"name\":\"bash\","
                                               "\"success\":falsefoo,\"result\":\"bool result\"}"}};
-  auto malformed_success_messages = ava::agent::build_provider_messages_from_entries(malformed_success_entries);
-  expect(malformed_success_messages && malformed_success_messages->size() == 2, "malformed bool tool entries reconstruct as provider messages");
-  if (!malformed_success_messages || malformed_success_messages->size() != 2)
-    return;
-  expect((*malformed_success_messages)[1].content_parts.empty() && (*malformed_success_messages)[1].content.find("bool result") != std::string::npos,
-         "malformed success bool prefixes remain bounded text instead of native error metadata");
+  auto malformed_success_messages = ava::agent::build_provider_messages_from_entries(malformed_success_entries, tools_options);
+  expect(malformed_success_messages && malformed_success_messages->size() == 2 && (*malformed_success_messages)[0].content_parts.size() == 1 &&
+             (*malformed_success_messages)[1].content_parts.size() == 1 &&
+             (*malformed_success_messages)[1].content_parts[0].type == ava::provider::ContentPartType::ToolResult &&
+             (*malformed_success_messages)[1].content_parts[0].tool_call_id == (*malformed_success_messages)[0].content_parts[0].tool_call_id &&
+             !(*malformed_success_messages)[1].content_parts[0].is_error && (*malformed_success_messages)[1].content.find("bool result") != std::string::npos,
+         "a malformed success bool prefix is not native error metadata and does not hide the paired result");
 
   std::vector<ava::session::SessionEntry> const malformed_entries = {ava::session::SessionEntry{.id = "malformed_tool_call",
                                                                                                 .parent_id = "",
@@ -881,7 +878,7 @@ void test_tool_content_parts_reconstruction()
                                                                                                 .timestamp = "2026-04-27T00:00:01Z",
                                                                                                 .data_json = "{\"call_id\":\"call_bad\",\"name\":\"bash\","
                                                                                                              "\"success\":true,\"result\":\"still visible\"}"}};
-  auto malformed_messages = ava::agent::build_provider_messages_from_entries(malformed_entries);
+  auto malformed_messages = ava::agent::build_provider_messages_from_entries(malformed_entries, tools_options);
   expect(malformed_messages && malformed_messages->size() == 2, "malformed tool entries still reconstruct as fallback provider messages");
   if (!malformed_messages || malformed_messages->size() != 2)
     return;
@@ -902,12 +899,11 @@ void test_tool_content_parts_reconstruction()
                                  .timestamp = "2026-04-27T00:00:01Z",
                                  .data_json = "{\"call_id\":\"call\\nbad\",\"name\":\"bash\","
                                               "\"success\":true,\"result\":\"still visible\"}"}};
-  auto malformed_id_messages = ava::agent::build_provider_messages_from_entries(malformed_id_entries);
-  expect(malformed_id_messages && malformed_id_messages->size() == 2, "malformed tool id entries still reconstruct as fallback provider messages");
-  if (!malformed_id_messages || malformed_id_messages->size() != 2)
-    return;
-  expect((*malformed_id_messages)[0].content_parts.empty() && (*malformed_id_messages)[1].content_parts.empty(),
-         "malformed native tool ids fall back to text-only replay");
+  auto malformed_id_messages = ava::agent::build_provider_messages_from_entries(malformed_id_entries, tools_options);
+  expect(malformed_id_messages && malformed_id_messages->size() == 2 && content_parts_empty(*malformed_id_messages) &&
+             (*malformed_id_messages)[0].content.find("Tool call (bash)") != std::string::npos &&
+             (*malformed_id_messages)[1].content.find("still visible") != std::string::npos,
+         "malformed native tool ids fall back to labelled text without hiding the result");
 
   std::vector<ava::session::SessionEntry> const duplicate_batch_id_entries = {
       ava::session::SessionEntry{.id = "duplicate_batch_assistant",
@@ -939,13 +935,19 @@ void test_tool_content_parts_reconstruction()
                                  .timestamp = "2026-04-27T00:00:04Z",
                                  .data_json = "{\"call_id\":\"call_duplicate_batch\",\"name\":\"bash\","
                                               "\"success\":true,\"result\":\"second result\"}"}};
-  auto duplicate_batch_id_messages = ava::agent::build_provider_messages_from_entries(duplicate_batch_id_entries);
-  expect(duplicate_batch_id_messages && duplicate_batch_id_messages->size() == 5, "duplicate same-turn tool ids reconstruct as fallback provider messages");
-  if (!duplicate_batch_id_messages || duplicate_batch_id_messages->size() != 5)
-    return;
-  expect((*duplicate_batch_id_messages)[1].content_parts.empty() && (*duplicate_batch_id_messages)[2].content_parts.empty() &&
-             (*duplicate_batch_id_messages)[3].content_parts.empty() && (*duplicate_batch_id_messages)[4].content_parts.empty(),
-         "duplicate same-turn native tool ids fall back to text-only replay");
+  auto duplicate_batch_id_messages = ava::agent::build_provider_messages_from_entries(duplicate_batch_id_entries, tools_options);
+  expect(duplicate_batch_id_messages && duplicate_batch_id_messages->size() == 2, "complete legacy pairs with reused source ids reconstruct as one batch");
+  if (duplicate_batch_id_messages && duplicate_batch_id_messages->size() == 2)
+  {
+    auto const& calls = (*duplicate_batch_id_messages)[0].content_parts;
+    auto const& results = (*duplicate_batch_id_messages)[1].content_parts;
+    expect(calls.size() == 2 && results.size() == 2 && calls[0].type == ava::provider::ContentPartType::ToolUse &&
+               calls[1].type == ava::provider::ContentPartType::ToolUse && results[0].type == ava::provider::ContentPartType::ToolResult &&
+               results[1].type == ava::provider::ContentPartType::ToolResult && calls[0].tool_call_id == "ava_history_tool_1" &&
+               results[0].tool_call_id == calls[0].tool_call_id && calls[1].tool_call_id == "ava_history_tool_2" &&
+               results[1].tool_call_id == calls[1].tool_call_id && results[0].text == "first result" && results[1].text == "second result",
+           "legacy call ids reused after resolution map to distinct request-local pairs in encounter order");
+  }
 
   std::vector<ava::session::SessionEntry> const reused_id_entries = {ava::session::SessionEntry{.id = "valid_tool_call",
                                                                                                 .parent_id = "",
@@ -971,13 +973,7 @@ void test_tool_content_parts_reconstruction()
                                                                                                 .timestamp = "2026-04-27T00:00:03Z",
                                                                                                 .data_json = "{\"call_id\":\"call_reused\",\"name\":\"bash\","
                                                                                                              "\"success\":true,\"result\":\"second result\"}"}};
-  auto reused_id_messages = ava::agent::build_provider_messages_from_entries(
-      reused_id_entries, ava::agent::MessageBuildOptions{.target = ava::agent::HistoryReplayTarget{.provider_id = "test",
-                                                                                                   .model_id = "test-tools",
-                                                                                                   .api_family = "test_api",
-                                                                                                   .reasoning_format = "",
-                                                                                                   .supports_tools = true,
-                                                                                                   .supports_images = false}});
+  auto reused_id_messages = ava::agent::build_provider_messages_from_entries(reused_id_entries, tools_options);
   expect(reused_id_messages && reused_id_messages->size() == 4, "reused tool ids reconstruct as provider messages");
   if (!reused_id_messages || reused_id_messages->size() != 4)
     return;
@@ -1006,12 +1002,11 @@ void test_tool_content_parts_reconstruction()
                                                                                                   .timestamp = "2026-04-27T00:00:02Z",
                                                                                                   .data_json = "{\"call_id\":\"call_late\",\"name\":\"bash\","
                                                                                                                "\"success\":true,\"result\":\"late result\"}"}};
-  auto interrupted_messages = ava::agent::build_provider_messages_from_entries(interrupted_entries);
-  expect(interrupted_messages && interrupted_messages->size() == 3, "interrupted tool entries still reconstruct as provider messages");
-  if (!interrupted_messages || interrupted_messages->size() != 3)
-    return;
-  expect((*interrupted_messages)[0].content_parts.empty() && (*interrupted_messages)[2].content_parts.empty(),
-         "non-contiguous tool-use/result history falls back to text-only native replay");
+  auto interrupted_messages = ava::agent::build_provider_messages_from_entries(interrupted_entries, tools_options);
+  expect(interrupted_messages && interrupted_messages->size() == 3 && (*interrupted_messages)[0].content_parts.empty() &&
+             (*interrupted_messages)[0].content.find("Tool call (bash)") != std::string::npos && (*interrupted_messages)[1].content == "intervening user" &&
+             (*interrupted_messages)[2].content_parts.empty() && (*interrupted_messages)[2].content.find("late result") != std::string::npos,
+         "a user message interrupts tool pairing without hiding the call, user text, or result");
 }
 
 void test_portable_omitted_reasoning_is_dropped_from_provider_replay()

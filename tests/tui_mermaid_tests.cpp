@@ -512,7 +512,6 @@ void test_attached_mermaid_late_notification_lifetime()
   }
   late_notification();
   late_notification = {};
-  expect(true, "retained notification safely retires after the controller and event loop are destroyed");
 }
 
 // Protect the event-driven service: the presentation notifies the Mermaid wakeup when the transcript text, the session or the

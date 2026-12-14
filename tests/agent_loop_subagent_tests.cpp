@@ -380,7 +380,7 @@ void test_agent_loop_task_subagent_limit_precedence_exceeds_parent_budget()
     auto definitions = ava::agent::builtin_subagents();
     for (auto& definition : definitions)
       if (definition.name == "general")
-        definition.max_tool_iterations = 7;
+        definition.max_tool_iterations = 2;
     ava::agent::AgentLoop loop(ava::agent::AgentLoopOptions{
         .workspace_dir = workspace,
         .mode = ava::agent::Mode::Build,
@@ -403,15 +403,22 @@ void test_agent_loop_task_subagent_limit_precedence_exceeds_parent_budget()
     auto entries = store.load();
     bool persisted_count = false;
     if (entries)
+    {
       for (auto const& entry : *entries)
-        persisted_count = persisted_count || (entry.type == ava::session::EntryType::ToolResult &&
-                                              entry.data_json.find("\\\"tool_iterations\\\":" + std::to_string(expected_rounds)) != std::string::npos);
+      {
+        if (entry.type != ava::session::EntryType::ToolResult || ava::core::json::string_field(entry.data_json, "call_id") != "call_task")
+          continue;
+        auto const task_result = ava::core::json::string_field(entry.data_json, "result");
+        persisted_count = task_result && ava::core::json::integer_field(*task_result, "tool_iterations") == static_cast<long long>(expected_rounds);
+        break;
+      }
+    }
     return result && result->outcome == ava::core::RuntimeTerminalOutcome::MaxTurnRequests && result->tool_iterations == 1 && tool_free_wrap && persisted_count;
   };
 
-  expect(run_case("parent-override-eight", 8, 8),
-         "task max_tool_iterations override permits eight child tool rounds plus one tool-free wrap-up while parent maximum remains one");
-  expect(run_case("parent-definition-seven", std::nullopt, 7),
+  expect(run_case("parent-override-three", 3, 3),
+         "task max_tool_iterations override permits three child tool rounds plus one tool-free wrap-up while parent maximum remains one");
+  expect(run_case("parent-definition-two", std::nullopt, 2),
          "subagent definition max_tool_iterations is the default when the task omits an override and is independent of the parent budget");
 }
 

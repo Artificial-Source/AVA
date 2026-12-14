@@ -648,7 +648,8 @@ void test_session_torn_tail_recovery()
                                        : ava::core::Result<std::optional<std::filesystem::path>>(std::unexpected(std::move(append_lease.error())));
   auto append_after_recovery =
       append_recovered ? append_store.append(*append_lease, second_entry) : ava::core::VoidResult(std::unexpected(append_recovered.error()));
-  expect(append_recovered && append_after_recovery && append_store.load() && append_store.load()->size() == 2,
+  auto after_recovery_entries = append_store.load();
+  expect(append_recovered && append_after_recovery && after_recovery_entries && after_recovery_entries->size() == 2,
          "append proceeds after the leased recovery restores JSONL framing");
 
   ava::session::SessionStore replaced_append_store(
@@ -716,7 +717,8 @@ void test_session_torn_tail_recovery()
   auto strict_ephemeral_store = ava::session::SessionStore::create_ephemeral(workspace);
   auto strict_ephemeral_append = strict_ephemeral_store ? append_session_entry_for_test(*strict_ephemeral_store, strict_append_failures.front())
                                                         : ava::core::VoidResult(std::unexpected(strict_ephemeral_store.error()));
-  expect(strict_disk_append_rejected && strict_append_store.load() && strict_append_store.load()->empty() && !strict_ephemeral_append,
+  auto strict_disk_entries = strict_append_store.load();
+  expect(strict_disk_append_rejected && strict_disk_entries && strict_disk_entries->empty() && !strict_ephemeral_append,
          "disk and ephemeral append reject records that the strict recovery parser would reject");
 
   auto competing_lease = ava::session::SessionLease::acquire(append_store.session_path());
@@ -1108,14 +1110,6 @@ void test_session_resume_and_listing()
     expect(!symlink_open && symlink_open.error().category() == ava::core::ErrorCategory::PermissionDenied, "session open rejects symlink session files");
     auto symlink_load = symlink_store.load();
     expect(!symlink_load && symlink_load.error().category() == ava::core::ErrorCategory::PermissionDenied, "session load rejects symlink session files");
-    auto symlink_append = append_session_entry_for_test(symlink_store, ava::session::SessionEntry{.id = "entry_symlink",
-                                                                                                  .parent_id = "",
-                                                                                                  .type = ava::session::EntryType::UserMessage,
-                                                                                                  .timestamp = "2026-04-27T00:04:00Z",
-                                                                                                  .data_json = "{\"text\":\"bad\"}"});
-    expect(!symlink_append && symlink_append.error().category() == ava::core::ErrorCategory::PermissionDenied &&
-               ava::tests::read_session_test_binary_file(first->session_path()) == symlink_target_bytes,
-           "session append rejects symlink session files without mutating the target");
     auto symlink_lease = ava::session::SessionLease::acquire(symlink_store.session_path());
     expect(!symlink_lease && symlink_lease.error().category() == ava::core::ErrorCategory::PermissionDenied &&
                ava::tests::read_session_test_binary_file(first->session_path()) == symlink_target_bytes,

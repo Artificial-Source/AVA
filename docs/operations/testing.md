@@ -22,9 +22,13 @@ Do not use `cmake --build build --target test --parallel N` to request parallel 
 
 Every registered CTest carries a finite outer timeout: backend tests that set no explicit `TIMEOUT` receive a 60-second default at configure time; terminal/TUI tests retain a 120-second default, and explicit limits are preserved. For debugger sessions, setting `AVA_DEBUG_NO_TIMEOUT` in the *configure* environment raises every CTest timeout to one hour, or to `AVA_DEBUG_NO_TIMEOUT_SECONDS` when that is a positive integer; rerun configure without it to restore normal timeouts. In-test helpers such as `now_plus_seconds` honor these controls separately at runtime.
 
-Process-heavy backend suites carry `COST` priorities and descriptive labels but use CTest's default processor allocation, allowing unrelated families to overlap. Ordinary benchmark smokes also run in parallel: they enforce broad reliability ceilings rather than compare microperformance. Launch detailed benchmark measurements in isolation explicitly. Benchmark self-tests use private Git fixtures and can run independently.
+Parallel CTest runs use each test's most recent successful duration in that build tree, longest first among tests at the same dependency level. CTest still gives previously failed tests priority and respects fixture dependencies. The first run has no local timing history. After upgrading an existing build, run the suite once to refresh estimates left by the old fixed priorities. A filtered run updates the tests you ran without forgetting the others. The same history applies to `scripts/run-tests.sh` and direct `ctest -j` runs.
+
+Process-heavy backend suites use CTest's default processor allocation, allowing unrelated families to overlap. Ordinary benchmark smokes also run in parallel: they enforce broad reliability ceilings rather than compare microperformance. Launch detailed benchmark measurements in isolation explicitly. Benchmark self-tests use private Git fixtures and can run independently.
 
 The test suite is built as `build/tests/ava_tests` and registered as focused `ava_tests.<suite>` CTests from sources under `tests/`. The LSP and MCP tests also build and use fake servers from `tests/support/`.
+
+On Linux, the `app_print`, `app_rpc_queue`, `app_interactive` and `agent_loop_resilience` suites use private temporary directories on `/dev/shm` when run individually and the mount has room. Set `TMPDIR=/tmp` to force the usual filesystem. Session durability, recovery, packaging and aggregate runs keep their normal temporary storage.
 
 `curl_transport_process`, `clipboard_image_process`, `lsp`, `mcp`, and `process_deadline` each have a main CTest and separate groups that can run alongside it. Use `-R '^ava_tests\.lsp(\.|$)'` to include all LSP groups, or `build/tests/ava_tests lsp` to run them in order. An exact CTest name such as `^ava_tests\.lsp$` runs only the main group.
 
@@ -103,7 +107,7 @@ scripts/run-tests.sh --build-dir build-release -R '^ava_release\.package_linux$'
 scripts/package-linux.sh --require-release-qualified --output-dir /absolute/path/outside/AVA
 ```
 
-Selecting `ava_release.package_linux` automatically includes the archive, path, input, snapshot, and cleanup checks. CTest can run those five checks in parallel before the final publication checks, each in a private workspace. The package checks exit 77 in libcwd-enabled builds (including `dev`); use a Release build to exercise them.
+Selecting `ava_release.package_linux` automatically includes archive, path, input, snapshot and cleanup checks before final publication. Selecting `ava_release.package_linux.snapshots` includes the supplied-binary replacement, build-output replacement, strict rejection and output-directory identity checks. Each has a private workspace, so the first three can run in parallel. The package checks exit 77 in libcwd-enabled builds (including `dev`); use a Release build to exercise them.
 
 `ava_release.package_timeout_cleanup` exercises CTest's SIGTERM/grace timeout path and verifies owned-process/workspace cleanup. `ava_release.install_component` still checks the complete installed-file allowlist in libcwd builds, skipping only the installed-binary version probe; non-libcwd builds compare installed and build-tree versions.
 

@@ -300,8 +300,6 @@ void test_acp_peer_cancel_duplicate_inflight_and_saturation()
     thread.join();
     return;
   }
-  while (started.load(std::memory_order_acquire) == 0)
-    std::this_thread::sleep_for(1ms);
   feed(state, R"({"jsonrpc":"2.0","id":null,"method":"slow","params":{}})");
   expect(output_has_code(take_output(state), -32600), "ACP peer reserves explicit null ids and rejects a colliding in-flight request");
   feed(state, R"({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":null}})");
@@ -679,8 +677,6 @@ void test_acp_peer_writer_acknowledged_lifecycle()
     thread.join();
     return;
   }
-  while (peer.stats().duplicate_inbound_ids == 0)
-    std::this_thread::sleep_for(1ms);
 
   {
     std::lock_guard lock(state->mutex);

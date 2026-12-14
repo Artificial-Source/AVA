@@ -125,7 +125,9 @@ void test_invocation_signal_policy_mapping()
 
   char const* acp_precedence_argv[] = {"ava", "--help", "--acp"};
   auto acp_precedence = ava::app::parse_command_line(3, acp_precedence_argv);
-  expect(std::holds_alternative<ava::app::ImmediateInvocation>(acp_precedence) && ava::app::invocation_mode(acp_precedence) == InvocationMode::ImmediateOutput,
+  auto const* acp_output = std::get_if<ava::app::ImmediateInvocation>(&acp_precedence);
+  expect(acp_output && acp_output->status == ava::app::ExitCode::usage && acp_output->text.find("--acp is a standalone mode") != std::string::npos &&
+             ava::app::invocation_mode(acp_precedence) == InvocationMode::ImmediateOutput,
          "ACP standalone validation retains precedence over help output");
 
   char const* login_argv[] = {"ava", "auth", "login", "openai", "--headless-oauth"};

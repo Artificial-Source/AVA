@@ -1953,15 +1953,8 @@ void test_session_run_controller_concurrent_fifo_appends()
   ava::tests::expect_all("concurrent owner and generation appends retain every accepted record",
                          {{"accepted", accepted == 16}, {"loaded", entries.has_value()}, {"record count", entries && entries->size() == 16}});
   if (entries)
-  {
-    std::vector<std::string> ids;
-    for (auto const& entry : *entries)
-      ids.push_back(entry.id);
     for (std::size_t i = 0; i < entries->size(); ++i)
       ava::tests::expect_eq(entries->at(i).id, "fifo-" + std::to_string(i), "append persistence follows the observed ticket submission order");
-    std::sort(ids.begin(), ids.end());
-    expect(std::ranges::adjacent_find(ids) == ids.end(), "concurrent accepted entries retain unique ids");
-  }
 }
 
 void test_session_run_controller_routes_release_target_on_shutdown()
@@ -2485,11 +2478,10 @@ void test_session_run_controller_compaction_snapshot_lane()
                drained.queued_appends == 0 && drained.queued_append_bytes == 0,
            "the gated compaction and queued ordinary append both persist in FIFO order without latching or stopping the run");
 
-    auto after_first = store->load(*lease);
-    expect(after_first && controller_entries_bytes(*after_first) > ava::app::kMaxSessionAppendQueueBytes,
+    expect(entries && controller_entries_bytes(*entries) > ava::app::kMaxSessionAppendQueueBytes,
            "compaction lane fixture history remains over the ordinary append queue budget after growth");
-    auto released_after_success = after_first ? controller.append_compaction_if_snapshot_matches(compaction_entry("lane-after-success"), *after_first)
-                                              : ava::core::Result<ava::session::SessionCompactionAppendResult>(std::unexpected(after_first.error()));
+    auto released_after_success = entries ? controller.append_compaction_if_snapshot_matches(compaction_entry("lane-after-success"), *entries)
+                                          : ava::core::Result<ava::session::SessionCompactionAppendResult>(std::unexpected(entries.error()));
     auto mismatch = controller.append_compaction_if_snapshot_matches(compaction_entry("lane-stale"), *expected);
     auto after_mismatch = store->load(*lease);
     auto released_after_mismatch = after_mismatch ? controller.append_compaction_if_snapshot_matches(compaction_entry("lane-after-mismatch"), *after_mismatch)

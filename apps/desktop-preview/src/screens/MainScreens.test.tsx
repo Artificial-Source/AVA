@@ -365,13 +365,15 @@ describe('main-chat lazy screen integration', () => {
     const openRename = async () => {
       screen.getByRole('heading', { level: 1 }).focus();
       await user.keyboard('{F2}');
-      return screen.findByRole('textbox', { name: 'Chat title' });
+      return screen.findByRole('dialog', { name: 'Rename chat' });
     };
+    const rename = await openRename();
+    expect(rename).toBeVisible();
     const first = 'a'.repeat(80) + 'z';
-    await user.clear(await openRename()); await user.paste(first); await user.keyboard('{Enter}');
+    await user.clear(within(rename).getByRole('textbox', { name: 'Chat title' })); await user.paste(first); await user.keyboard('{Enter}');
     expect(await screen.findByRole('heading', { level: 1, name: first })).toBeVisible();
 
-    const field = await openRename();
+    const field = within(await openRename()).getByRole('textbox', { name: 'Chat title' });
     expect(field).toHaveValue(first);
     const limit = 'b'.repeat(255) + '\u{1D11E}';
     await user.clear(field); await user.paste(limit + '!'); await user.keyboard('{Enter}');
@@ -383,7 +385,7 @@ describe('main-chat lazy screen integration', () => {
     await user.click(screen.getByRole('button', { name: 'Rename' }));
     expect(await screen.findByRole('heading', { level: 1, name: limit })).toBeVisible();
     expect(projects().getByRole('button', { name: limit })).toHaveAttribute('aria-current', 'page');
-    expect(await openRename()).toHaveValue(limit);
+    expect(within(await openRename()).getByRole('textbox', { name: 'Chat title' })).toHaveValue(limit);
   });
 
   it('renames and archives the current chat from the palette through the shell callbacks, and routes to archived chats', async () => {
@@ -665,14 +667,15 @@ describe('main-chat lazy screen integration', () => {
   it('opens Help on the topic a contextual link names and returns focus to the link', async () => {
     const user = start();
     await user.click(projects().getByRole('button', { name: 'Export date range Attention' }));
-    const [link] = await screen.findAllByRole('button', { name: 'About permissions' });
+    const link = await screen.findByRole('button', { name: 'About permissions' });
     await user.click(link);
     const help = await screen.findByRole('dialog', { name: 'Help' });
     const topic = within(help).getByRole('button', { name: 'Permissions' });
     expect(topic).toHaveAttribute('aria-expanded', 'true'); expect(topic).toHaveFocus();
     expect(help).toHaveTextContent('Allow for this session covers this kind of action in this chat until AVA restarts');
     await user.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(help).not.toBeInTheDocument());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(link).toHaveFocus();
   });
 

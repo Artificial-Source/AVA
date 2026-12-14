@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <initializer_list>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -95,20 +96,42 @@ void test_openai_responses_refusal_and_unsupported_output()
 
 void test_closed_provider_finish_reason_catalog()
 {
-  bool exhaustive = true;
-  for (auto const& mapping : ava::provider::kProviderFinishReasonCatalog)
-  {
-    exhaustive = exhaustive && ava::provider::normalize_provider_finish_reason(mapping.protocol, mapping.raw_reason) == mapping.reason;
-  }
-  exhaustive =
-      exhaustive &&
-      ava::provider::normalize_provider_finish_reason(ava::provider::ProviderProtocol::OpenAIChat, "provider_custom") ==
-          ava::provider::ProviderFinishReason::Error &&
-      ava::provider::normalize_provider_finish_reason(ava::provider::ProviderProtocol::Gemini, "OTHER") == ava::provider::ProviderFinishReason::Error &&
-      ava::provider::normalize_provider_finish_reason(ava::provider::ProviderProtocol::Gemini, "SAFETY") == ava::provider::ProviderFinishReason::Refusal &&
-      ava::provider::normalize_provider_finish_reason(ava::provider::ProviderProtocol::OpenAIResponses, "incomplete") ==
-          ava::provider::ProviderFinishReason::Error;
-  expect(exhaustive, "provider finish reasons use one closed catalog and unknown/failed terminals cannot become completed");
+  using ava::provider::ProviderFinishReason;
+  using ava::provider::ProviderProtocol;
+  using enum ProviderFinishReason;
+  using enum ProviderProtocol;
+  auto check = [](ProviderProtocol protocol, ProviderFinishReason expected, std::initializer_list<std::string_view> wire_reasons) {
+    for (auto const reason : wire_reasons)
+      expect(ava::provider::normalize_provider_finish_reason(protocol, reason) == expected,
+             "provider finish reason \"" + std::string(reason) + "\" normalizes to " + std::string(ava::provider::to_string(expected)));
+  };
+  check(OpenAIChat, Completed, {"stop"});
+  check(OpenAIChat, MaxTokens, {"length"});
+  check(OpenAIChat, ToolCalls, {"tool_calls", "function_call"});
+  check(OpenAIChat, Refusal, {"content_filter", "refusal"});
+  check(OpenAIChat, Cancelled, {"cancelled", "canceled"});
+  check(OpenAIChat, Error, {"provider_custom"});
+
+  check(OpenAIResponses, Completed, {"completed"});
+  check(OpenAIResponses, MaxTokens, {"max_output_tokens", "max_tokens"});
+  check(OpenAIResponses, Refusal, {"content_filter", "refusal"});
+  check(OpenAIResponses, Cancelled, {"cancelled", "canceled"});
+  check(OpenAIResponses, Error, {"incomplete", "failed", "provider_custom"});
+
+  check(Anthropic, Completed, {"end_turn", "stop_sequence"});
+  check(Anthropic, MaxTokens, {"max_tokens", "model_context_window_exceeded"});
+  check(Anthropic, ToolCalls, {"tool_use"});
+  check(Anthropic, Refusal, {"refusal", "content_filter"});
+  check(Anthropic, Error, {"pause_turn", "provider_custom"});
+
+  check(Gemini, Completed, {"STOP"});
+  check(Gemini, MaxTokens, {"MAX_TOKENS"});
+  check(Gemini, Refusal,
+        {"SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION",
+         "NO_IMAGE"});
+  check(Gemini, Error,
+        {"FINISH_REASON_UNSPECIFIED", "OTHER", "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MISSING_THOUGHT_SIGNATURE",
+         "MALFORMED_RESPONSE", "IMAGE_OTHER", "stop"});
 }
 
 void test_openai_provider_parser_budgets()
@@ -144,7 +167,7 @@ void test_openai_provider_parser_budgets()
   ava::tests::test_provider_parser_budgets(
       provider, [](std::string const& text) { return R"({"status":"completed","output_text":")" + text + R"("})"; },
       [](std::string const& text) { return R"(data: {"type":"response.output_text.delta","delta":")" + text + R"("})"; }, {},
-      R"(data: {"type":"response.created"})");
+      R"(data: {"type":"response.created"})", ava::tests::SseFramingCoverage::FullMatrix);
   ava::tests::test_provider_tool_fragment_budget(
       provider, "data: {\"type\":\"response.function_call.added\",\"call_id\":\"budget_call\",\"name\":\"read_file\"}\n\n",
       [](std::string const& text) { return R"(data: {"type":"response.function_call_arguments.delta","call_id":"budget_call","delta":")" + text + R"("})"; },

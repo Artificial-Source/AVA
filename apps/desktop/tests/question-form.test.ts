@@ -87,13 +87,16 @@ test('semantic validation mirrors the backend contract for the bound view', () =
     [single, { answer: 'custom', selected: 'a' }],
     [single, { answer: 'custom', selectedOptions: ['a'] }],
     [single, { selected: 'missing' }],
-    [single, { selectedOptions: ['a', 'missing'] }],
-    [single, { selectedOptions: ['a', 'a'] }],
-    [single, { selectedOptions: ['a', 'b', 'b'] }],
     [single, { selected: '' }],
     [multiple, {}]
   ]
   for (const [view, reply] of rejected) {
     assert.notEqual(questionReplySemanticError(view, reply), null, JSON.stringify(reply))
   }
+  assert.equal(questionReplySemanticError(multiple, { selectedOptions: ['a', 'missing'] }),
+    'selected value is not an option for this question')
+  assert.equal(questionReplySemanticError(multiple, { selectedOptions: ['a', 'a'] }),
+    'selectedOptions contains duplicate values')
+  assert.equal(questionReplySemanticError(multiple, { selectedOptions: ['a', 'b', 'b'] }),
+    'selectedOptions has more values than the question offers')
 })

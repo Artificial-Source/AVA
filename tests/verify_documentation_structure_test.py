@@ -3,12 +3,9 @@
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
-import subprocess
-import sys
-import tempfile
-import unittest
+
+from verifier_test_support import VerifierTestCase, run_tests
 
 
 FIXED_ROOT_DOCS = (
@@ -66,17 +63,10 @@ REQUIRED_LLMS = (
 )
 
 
-class DocumentationStructureTests(unittest.TestCase):
-    script: Path
-
+class DocumentationStructureTests(VerifierTestCase):
     def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary_directory.name) / "repo"
-        self.root.mkdir()
+        super().setUp()
         self.create_valid_repository()
-
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
 
     def write(self, relative: str, content: str = "# Document\n") -> Path:
         path = self.root / relative
@@ -118,24 +108,15 @@ class DocumentationStructureTests(unittest.TestCase):
             + "".join(f"- [{target}]({target})\n" for target in REQUIRED_LLMS),
         )
 
-    def run_checker(self) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, str(self.script), str(self.root)],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
     def test_happy_path(self) -> None:
-        result = self.run_checker()
+        result = self.run_cli()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("documentation structure: verified (", result.stdout)
         self.assertIn("18 required indexes, 22 llms links", result.stdout)
 
     def test_missing_required_index(self) -> None:
         (self.root / "docs/core/README.md").unlink()
-        result = self.run_checker()
+        result = self.run_cli()
         self.assertEqual(result.returncode, 1)
         self.assertIn("missing required category index: docs/core/README.md", result.stderr)
 
@@ -226,7 +207,7 @@ class DocumentationStructureTests(unittest.TestCase):
         )
 
     def test_json_document_is_a_reachable_terminal(self) -> None:
-        self.write("docs/core/catalog.json", '"[not a link](missing.md)"\n')
+        self.write("docs/core/catalog.json", '"[not a link][undefined-json-label]"\n')
         self.write(
             "docs/core/README.md",
             "# Core\n\n[catalog](catalog.json)\n",
@@ -256,7 +237,7 @@ class DocumentationStructureTests(unittest.TestCase):
     def test_artifact_template_is_reachable_but_not_traversed(self) -> None:
         self.write(
             "docs/operations/release-artifact-readme.md",
-            "# Artifact\n\n[relocated target](docs/core/missing.md)\n",
+            "# Artifact\n\n[relocated target][undefined-template-label]\n",
         )
         self.write(
             "docs/operations/README.md",
@@ -266,14 +247,5 @@ class DocumentationStructureTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--script", required=True, type=Path)
-    arguments = parser.parse_args()
-    DocumentationStructureTests.script = arguments.script.resolve(strict=True)
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(DocumentationStructureTests)
-    return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_tests(DocumentationStructureTests))

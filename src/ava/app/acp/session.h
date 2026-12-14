@@ -178,6 +178,8 @@ class AcpSessionRegistry
     AVA_DEBUG_PRINT_MEMBERS_OPT_OUT
   };
 
+  friend struct AcpSessionRegistryTestAccess;
+
   struct ListSnapshot
   {
     std::optional<ava::core::NoLogString> cwd;

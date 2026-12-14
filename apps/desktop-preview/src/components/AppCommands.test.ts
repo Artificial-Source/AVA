@@ -10,6 +10,15 @@ function setup() {
   }
   return { root, target, host, press };
 }
+function addComposerTargets(root: HTMLElement) {
+  const draft = document.createElement('textarea');
+  const tools = document.createElement('button');
+  const clicked = vi.fn();
+  tools.dataset.toolToggle = '';
+  tools.onclick = clicked;
+  root.append(draft, tools);
+  return { draft, tools, clicked };
+}
 afterEach(() => document.body.replaceChildren());
 describe('complete root-scoped application command owner', () => {
   it('opens Settings, models, the palette, the chat finder and future chats and performs real inspector commands', () => {
@@ -34,16 +43,27 @@ describe('complete root-scoped application command owner', () => {
     expect(host.open).not.toHaveBeenCalled(); expect(host.dispatch).not.toHaveBeenCalled();
   });
   it('focuses only the visible draft and activates the owning all-tools button without a second expansion authority', () => {
-    const { root, press } = setup(); const draft = document.createElement('textarea'); const tools = document.createElement('button'); tools.dataset.toolToggle = ''; tools.onclick = vi.fn(); root.append(draft, tools);
+    const { root, press } = setup();
+    const { draft, tools, clicked } = addComposerTargets(root);
     press({ key: '7', ctrlKey: true, shiftKey: true }); expect(document.activeElement).toBe(draft);
-    press({ key: '8', ctrlKey: true, shiftKey: true }); expect(tools.onclick).toHaveBeenCalledTimes(1);
-    tools.hidden = true; press({ key: '8', ctrlKey: true, shiftKey: true }); expect(tools.onclick).toHaveBeenCalledTimes(1);
+    press({ key: '8', ctrlKey: true, shiftKey: true }); expect(clicked).toHaveBeenCalledTimes(1);
+    tools.hidden = true; press({ key: '8', ctrlKey: true, shiftKey: true }); expect(clicked).toHaveBeenCalledTimes(1);
   });
   it('requires a Working parent for Stop and rejects every parent-only command from child inspection', () => {
     // Stop's default is Ctrl/Cmd+Shift+period.
-    const { host, press } = setup();
+    const { root, target, host, press } = setup();
+    const { clicked } = addComposerTargets(root);
     press({ key: '.', ctrlKey: true, shiftKey: true }); expect(host.dispatch).not.toHaveBeenCalled(); host.working = true; press({ key: '.', ctrlKey: true, shiftKey: true }); expect(host.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'stopViewedMock' });
-    host.child = true; host.dispatch.mockClear(); for (const digit of ['6', '7', '8', '.']) press({ key: digit, ctrlKey: true, shiftKey: true }); expect(host.dispatch).not.toHaveBeenCalled(); expect(host.open).not.toHaveBeenCalled();
+    host.child = true;
+    host.dispatch.mockClear();
+    target.focus();
+    for (const key of ['6', '7', '8', '.']) {
+      expect(press({ key, ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+      expect(target).toHaveFocus();
+      expect(clicked).not.toHaveBeenCalled();
+    }
+    expect(host.dispatch).not.toHaveBeenCalled();
+    expect(host.open).not.toHaveBeenCalled();
     press({ key: 'p', code: 'KeyP', ctrlKey: true }); expect(host.open).toHaveBeenLastCalledWith('sessions');
   });
   it('shares one executor with the palette, holding the same child, Working and staleness checks', () => {

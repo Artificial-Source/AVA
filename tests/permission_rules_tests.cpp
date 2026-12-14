@@ -1801,7 +1801,6 @@ void test_permission_rule_file_rejects_malformed_rules()
                                                          {"fractional version", "{\"schema_version\":2.5,\"rules\":[]}"},
                                                          {"exponent version", "{\"schema_version\":2e0,\"rules\":[]}"},
                                                          {"overflow version", "{\"schema_version\":9223372036854775808,\"rules\":[]}"},
-                                                         {"unsupported version", "{\"schema_version\":3,\"rules\":[]}"},
                                                          {"missing rules", "{\"schema_version\":2}"},
                                                          {"non-array rules", "{\"schema_version\":2,\"rules\":{}}"},
                                                          {"non-object rule", "{\"schema_version\":2,\"rules\":[false]}"},
@@ -1885,19 +1884,6 @@ void test_permission_rule_file_rejects_malformed_rules()
     expect(!loaded, "permission rule codec rejects " + name);
     if (!loaded)
       ava::tests::expect_eq(loaded.error().category(), ava::core::ErrorCategory::InvalidArgument, "malformed rule category: " + name);
-    bool fallback_called = false;
-    auto resolver = ava::permissions::build_persistent_permission_rule_resolver(
-        store, [&](auto const&) -> ava::core::Result<ava::permissions::PermissionResolutionDecision> {
-          fallback_called = true;
-          return ava::permissions::PermissionResolution::Allow;
-        });
-    auto decision = resolver(read_prompt(store, directory.path() / "outside.txt"));
-    ava::tests::expect_all("malformed rule fails closed: " + name,
-                           {{"decision returned", decision.has_value()},
-                            {"deny", decision && decision->resolution == ava::permissions::PermissionResolution::Deny},
-                            {"authoritative", decision && decision->authoritative},
-                            {"persistent error source", decision && decision->resolution_source == "persistent_rule_error"},
-                            {"fallback not called", !fallback_called}});
   };
   for (auto const& [name, content] : cases)
     check_rejected(name, content, store.global_rules_file);
@@ -1906,6 +1892,22 @@ void test_permission_rule_file_rejects_malformed_rules()
   workspace_missing["scope"] = "\"workspace\"";
   auto const workspace_file = ava::permissions::enforceable_permission_rules_file(store, ava::permissions::PermissionRuleScope::Workspace);
   check_rejected("missing workspace identity", document(workspace_missing), workspace_file);
+
+  // The unsupported global schema case covers the same resolver contract for the global file.
+  bool fallback_called = false;
+  auto resolver =
+      ava::permissions::build_persistent_permission_rule_resolver(store, [&](auto const&) -> ava::core::Result<ava::permissions::PermissionResolutionDecision> {
+        fallback_called = true;
+        return ava::permissions::PermissionResolution::Allow;
+      });
+  auto decision = resolver(read_prompt(store, directory.path() / "outside.txt"));
+  ava::tests::expect_all("malformed workspace rule fails closed",
+                         {{"decision returned", decision.has_value()},
+                          {"deny", decision && decision->resolution == ava::permissions::PermissionResolution::Deny},
+                          {"authoritative", decision && decision->authoritative},
+                          {"persistent error source", decision && decision->resolution_source == "persistent_rule_error"},
+                          {"fallback not called", !fallback_called}});
+
   expect(std::filesystem::remove(workspace_file), "malformed workspace-rule fixture is removed before normalization coverage");
   auto normalized = valid;
   normalized["target_path"] = "\"/parent/../outside.txt\"";

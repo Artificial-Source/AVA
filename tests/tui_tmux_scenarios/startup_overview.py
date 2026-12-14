@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 
 from tui_smoke_helpers import (
     ACTIVE_CONTEXT_TOKEN_COUNT_PATTERN,
@@ -16,13 +17,13 @@ from tui_smoke_helpers import (
     wait_for_absent,
     wait_for_screen_state,
 )
-from .common import _finish_main, _main_session
+from .common import _finish_main
 
 
 def _assert_zero_overview_chrome(screen: str, label: str) -> None:
     # Fresh startup reserves no persistent collapsed overview rows at any height; the
     # overview surface is reachable only through the exact on-demand /overview command.
-    if "/overview" in screen:
+    if "/overview" in screen or "Startup overview" in screen:
         raise RuntimeError(f"{label}: fresh startup reserved persistent overview chrome rows\nscreen:\n{screen}")
 
 
@@ -42,9 +43,13 @@ def _wait_for_closed_overview(tmux_exe: object, session: str, label: str) -> str
 
 
 def scenario_startup_overview(ctx: SmokeContext) -> None:
-    tmux_exe, root, workspace, ava_config, env_prefix, session = _main_session(ctx)
-    # Main startup does not start a fake provider; prove no request log is created either.
-    request_logs = sorted(ctx.root.glob("*-provider-requests.log"))
+    tmux_exe, root = ctx.tmux, ctx.root
+    provider = ctx.start_fake_provider("startup-overview", delay_ms=0)
+    shutil.copyfile(ctx.active_ava_config / "models.json", ctx.ava_config / "models.json")
+    command = ctx.fake_provider_command(provider, home=ctx.home, config=ctx.config, state=ctx.state, data=ctx.data)
+    session = ctx.session_name("main")
+    ctx.launch_ava(session, workspace=ctx.workspace, command=command)
+    initial = wait_for(tmux_exe, session, r"Type a message", "startup initial frame")
     session_dir = ctx.state / "ava" / "sessions"
 
     def session_jsonl_snapshot() -> dict[str, str]:
@@ -55,30 +60,42 @@ def scenario_startup_overview(ctx: SmokeContext) -> None:
         return files
 
     before_jsonl = session_jsonl_snapshot()
-    before_request_bytes = sum(path.stat().st_size for path in request_logs if path.exists())
-
-    initial = wait_for(tmux_exe, session, r"Type a message", "startup initial frame")
     _assert_zero_overview_chrome(initial, "roomy startup frame")
-    if re.search(r"/home/|AGENTS\.md|api[_-]?key|OPENAI_API_KEY|auth\.json", initial, re.IGNORECASE):
+    if re.search(r"/home/|AGENTS\.md|api[_-]?key|test-key|auth\.json", initial, re.IGNORECASE):
         raise RuntimeError(f"startup frame leaked private path/secret text\nscreen:\n{initial}")
-    footer_lines = [line for line in initial.splitlines() if "GPT-5.5" in line and "ctx " in line]
+    footer_lines = [line for line in initial.splitlines() if "AVA TUI Fake" in line and "ctx " in line]
     if not footer_lines:
         raise RuntimeError(f"composer footer missing from startup frame\nscreen:\n{initial}")
     footer_text = footer_lines[-1].removeprefix("│  ").strip()
-    if not re.fullmatch(rf"GPT-5\.5 · agent none · ctx {ACTIVE_CONTEXT_TOKEN_COUNT_PATTERN}", footer_text):
+    if not re.fullmatch(rf"AVA TUI Fake · agent none · ctx {ACTIVE_CONTEXT_TOKEN_COUNT_PATTERN}", footer_text):
         raise RuntimeError(f"startup chrome changed the quiet composer footer\nscreen:\n{initial}")
     save_evidence(root, "startup-no-overview-chrome", initial)
 
-    # Zero overview chrome at short and tiny heights as well.
-    tmux(tmux_exe, "resize-window", "-t", session, "-x", "48", "-y", "10")
-    short = wait_for(tmux_exe, session, r"Type a message", "startup frame at 48x10")
-    _assert_zero_overview_chrome(short, "48x10 startup frame")
+    def resize_idle(width: int, height: int, composer_row: int) -> str:
+        tmux(tmux_exe, "resize-window", "-t", session, "-x", str(width), "-y", str(height))
+        dimensions = tmux(tmux_exe, "display-message", "-p", "-t", session, "#{window_width},#{window_height}").stdout.strip()
+        if dimensions != f"{width},{height}":
+            raise RuntimeError(f"startup resize dimensions were {dimensions}, expected {width},{height}")
+
+        def composer_reflowed(screen: str) -> bool:
+            rows = screen.splitlines()
+            return (
+                len(rows) == height
+                and rows[composer_row].lstrip().startswith("│  Type a message...")
+                and all(len(row) <= width for row in rows)
+            )
+
+        label = f"{width}x{height} startup frame"
+        frame = wait_for_screen_state(tmux_exe, session, composer_reflowed, label)
+        _assert_zero_overview_chrome(frame, label)
+        return frame
+
+    # The placeholder is already present before resizing. Its row identifies
+    # the new layout; at seven rows the footer is clipped below the composer.
+    short = resize_idle(48, 10, 8)
     save_evidence(root, "startup-no-overview-chrome-short", short)
-    tmux(tmux_exe, "resize-window", "-t", session, "-x", "100", "-y", "7")
-    tiny = wait_for(tmux_exe, session, r"Type a message", "startup frame at 100x7")
-    _assert_zero_overview_chrome(tiny, "100x7 startup frame")
-    tmux(tmux_exe, "resize-window", "-t", session, "-x", "100", "-y", "24")
-    wait_for(tmux_exe, session, r"Type a message", "startup frame restored to 100x24")
+    resize_idle(100, 7, 6)
+    resize_idle(100, 24, 22)
 
     # Expand via exact /overview (selector bypass).
     send_literal(tmux_exe, session, "/overview")
@@ -134,17 +151,11 @@ def scenario_startup_overview(ctx: SmokeContext) -> None:
             "startup overview mutated session JSONL\n"
             f"before keys={sorted(before_jsonl)}\nafter keys={sorted(after_jsonl)}"
         )
-    after_logs = sorted(ctx.root.glob("*-provider-requests.log"))
-    after_request_bytes = sum(path.stat().st_size for path in after_logs if path.exists())
-    if after_logs or after_request_bytes != before_request_bytes:
-        raise RuntimeError(
-            "startup overview issued provider requests\n"
-            f"before bytes={before_request_bytes} after bytes={after_request_bytes} logs={after_logs}"
-        )
-
-    # Keep restored capture referenced so short-height cleanup stays intentional.
-    if "Type a message" not in restored:
-        raise RuntimeError(f"final restored frame lost composer chrome\nscreen:\n{restored}")
     _assert_zero_overview_chrome(restored, "final restored frame")
 
     _finish_main(tmux_exe, session)
+    # This endpoint was selected and credentialed with a dummy key, so a
+    # spurious provider invocation would be recorded on the loopback server.
+    requests = provider.request_log.read_text(encoding="utf-8", errors="replace")
+    if requests:
+        raise RuntimeError(f"startup overview issued provider requests\nrequest log:\n{requests}")

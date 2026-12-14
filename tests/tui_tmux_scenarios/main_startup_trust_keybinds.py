@@ -180,16 +180,18 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
             raise RuntimeError(f"{label} retained the removed composer prompt glyph\nscreen:\n{settled}")
         return settled, settled_lines
 
-    def capture_idle_shell(width: int, height: int, name: str, side_rail_expected: bool) -> None:
-        tmux(tmux_exe, "resize-window", "-t", session, "-x", str(width), "-y", str(height))
-        # A width-only resize can be textually identical when the short-height
-        # layout intentionally hides the side rail, so synchronize on tmux's
-        # authoritative dimensions and the settled composer rows below.
+    def resize_idle_window(width: int, height: int, label: str) -> None:
+        # A width-only resize can leave the trimmed capture unchanged. Check
+        # authoritative dimensions here and let each caller wait for its layout.
         dimensions = tmux(
-            tmux_exe, "display-message", "-p", "-t", session, "#{window_width},#{window_height}"
+            tmux_exe, "resize-window", "-t", session, "-x", str(width), "-y", str(height),
+            ";", "display-message", "-p", "-t", session, "#{window_width},#{window_height}",
         ).stdout.strip()
         if dimensions != f"{width},{height}":
-            raise RuntimeError(f"{name} dimensions were {dimensions}, expected {width},{height}")
+            raise RuntimeError(f"{label} dimensions were {dimensions}, expected {width},{height}")
+
+    def capture_idle_shell(width: int, height: int, name: str, side_rail_expected: bool) -> None:
+        resize_idle_window(width, height, name)
         side_rail_divider = rf"(?m)^.{{{width - 39}}}│"
         if side_rail_expected:
             wait_for(tmux_exe, session, side_rail_divider, f"{name} automatic side rail redraw")
@@ -266,16 +268,8 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     capture_idle_shell(160, 12, "frontend-f1-short-wide-auto-sidebar-hidden", side_rail_expected=False)
 
     def open_sidebar_drawer(width: int, height: int, label: str) -> tuple[str, str]:
-        previous = capture(tmux_exe, session)
-        tmux(tmux_exe, "resize-window", "-t", session, "-x", str(width), "-y", str(height))
-        if capture(tmux_exe, session) == previous:
-            wait_for_screen_change(tmux_exe, session, previous, f"{label} resize redraw")
+        resize_idle_window(width, height, label)
         wait_for_idle_composer_reflow(width, height, f"{label} idle before drawer")
-        dimensions = tmux(
-            tmux_exe, "display-message", "-p", "-t", session, "#{window_width},#{window_height}"
-        ).stdout.strip()
-        if dimensions != f"{width},{height}":
-            raise RuntimeError(f"{label} dimensions were {dimensions}, expected {width},{height}")
         cursor_before = pane_cursor_position(tmux_exe, session)
         send_literal(tmux_exe, session, "/sidebar")
         wait_for(tmux_exe, session, r"/sidebar", f"{label} command draft")
@@ -323,21 +317,13 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     # A width-only resize can leave the trimmed capture byte-identical, so a
     # text-change wait times out on an already-valid reflow; synchronize on
     # tmux's authoritative dimensions and a fully valid drawer frame instead.
-    reflowed_drawer = _wait_for_drawer_reflow(tmux_exe, session, 160, 12, "open sidebar drawer 160x12 reflow")
-    _assert_drawer_frame(reflowed_drawer, 160, 12, "reflowed short-wide sidebar drawer")
+    _wait_for_drawer_reflow(tmux_exe, session, 160, 12, "open sidebar drawer 160x12 reflow")
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
     short_wide_closed = wait_for_absent(tmux_exe, session, r"Session overview", "short-wide sidebar drawer closed")
     if "live session" in short_wide_closed or "Activity" in short_wide_closed:
         raise RuntimeError(f"160x12 automatic side rail appeared after drawer closed\nscreen:\n{short_wide_closed}")
 
-    restore_previous = capture(tmux_exe, session)
-    tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "32")
-    wait_for_screen_change(tmux_exe, session, restore_previous, "startup baseline restore redraw")
-    restored_dimensions = tmux(
-        tmux_exe, "display-message", "-p", "-t", session, "#{window_width},#{window_height}"
-    ).stdout.strip()
-    if restored_dimensions != "120,32":
-        raise RuntimeError(f"startup baseline restore dimensions were {restored_dimensions}, expected 120,32")
+    resize_idle_window(120, 32, "startup baseline restore")
     restored_startup, _ = wait_for_idle_composer_reflow(120, 32, "startup baseline restored")
     if "live session" in restored_startup or "Activity" in restored_startup or "  Session" in restored_startup:
         raise RuntimeError(f"startup baseline restore unexpectedly showed the automatic side rail\nscreen:\n{restored_startup}")
@@ -361,13 +347,13 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     styled_settings = capture_styled(tmux_exe, session)
     if "\x1b[" in styled_settings:
         raise RuntimeError(f"NO_COLOR=1 settings modal still captured ANSI style escapes\nscreen:\n{styled_settings}")
-    close_settings(tmux_exe, session, "settings closed after plain display check")
+    close_settings(tmux_exe, session, "settings closed after plain display check", close_key=CSI_U_ESCAPE)
 
     open_settings_section(
         tmux_exe,
         session,
         "Workspace",
-        r"Settings › Workspace|Trust project",
+        r"Trust project",
         "settings sessions section for trust rows",
     )
     # The Workspace modal header carries the path-free trust summary directly; rows are
@@ -394,7 +380,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Input",
-        r"Settings › Input|Keybindings|Edit config",
+        r"Keybindings[ \t]+\d+",
         "settings input section before keybinding rows",
     )
     send_literal(tmux_exe, session, "Keybindings")
@@ -475,7 +461,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Input",
-        r"Settings › Input|Edit config",
+        r"Edit config",
         "settings input section before keybinding edit",
     )
     send_literal(tmux_exe, session, "edit config")
@@ -497,7 +483,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Input",
-        r"Settings › Input|Reload",
+        r"Reload",
         "settings input section before keybinding reload",
     )
     send_literal(tmux_exe, session, "reload")
@@ -521,7 +507,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Model",
-        r"Settings › Model|Model|Reasoning",
+        r"Model[ \t]+openai/GPT",
         "settings models section before model selector",
     )
     send_literal(tmux_exe, session, "Model")
@@ -541,7 +527,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
             f"settings model selector row did not open the model selector\nscreen:\n{settings_opened_model_selector}"
         )
     save_evidence(root, "settings-model-selector", settings_opened_model_selector)
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Select model|Search models", "settings-opened model selector canceled")
 
     send_keys(tmux_exe, session, "C-u")
@@ -549,7 +535,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         tmux_exe,
         session,
         "Model",
-        r"Settings › Model|Cycle scope",
+        r"Cycle scope",
         "settings models section before scoped models",
     )
     send_literal(tmux_exe, session, "cycle scope")
@@ -572,7 +558,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
             f"settings scoped model row did not open the scoped cycle selector\nscreen:\n{settings_opened_scoped_model_selector}"
         )
     save_evidence(root, "settings-scoped-model-selector", settings_opened_scoped_model_selector)
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(
         tmux_exe, session, r"Scoped model cycle|Search models", "settings-opened scoped model selector canceled"
     )
@@ -664,12 +650,12 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         raise RuntimeError(f"/context did not report trusted append-system prompt freshness\nscreen:\n{trusted_prompt_context}")
 
     (ava_config / "keybinds.json").unlink(missing_ok=True)
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/keybindings init")
-    wait_for(tmux_exe, session, r"│  /keybindings init(?:\s|$)", "keybindings init command draft")
-    wait_for(tmux_exe, session, r"Create \$XDG_CONFIG_HOME/ava/keybinds\.json", "keybindings init completion row")
-    send_keys(tmux_exe, session, "Escape")
-    wait_for_absent(tmux_exe, session, r"Create \$XDG_CONFIG_HOME/ava/keybinds\.json", "keybindings init palette dismissed")
+    init_completion = r"Create \$XDG_CONFIG_HOME/ava/keybinds\.json"
+    init_draft_with_completion = rf"(?s)\A(?=.*│  /keybindings init(?:\s|$))(?=.*{init_completion})"
+    send_literal(tmux_exe, session, "/keybindings init", before="C-u")
+    wait_for(tmux_exe, session, init_draft_with_completion, "keybindings init draft and completion")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
+    wait_for_absent(tmux_exe, session, init_completion, "keybindings init palette dismissed")
     send_keys(tmux_exe, session, "Enter")
     keybindings_init = wait_for(
         tmux_exe, session, r"Created keybindings starter file", "keybindings starter init command"
@@ -680,12 +666,10 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     if '"tui.input.submit"' not in keybinds_content or '"tui.editor.cursorLeft"' not in keybinds_content:
         raise RuntimeError(f"/keybindings init wrote an unexpected starter file\ncontent:\n{keybinds_content}")
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/keybindings init")
-    wait_for(tmux_exe, session, r"│  /keybindings init(?:\s|$)", "keybindings existing init command draft")
-    wait_for(tmux_exe, session, r"Create \$XDG_CONFIG_HOME/ava/keybinds\.json", "keybindings existing init completion row")
+    send_literal(tmux_exe, session, "/keybindings init", before="C-u")
+    wait_for(tmux_exe, session, init_draft_with_completion, "keybindings existing init draft and completion")
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
-    wait_for_absent(tmux_exe, session, r"Create \$XDG_CONFIG_HOME/ava/keybinds\.json", "keybindings existing init palette dismissed")
+    wait_for_absent(tmux_exe, session, init_completion, "keybindings existing init palette dismissed")
     send_keys(tmux_exe, session, "Enter")
     keybindings_init_existing = wait_for(
         tmux_exe,
@@ -708,10 +692,9 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     if "Replaced keybindings starter file" not in keybindings_init_force:
         raise RuntimeError(f"/keybindings init --force did not replace the starter file\nscreen:\n{keybindings_init_force}")
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/keybindings validate")
-    wait_for(tmux_exe, session, r"/keybindings validate|Validate \$XDG_CONFIG_HOME/ava/keybinds", "keybindings validate palette row")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, "/keybindings validate", before="C-u")
+    wait_for(tmux_exe, session, r"/keybindings validate|Validate \$XDG_CONFIG_HOME/ava/keybinds", "keybindings validate draft")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Validate \$XDG_CONFIG_HOME/ava/keybinds", "keybindings validate palette dismissed")
     send_keys(tmux_exe, session, "Enter", "Enter")
     keybindings_validate = wait_for(
@@ -723,9 +706,8 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     (ava_config / "keybinds.json").write_text(
         '{"submit":"Ctrl+P","model_cycle_forward":"Ctrl+P"}\n', encoding="utf-8"
     )
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/keybindings validate")
-    wait_for(tmux_exe, session, r"/keybindings validate|Validate \$XDG_CONFIG_HOME/ava/keybinds", "invalid keybindings validate palette row")
+    send_literal(tmux_exe, session, "/keybindings validate", before="C-u")
+    wait_for(tmux_exe, session, r"/keybindings validate|Validate \$XDG_CONFIG_HOME/ava/keybinds", "invalid keybindings validate draft")
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Validate \$XDG_CONFIG_HOME/ava/keybinds", "invalid keybindings validate palette dismissed")
     send_keys(tmux_exe, session, "Enter", "Enter")
@@ -778,7 +760,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
         raise RuntimeError(
             f"/keybindings reset did not remove the cursor-left override\ncontent:\n{reset_keybinds}"
         )
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Command /keybindings", "keybindings reset output closed")
 
     send_keys(tmux_exe, session, "BTab")
@@ -789,7 +771,7 @@ def scenario_main_startup_trust_keybinds(ctx: SmokeContext) -> None:
     thinking_selector = wait_for(tmux_exe, session, r"Select thinking mode", "ctrl-t thinking-mode selector")
     if "Low" not in thinking_selector or "Esc cancel" not in thinking_selector:
         raise RuntimeError(f"Ctrl+T did not open the direct thinking-mode selector\nscreen:\n{thinking_selector}")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Select thinking mode", "ctrl-t thinking-mode selector canceled")
     send_literal(tmux_exe, session, "/thinking")
     wait_for(tmux_exe, session, r"/thinking", "thinking command hide draft")

@@ -278,6 +278,7 @@ void test_adaptive_fallback(ProcessMonitorBackendMode mode)
 
 void test_per_record_waiter_cap_and_wake()
 {
+  std::atomic<std::uint64_t> wake_baseline{UINT64_MAX};
   ava::process::Supervisor supervisor;
   auto application = application_owner();
   static_cast<void>(SupervisorTestAccess::set_monitor_backend_mode(supervisor, ProcessMonitorBackendMode::ForceFallbackUnavailable));
@@ -285,15 +286,18 @@ void test_per_record_waiter_cap_and_wake()
   if (!ava::tests::require(children.size() == 8, "waiter-cap fixture launches all eight gated children"))
     return;
   auto reached = wait_for_snapshot(supervisor, [](ProcessMonitorSnapshot const& snapshot) { return all_delays(snapshot, 8, 1000); });
-  auto before = SupervisorTestAccess::monitor_snapshot(supervisor);
   auto const pulse = SupervisorTestAccess::pulse_monitor(supervisor);
   bool const pulse_seen = wait_for_cycle(supervisor, pulse);
   auto latch = std::make_shared<HookLatch>();
-  SupervisorTestAccess::set_after_poll_snapshot_hook(supervisor, [&supervisor, latch] {
+  SupervisorTestAccess::set_after_poll_snapshot_hook(supervisor, [&supervisor, &wake_baseline, latch] {
     auto snapshot = SupervisorTestAccess::monitor_snapshot(supervisor);
-    if (!snapshot.records.empty() && snapshot.records.front().active_waiter_count == 1)
+    // A periodic probe can see the waiter before its notification is sent.
+    if (!snapshot.records.empty() && snapshot.records.front().active_waiter_count == 1 &&
+        snapshot.counters.wake_attempts > wake_baseline.load(std::memory_order_relaxed))
       latch->arrive_and_wait();
   });
+  auto const before = SupervisorTestAccess::monitor_snapshot(supervisor).counters.wake_attempts;
+  wake_baseline.store(before, std::memory_order_relaxed);
   std::optional<ava::core::Result<ava::process::ExitStatusV1>> waited;
   std::thread waiter([&] { waited.emplace(supervisor.wait(children.front().handle, now_plus_seconds(20))); });
   bool const frozen = latch->wait_until(now_plus_seconds(10));
@@ -305,7 +309,7 @@ void test_per_record_waiter_cap_and_wake()
                          {{"adaptive backoff reached", reached.has_value()},
                           {"pulse observed", pulse_seen},
                           {"monitor frozen", frozen},
-                          {"wake requested", active.counters.wake_attempts > before.counters.wake_attempts},
+                          {"waiter requested wake", active.counters.wake_attempts > before},
                           {"waiter registered", !active.records.empty() && active.records.front().active_waiter_count == 1},
                           {"waiter delay capped", !active.records.empty() && active.records.front().current_delay_milliseconds <= 50},
                           {"unrelated records unchanged", unrelated_stayed_slow}});

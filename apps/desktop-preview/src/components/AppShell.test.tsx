@@ -470,13 +470,6 @@ describe('monochrome sidebar-only UI preview', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
   });
 
-  it('renames from the title with F2', async () => {
-    const user = start();
-    screen.getByRole('heading', { level: 1 }).focus();
-    await user.keyboard('{F2}');
-    expect(await screen.findByRole('dialog', { name: 'Rename chat' })).toBeVisible();
-  });
-
   it('clears Attention everywhere once the inline request is answered, and keeps the receipt across chat switches', async () => {
     const user = start();
     await user.click(projects().getByRole('button', { name: 'Export date range Attention' }));

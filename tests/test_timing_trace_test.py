@@ -24,12 +24,17 @@ def records(path: pathlib.Path) -> list[dict[str, object]]:
 def main() -> int:
     with tempfile.TemporaryDirectory() as temporary:
         root = pathlib.Path(temporary)
-        disabled = root / "disabled"
         os.environ.pop("AVA_TEST_TIMING_DIR", None)
-        require(configure_test_timing("disabled") is None, "unset timing directory did not disable tracing")
-        with timing_span("wait", "disabled wait"):
-            timing_poll()
-        require(not disabled.exists(), "disabled timing unexpectedly created output")
+        previous_directory = pathlib.Path.cwd()
+        os.chdir(root)
+        try:
+            require(configure_test_timing("disabled") is None, "unset timing directory did not disable tracing")
+            with timing_span("wait", "disabled wait") as span:
+                require(span is None, "disabled timing unexpectedly returned an active span")
+                timing_poll()
+        finally:
+            os.chdir(previous_directory)
+        require(not any(root.iterdir()), "disabled timing unexpectedly wrote to the working directory")
 
         output = root / "timings"
         os.environ["AVA_TEST_TIMING_DIR"] = str(output)
