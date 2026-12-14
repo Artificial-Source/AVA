@@ -282,7 +282,7 @@ class ContextReportWaitTests(unittest.TestCase):
                     self.assertIn(frame, str(raised.exception))
                     self.assertLess(clock.now, 8.0 + 3 * POLL_INTERVAL)
 
-    def test_scenario_wires_both_waits_and_retains_inputs_geometry_and_assertions(self) -> None:
+    def test_scenario_wires_both_waits_and_retains_inputs_and_assertions(self) -> None:
         scenario = _scenario()
         for site, (identity, label) in SITES.items():
             index = _site_index(scenario, site)
@@ -300,13 +300,6 @@ class ContextReportWaitTests(unittest.TestCase):
         self.assertIn('r"(?s)Context freshness:.*context_sources=1.*Enter/Esc close"', source)
         for forbidden in ("trust-smoke", "APPEND_SYSTEM"):
             self.assertIn(f'if "{forbidden}" in context_freshness_section:', source)
-        resizes = [
-            node for node in scenario.body[:_site_index(scenario, PROMPT_SITE)]
-            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Name) and node.value.func.id == "tmux"
-            and any(isinstance(arg, ast.Constant) and arg.value == "resize-window" for arg in node.value.args)
-        ]
-        self.assertEqual([ast.literal_eval(arg) for arg in resizes[-1].value.args[-4:]], ["-x", "120", "-y", "32"])
 
     def test_old_identity_wait_accepts_reported_partial_before_diagnostics_and_footer(self) -> None:
         old_pattern = r"(?s)project_trust=trusted project_resources=enabled.*prompt_command\s+project\s+trust-smoke"

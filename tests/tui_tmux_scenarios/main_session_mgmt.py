@@ -9,7 +9,6 @@ from tui_smoke_helpers import (
     ACTIVE_CONTEXT_TOKEN_COUNT_PATTERN,
     CSI_U_ESCAPE,
     SmokeContext,
-    assert_screen_absent_for,
     assert_screen_present_for,
     capture,
     save_evidence,
@@ -43,8 +42,7 @@ def _check_local_command_output(ctx: SmokeContext, session: str, ordinary_seed: 
     # Retain the command-output pane geometry without launching another pane
     # or submitting another provider turn just to seed its transcript.
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "36")
-    send_literal(tmux_exe, session, "/images")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "/images", after="Enter")
     wait_for(tmux_exe, session, r"│  /images(?:\s|$)", "provider-pane images command selected")
     send_keys(tmux_exe, session, "Enter")
     images_output = wait_for(
@@ -56,7 +54,7 @@ def _check_local_command_output(ctx: SmokeContext, session: str, ordinary_seed: 
     if ordinary_seed not in images_output or "│  /images" in images_output:
         raise RuntimeError(f"/images command output lost the provider seed or rendered its invocation as chat\nscreen:\n{images_output}")
     save_evidence(ctx.root, "local-command-output-images", images_output)
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_screen_state(
         tmux_exe, session,
         lambda frame: ordinary_seed in frame and not re.search(r"TUI images:|Command /images|[│›]\s+/images", frame),
@@ -180,6 +178,26 @@ def _wait_for_idle_down_live_tail(tmux_exe: object, session: str, live_numbers: 
     )
 
 
+def _check_filtered_archive_is_ignored(tmux_exe: object, session: str, title: str) -> None:
+    def wait_for_unarchived_row(query: str, label: str) -> None:
+        wait_for(
+            tmux_exe,
+            session,
+            rf"(?m)^[ \t]*Select session\b[^\n]*\n"
+            rf"[ \t]*filter  {re.escape(query)}█\n"
+            rf"(?:[^\n]*\n)*?[ \t]*›[ \t]+{re.escape(title)}(?=[ \t]|$)(?![^\n]*\barchived\b)[^\n]*$",
+            label,
+        )
+
+    send_literal(tmux_exe, session, title[:-1])
+    wait_for_unarchived_row(title[:-1], "non-current session selected with a nonempty filter")
+    # The UI does not show the armed archive status. Two presses would archive
+    # the row if the guard failed. Append a query byte after both presses so
+    # only a new frame can prove the intended row is still selected and unarchived.
+    send_literal(tmux_exe, session, "\x1b[127;5u" * 2 + title[-1])
+    wait_for_unarchived_row(title, "filtered Ctrl+Backspace left the selected session unarchived")
+
+
 def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     tmux_exe, root, workspace, ava_config, env_prefix, session = _main_session(ctx)
     # This scenario cannot rely on prior scenarios for transcript rows. Seed
@@ -187,14 +205,12 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     scroll_seed = "session management transcript seed\n" + "\n".join(
         f"SESSION SCROLLBACK LINE {index:02d}" for index in range(1, 31)
     )
-    send_literal(tmux_exe, session, f"\x1b[200~{scroll_seed}\x1b[201~")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, f"\x1b[200~{scroll_seed}\x1b[201~", after="Enter")
     # No-credentials ordinary turns finish with the offline auth receipt. Wait for
     # that completed receipt and an idle composer before /name so later scroll
     # gates are not baselined from a partial seed paint.
     _wait_for_ordinary_scrollback_seed(tmux_exe, session)
-    send_literal(tmux_exe, session, "/name TUI smoke")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "/name TUI smoke", after="Enter")
     name_output = wait_for(tmux_exe, session, r"(?s)Command /name.*session name set: \"TUI smoke\"", "session name command output")
     if "/name TUI smoke" in name_output:
         raise RuntimeError(f"session name invocation leaked into transcript\nscreen:\n{name_output}")
@@ -210,9 +226,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     _wait_for_idle_down_live_tail(tmux_exe, session, live_numbers)
 
     for index in range(1, 7):
-        send_keys(tmux_exe, session, "C-u")
-        send_literal(tmux_exe, session, f"/new Page {index}")
-        send_keys(tmux_exe, session, "Enter")
+        send_literal(tmux_exe, session, f"/new Page {index}", before="C-u", after="Enter")
         previous_title = "TUI smoke" if index == 1 else f"Page {index - 1}"
         new_receipt = wait_for(
             tmux_exe,
@@ -224,8 +238,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
         if index == 1:
             save_evidence(root, "session-new-title-first-receipt", new_receipt)
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/resume")
+    send_literal(tmux_exe, session, "/resume", before="C-u")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette row")
     send_keys(tmux_exe, session, "Escape")
     wait_for_absent(tmux_exe, session, r"/resume.*Resume a session", "resume palette dismissed")
@@ -279,11 +292,9 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     rename_draft = wait_for(tmux_exe, session, r"/sessions rename session_", "session selector rename draft")
     if "/sessions rename session_" not in rename_draft:
         raise RuntimeError(f"session selector Ctrl+R did not restore a rename command draft\nscreen:\n{rename_draft}")
-    send_literal(tmux_exe, session, "Selector rename")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "Selector rename", after="Enter")
     wait_for(tmux_exe, session, r"session .* name set: \"Selector rename\"", "session selector rename command")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/resume")
+    send_literal(tmux_exe, session, "/resume", before="C-u")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before label draft")
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"/resume.*Resume a session", "resume palette dismissed before label draft")
@@ -295,16 +306,14 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     labels_draft = wait_for(tmux_exe, session, r"/sessions labels session_", "session selector Shift+L labels draft")
     if "/sessions labels session_" not in labels_draft:
         raise RuntimeError(f"session selector Shift+L did not restore a labels command draft\nscreen:\n{labels_draft}")
-    send_literal(tmux_exe, session, "picker bookmark")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "picker bookmark", after="Enter")
     wait_for(tmux_exe, session, r"session .* labels set: picker,bookmark", "session selector labels command")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/sessions picker")
+    send_literal(tmux_exe, session, "/sessions picker", before="C-u")
     # Post-submit state refreshes the dynamic session completion catalog. Wait
     # for the named row itself before dismissing it; visible rows intentionally
     # no longer expose the canonical session id.
     wait_for(tmux_exe, session, r"│\s+›\s+Selector rename", "literal sessions query completion active")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"│\s+›\s+Selector rename", "literal sessions query completion dismissed")
     send_keys(tmux_exe, session, "Enter")
     wait_for(
@@ -313,8 +322,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
         r"(?s)Sessions:.*Selector rename.*labels=picker,bookmark",
         "session selector labels visible in tree",
     )
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/resume")
+    send_literal(tmux_exe, session, "/resume", before="C-u")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before label-time toggle")
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"/resume.*Resume a session", "resume palette dismissed before label-time toggle")
@@ -326,12 +334,10 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     label_time = wait_for(tmux_exe, session, r"label times", "session selector Shift+T label-time toggle")
     if "Selector rename" not in label_time:
         raise RuntimeError(f"session selector Shift+T lost the filtered labeled row\nscreen:\n{label_time}")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Select session|Session tree", "session selector closed after label-time toggle")
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/new Archive current")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "/new Archive current", before="C-u", after="Enter")
     archive_new_receipt = wait_for(
         tmux_exe,
         session,
@@ -339,32 +345,18 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
         "new session before selector archive",
     )
     assert_title_first_new_receipt(archive_new_receipt, "Archive current", "Page 6", "archive setup /new")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/resume")
+    send_literal(tmux_exe, session, "/resume", before="C-u")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before archive")
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"/resume.*Resume a session", "resume palette dismissed before archive")
     send_keys(tmux_exe, session, "Enter")
     wait_for(tmux_exe, session, r"Select session|Session tree", "resume selector before archive")
-    send_literal(tmux_exe, session, "Selector rename")
-    wait_for(tmux_exe, session, r"›\s+Selector rename", "session selector non-current row selected")
-    send_literal(tmux_exe, session, "\x1b[127;5u")
-    ctrl_backspace_filtered = assert_screen_absent_for(
-        tmux_exe,
-        session,
-        r"press Ctrl+Backspace again|press Ctrl+D again",
-        "Ctrl+Backspace archive confirmation while the selector query was non-empty",
-    )
-    if (
-        "press Ctrl+Backspace again" in ctrl_backspace_filtered
-        or "press Ctrl+D again" in ctrl_backspace_filtered
-    ):
-        raise RuntimeError(
-            "Ctrl+Backspace opened archive confirmation while the selector query was non-empty\n"
-            f"screen:\n{ctrl_backspace_filtered}"
-        )
+    _check_filtered_archive_is_ignored(tmux_exe, session, "Selector rename")
     send_literal(tmux_exe, session, "\x1b[127;2u" * len("Selector rename"))
-    wait_for(tmux_exe, session, r"›\s+Selector rename", "session selector row selected after clearing query")
+    wait_for(
+        tmux_exe, session, r"(?s)filter  Search sessions, labels, branches█.*›\s+Selector rename",
+        "session selector row selected after clearing query",
+    )
     send_literal(tmux_exe, session, "\x1b[127;5u")
     ctrl_backspace_confirmation = assert_screen_present_for(
         tmux_exe,
@@ -382,16 +374,13 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     wait_for_screen_change(tmux_exe, session, archived_selector_before, "selector archive completion")
     send_keys(tmux_exe, session, "C-c")
     wait_for_absent(tmux_exe, session, r"Select session|Session tree", "session selector closed after archive")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/sessions --archived Selector rename")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "/sessions --archived Selector rename", before="C-u", after="Enter")
     archived_sessions = wait_for(
         tmux_exe, session, r"(?s)Sessions \(including archived\):.*Selector rename", "archived session list"
     )
     if "archived" not in archived_sessions:
         raise RuntimeError(f"Archived session list did not mark the archived row\nscreen:\n{archived_sessions}")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/resume")
+    send_literal(tmux_exe, session, "/resume", before="C-u")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before restore")
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"/resume.*Resume a session", "resume palette dismissed before restore")
@@ -423,18 +412,12 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     )
     send_keys(tmux_exe, session, "C-c")
     wait_for_absent(tmux_exe, session, r"Select session|Session tree", "session selector closed after restore")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/sessions Selector rename")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "/sessions Selector rename", before="C-u", after="Enter")
     wait_for(tmux_exe, session, r"(?s)Sessions:.*Selector rename", "restored session visible in default list")
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/name Branch parent")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "/name Branch parent", before="C-u", after="Enter")
     wait_for(tmux_exe, session, r"session name set: \"Branch parent\"", "branch parent session name")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/fork-from")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "/fork-from", before="C-u", after="Enter")
     # Command-only sessions have no public user turns; the picker fails closed with status.
     empty_fork_from = wait_for(
         tmux_exe,
@@ -443,19 +426,16 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
         "fork-from empty-or-picker status on command-only session",
     )
     if "Fork from user turn" in empty_fork_from:
-        send_keys(tmux_exe, session, "Escape")
+        send_literal(tmux_exe, session, CSI_U_ESCAPE)
         wait_for_absent(tmux_exe, session, r"Fork from user turn", "fork-from picker closed without mutation")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/fork Branch child")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "/fork Branch child", before="C-u", after="Enter")
     wait_for(
         tmux_exe,
         session,
         r"(?s)forked session session_.*name=\"Branch child\".*switched to session_",
         "forked child session before selector branch navigation",
     )
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/resume")
+    send_literal(tmux_exe, session, "/resume", before="C-u")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before parent branch navigation")
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(
@@ -468,9 +448,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     wait_for(tmux_exe, session, r"Select session|Session tree", "resume selector before parent branch navigation")
     send_literal(tmux_exe, session, "\x1b[1;3D")
     wait_for(tmux_exe, session, r"opened parent branch session_", "selector alt-left opened parent branch")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/sessions Branch parent")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "/sessions Branch parent", before="C-u", after="Enter")
     parent_active = wait_for(
         tmux_exe,
         session,
@@ -479,8 +457,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     )
     if "* Branch parent" not in parent_active:
         raise RuntimeError(f"selector Alt+Left did not make the parent branch current\nscreen:\n{parent_active}")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/resume")
+    send_literal(tmux_exe, session, "/resume", before="C-u")
     wait_for(tmux_exe, session, r"/resume.*Resume a session", "resume palette before child branch navigation")
     send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(
@@ -493,9 +470,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
     wait_for(tmux_exe, session, r"Select session|Session tree", "resume selector before child branch navigation")
     send_literal(tmux_exe, session, "\x1b[1;3C")
     wait_for(tmux_exe, session, r"opened child branch session_", "selector alt-right opened child branch")
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/sessions Branch child")
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, "/sessions Branch child", before="C-u", after="Enter")
     child_active = wait_for(
         tmux_exe,
         session,
@@ -506,9 +481,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
         raise RuntimeError(f"selector Alt+Right did not make the child branch current\nscreen:\n{child_active}")
 
     old_new_marker = "OLD-PRESENTATION-BEFORE-NEW-7E4C"
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, old_new_marker)
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, old_new_marker, before="C-u", after="Enter")
     # Match the marker as a transcript row (›), not as the composer draft (│): the draft is visible before
     # its Enter is handled, and then the run would not even have started.
     wait_for(tmux_exe, session, rf"›\s+{re.escape(old_new_marker)}", "old transcript marker before /new")
@@ -530,9 +503,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
         raise RuntimeError(f"/new retained an old transcript marker\nscreen:\n{reset_by_new}")
 
     old_clear_marker = "OLD-PRESENTATION-BEFORE-CLEAR-9A2D"
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, old_clear_marker)
-    send_keys(tmux_exe, session, "Enter")
+    send_literal(tmux_exe, session, old_clear_marker, before="C-u", after="Enter")
     wait_for(tmux_exe, session, rf"›\s+{re.escape(old_clear_marker)}", "old transcript marker before /clear")
     wait_for_absent(tmux_exe, session, r"Esc stop|processing", "old transcript marker turn settled before /clear")
     send_keys(tmux_exe, session, "C-u")
@@ -643,7 +614,7 @@ def scenario_main_session_mgmt(ctx: SmokeContext) -> None:
             f"screen:\n{selected_drawer}"
         )
     save_evidence(root, "selected-primary-footer-and-drawer", selected_drawer)
-    send_keys(tmux_exe, selected_session, "Escape")
+    send_literal(tmux_exe, selected_session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, selected_session, r"Session overview", "selected primary drawer closed")
 
     selected_user_text = "verify selected primary instruction delivery"

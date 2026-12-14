@@ -229,7 +229,7 @@ def scenario_main_models_selectors(ctx: SmokeContext) -> None:
             f"final screen:\n{capture(tmux_exe, session)}"
         )
     save_evidence(root, "model-selector-arrow-scroll", capture(tmux_exe, session))
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Select model|Search models", "exact models selector canceled")
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "82", "-y", "10")
     wait_for(tmux_exe, session, r"Type a message|live session", "compact frame before provider modal navigation")
@@ -247,7 +247,7 @@ def scenario_main_models_selectors(ctx: SmokeContext) -> None:
         tmux_exe, session, provider_selected_row, "provider modal physical Ghostty arrow navigation with Num Lock"
     )
     save_evidence(root, "provider-modal-arrow-navigation", provider_modal_after_arrow)
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Connect a provider|Select provider", "provider question modal canceled")
     # The question overlay is cleared before its cancellation reaches the asynchronous
     # /connect command. Wait until that command leaves active-run input handling;
@@ -330,7 +330,7 @@ def scenario_main_models_selectors(ctx: SmokeContext) -> None:
     reopened_default_row = selected_modal_row(reopened_default)
     if not reopened_default_row or "Default" not in reopened_default_row:
         raise RuntimeError(f"Default thinking-mode selection was not authoritative on reopen\nscreen:\n{reopened_default}")
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Select thinking mode", "Default thinking-mode verification closed")
 
     send_keys(tmux_exe, session, "C-l")
@@ -437,7 +437,7 @@ def scenario_main_models_selectors(ctx: SmokeContext) -> None:
             "Alt+Up did not make the scoped model cycle explicit before saving\n"
             f"content:\n{saved_reordered_models}"
         )
-    send_keys(tmux_exe, session, "Escape")
+    send_literal(tmux_exe, session, CSI_U_ESCAPE)
     wait_for_absent(tmux_exe, session, r"Scoped model cycle|Search models", "scoped model reorder selector canceled")
     send_literal(tmux_exe, session, "/scoped-models")
     wait_for(tmux_exe, session, r"/scoped-models", "scoped model selector draft after reorder")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavioral regressions for plugin settlement, preparatory-Up, and idle-arrow sequencing.
+"""Behavioral regressions for terminal input and redraw sequencing.
 
 Scripted pane captures and a fake monotonic clock model event-driven waits without
 real sleeps.
@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import tui_smoke_helpers
-from tui_tmux_scenarios import main_session_mgmt, plugin_ui, streaming_scroll
+from tui_tmux_scenarios import common, main_session_mgmt, plugin_ui, streaming_scroll
 
 CLIENT = object()
 SESSION = "unit-test-session"
@@ -297,6 +297,49 @@ class PluginCommandSettlementTests(unittest.TestCase):
         self.assertIn(f"last screen:\n{CTRLC_OVERLAY}", str(raised.exception))
         self.assertEqual(fake_tmux.sends, [("Escape",)])
         self.assertGreater(clock.now, 0)
+
+
+class SettingsSectionSequencingTests(unittest.TestCase):
+    def test_section_open_waits_for_body_row_and_footer(self) -> None:
+        heading = "Settings › Workspace  trust unknown · skipped · 3 protected\n"
+        footer = "Enter select · Esc back"
+        ready = heading + "  › Trust project\n" + footer
+        pane = FakePane([
+            "│  Type a message...",
+            "│  /settings",
+            "Settings\nTheme\nDisplay\nModel\nInput\nWorkspace\nTools\nEnter open · Esc close",
+            "Settings\nSearch  Workspace█\n› Workspace\nEnter open · Esc close",
+            heading + footer,
+            heading + "  › Trust project\n",
+            ready,
+        ])
+        _, _, stack = _harness(pane)
+        with stack, mock.patch.object(common, "capture", pane):
+            screen = common.open_settings_section(
+                CLIENT, SESSION, "Workspace", r"Settings › Workspace|Trust project", "workspace trust rows"
+            )
+        self.assertEqual(screen, ready)
+
+
+class SessionArchiveSequencingTests(unittest.TestCase):
+    def test_filtered_archive_waits_for_a_fresh_unarchived_selection(self) -> None:
+        before = "Select session  sort recent\nfilter  Selector renam█\n› Selector rename  picker,bookmark"
+        after = before.replace("renam█", "rename█")
+        pane = FakePane([before, before, after])
+        fake_tmux, _, stack = _harness(pane)
+        with stack:
+            main_session_mgmt._check_filtered_archive_is_ignored(CLIENT, SESSION, "Selector rename")
+        self.assertEqual(pane.last, after)
+        self.assertEqual(fake_tmux.sends[-1], ("-l", "\x1b[127;5u\x1b[127;5ue"))
+
+    def test_filtered_archive_does_not_accept_an_archived_row(self) -> None:
+        before = "Select session  sort recent\nfilter  Selector renam█\n› Selector rename"
+        archived = "Select session  sort recent\nfilter  Selector rename█\n› Selector rename  archived"
+        pane = FakePane([before, archived])
+        _, _, stack = _harness(pane)
+        with stack, self.assertRaisesRegex(RuntimeError, "left the selected session unarchived") as raised:
+            main_session_mgmt._check_filtered_archive_is_ignored(CLIENT, SESSION, "Selector rename")
+        self.assertIn(archived, str(raised.exception))
 
 
 class PreparatoryUpSequencingTests(unittest.TestCase):
