@@ -141,6 +141,13 @@ class TmuxClient:
             )
         return result
 
+    def request_child_reap(self) -> None:
+        # Older tmux with libutempter can miss SIGCHLD after pane EOF (tmux#4559).
+        # Wake tmux's waitpid loop, targeting only the private child we started.
+        if self._server is None:
+            raise RuntimeError("private tmux server is not started")
+        self._server.send_signal(signal.SIGCHLD)
+
     @timed_operation("cleanup", label_argument=None, default_label="tmux server cleanup")
     def close(self) -> None:
         server = self._server
@@ -429,21 +436,30 @@ def exit_session(tmux_client: TmuxClient, session: str, *, key: str = "C-d", tim
     # Retain only the pane about to exit. Until then, a successful capture
     # must still prove liveness, including in scenarios that kill the session.
     target = f"={session}:"
-    tmux(
-        tmux_client,
-        "set-option", "-p", "-t", target, "remain-on-exit", "on",
-        ";", "send-keys", "-t", target, key,
+    pane_status = (
+        "list-panes", "-t", target, "-F", "#{pane_id}:#{pane_dead}:#{pane_dead_status}:#{pane_dead_signal}"
     )
+    initial = tmux(
+        tmux_client, *pane_status,
+        ";", "set-option", "-p", "-t", target, "remain-on-exit", "on",
+        ";", "send-keys", "-t", target, key,
+    ).stdout.rstrip("\n")
+    pane_id, _, state = initial.partition(":")
+    if not pane_id.startswith("%") or not state.startswith("0:") or "\n" in initial:
+        raise RuntimeError(f"expected a live AVA pane in {session}: pane:dead:status:signal={initial!r}")
+
     deadline = time.monotonic() + timeout
-    state = ""
     for _ in _poll_until(deadline):
         timing_poll()
-        state = tmux(
-            tmux_client, "list-panes", "-t", target, "-F", "#{pane_dead}:#{pane_dead_status}:#{pane_dead_signal}"
-        ).stdout.rstrip("\n")
-        # The PTY may close before tmux has reaped its child. Neither an
-        # unavailable status nor a missing session is evidence of success.
-        if state.startswith("0:") or state == "1::":
+        observed = tmux(tmux_client, *pane_status).stdout.rstrip("\n")
+        current_pane, _, state = observed.partition(":")
+        if current_pane != pane_id or "\n" in observed:
+            raise RuntimeError(f"lost AVA pane {pane_id} in {session}: pane:dead:status:signal={observed!r}")
+        if state.startswith("0:"):
+            continue
+        if state == "1::":
+            # The PTY is closed, but only tmux's actual wait status proves exit.
+            tmux_client.request_child_reap()
             continue
         if state == "1:0:":
             tmux(tmux_client, "kill-session", "-t", f"={session}")

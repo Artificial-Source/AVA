@@ -8,6 +8,7 @@ real sleeps.
 from __future__ import annotations
 
 import pathlib
+import signal
 import subprocess
 import sys
 import types
@@ -225,28 +226,64 @@ class CaptureFailureTests(unittest.TestCase):
 
 
 class SessionExitTests(unittest.TestCase):
-    def test_waits_for_status_and_rejects_crashes_and_lost_server(self) -> None:
-        client = tui_smoke_helpers.TmuxClient("tmux", pathlib.Path("tmux.sock"), {})
-        for result, expected in (
-            (subprocess.CompletedProcess([], 0, "1:17:\n", ""), "1:17:"),
-            (subprocess.CompletedProcess([], 0, "1::11\n", ""), "1::11"),
-            (subprocess.CompletedProcess([], 1, "", "lost server"), "lost server"),
+    def test_requires_original_pane_wait_status_after_eof(self) -> None:
+        saved_screen = "AVA session saved. Ready when you are.\n"
+        for returncode, stdout, stderr, expected in (
+            (0, "%3:1:0:\n", "", None),
+            (0, "%3:1:17:\n", "", "dead:status:signal='1:17:'"),
+            (0, "%3:1::11\n", "", "dead:status:signal='1::11'"),
+            (0, "%3:1::\n", "", "timed out waiting for AVA exit"),
+            (0, "%4:1:0:\n", "", "lost AVA pane %3"),
+            (1, "", "lost pane", "lost pane"),
+            (1, "", "lost server", "lost server"),
         ):
             with self.subTest(expected=expected):
-                # An open pane, then EOF without a wait status, then the
-                # definitive result. Neither intermediate state proves exit.
-                replies = [
-                    subprocess.CompletedProcess([], 0, "", ""),
-                    subprocess.CompletedProcess([], 0, "0::\n", ""),
-                    subprocess.CompletedProcess([], 0, "1::\n", ""),
-                    result,
-                ]
+                client = tui_smoke_helpers.TmuxClient("tmux", pathlib.Path("tmux.sock"), {})
+                server = mock.Mock(spec=subprocess.Popen, pid=42)
+                server.poll.return_value = None
+                reaped = False
+                cleaned = False
+                before_reap = iter(("%3:0::\n", "%3:1::\n"))
+
+                def deliver_sigchld(signum):
+                    nonlocal reaped
+                    self.assertEqual(signum, signal.SIGCHLD)
+                    reaped = True
+
+                def run(argv, **kwargs):
+                    nonlocal cleaned
+                    command = argv[6]
+                    if command == "display-message":
+                        return subprocess.CompletedProcess(argv, 0, "42\n", "")
+                    if command == "list-panes":
+                        if "send-keys" in argv:
+                            return subprocess.CompletedProcess(argv, 0, "%3:0::\n", "")
+                        if not reaped:
+                            # A missed SIGCHLD leaves EOF visible but wait status absent.
+                            return subprocess.CompletedProcess(argv, 0, next(before_reap, "%3:1::\n"), "")
+                        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+                    if command == "capture-pane":
+                        return subprocess.CompletedProcess(argv, 0, saved_screen, "")
+                    if command == "kill-session":
+                        cleaned = True
+                        return subprocess.CompletedProcess(argv, 0, "", "")
+                    raise AssertionError(f"unexpected tmux command: {argv}")
+
+                server.send_signal.side_effect = deliver_sigchld
                 with (
                     mock.patch.object(tui_smoke_helpers, "time", FakeTime()),
-                    mock.patch.object(subprocess, "run", side_effect=replies),
-                    self.assertRaisesRegex(RuntimeError, expected),
+                    mock.patch.object(subprocess, "Popen", return_value=server),
+                    mock.patch.object(subprocess, "run", side_effect=run),
                 ):
-                    tui_smoke_helpers.exit_session(client, SESSION)
+                    client.start()
+                    if expected is None:
+                        tui_smoke_helpers.exit_session(client, SESSION, timeout=0.1)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, expected) as failure:
+                            tui_smoke_helpers.exit_session(client, SESSION, timeout=0.1)
+                        if stdout == "%3:1::\n":
+                            self.assertIn(saved_screen.strip(), str(failure.exception))
+                    self.assertEqual(cleaned, expected is None)
 
 
 class PluginCommandSettlementTests(unittest.TestCase):
