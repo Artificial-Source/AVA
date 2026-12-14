@@ -18,7 +18,6 @@ import subprocess
 import tempfile
 import sys
 import time
-from unittest.mock import patch
 
 
 DUMMY_CREDENTIAL = "AVA_LIVE_DOGFOOD_DUMMY_KEY_NOT_A_SECRET"
@@ -262,19 +261,20 @@ def assert_parallel_matrix_integration(source, fake_ava, root):
 def create_fake_ava(path):
     write_executable(
         path,
-        r'''#!/usr/bin/python3
+        r'''#!/usr/bin/python3 -S
 import json
 import os
-from pathlib import Path
 import sys
 
-marker_path = Path(os.environ["FAKE_AVA_EXECUTION_MARKER"])
-marker_path.write_text("executed\n", encoding="utf-8")
-coding = (Path.cwd() / "src/task.txt").is_file()
+with open(os.environ["FAKE_AVA_EXECUTION_MARKER"], "w", encoding="utf-8") as execution:
+    execution.write("executed\n")
+target = "src/task.txt"
+coding = os.path.isfile(target)
 scenario = os.environ.get("FAKE_AVA_TRANSCRIPT", "valid")
 marker = "AVA_LIVE_CODING_DONE_4172" if coding else "ava-live-dogfood-marker"
 session_id = "fake-session"
-session = Path(os.environ["XDG_STATE_HOME"]) / "ava/sessions/fake/session.jsonl"
+sessions_dir = os.path.join(os.environ["XDG_STATE_HOME"], "ava/sessions/fake")
+session = os.path.join(sessions_dir, "session.jsonl")
 tools = ("skill", "read_file", "apply_patch") if coding else ("read_file",)
 permission_ids = {"skill": "permreq_fake_skill", "apply_patch": "permreq_fake_edit"}
 prompt_failures = {
@@ -305,13 +305,13 @@ def tool_result(tool):
 
 
 def validation():
-    response("validate-after", {"session_id": session_id, "session_path": str(session), "ok": True})
+    response("validate-after", {"session_id": session_id, "session_path": session, "ok": True})
 
 
 def persist_coding_turn():
-    target = Path.cwd() / "src/task.txt"
-    target.write_text("# Live Coding Dogfood\n\nstatus: " + marker + "\n", encoding="utf-8")
-    session.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "w", encoding="utf-8") as task:
+        task.write("# Live Coding Dogfood\n\nstatus: " + marker + "\n")
+    os.makedirs(sessions_dir, exist_ok=True)
     entries = []
 
     def entry(record_type, entry_id, **data):
@@ -330,7 +330,9 @@ def persist_coding_turn():
               assistant_output_entry_id=f"entry-{bound_tool}")
     entry("assistant_output_item", "answer", kind="text", assistant_turn_id="answer-turn", text=marker)
     entry("assistant_turn_commit", "answer-commit", assistant_turn_id="answer-turn", finish_reason="completed")
-    session.write_text("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in entries), encoding="utf-8")
+    with open(session, "w", encoding="utf-8") as output:
+        for record in entries:
+            output.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
 def finish_prompt():
@@ -478,6 +480,8 @@ def write_jsonl(path, records):
 
 
 def assert_checker_rejects_transcript_mutations(source, root, evidence_roots):
+    from unittest.mock import patch
+
     # Reuse both launchers' real retained transcripts as positive controls.
     # Mutate private copies and call the same checker the wrappers execute.
     cases = {
@@ -563,13 +567,13 @@ def assert_signal_reaps_process_group(source, root, launcher):
     parent = make_private_dir(case / "private-parent")
     marker = case / "processes"
     fake_ava = case / "stubborn-ava"
-    write_executable(fake_ava, r'''#!/usr/bin/python3
+    write_executable(fake_ava, r'''#!/usr/bin/python3 -S
 import os, signal, time
-from pathlib import Path
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 child = os.fork()
 if child:
-    Path(os.environ["FAKE_AVA_EXECUTION_MARKER"]).write_text(f"{os.getpid()} {child}")
+    with open(os.environ["FAKE_AVA_EXECUTION_MARKER"], "w", encoding="utf-8") as marker:
+        marker.write(f"{os.getpid()} {child}")
 while True:
     time.sleep(1)
 ''')

@@ -177,12 +177,13 @@ def assert_capture_limit(script, root):
     capped_zed = root / "zed-capped.py"
     write_executable(
         capped_zed,
-        f"""#!/usr/bin/python3
-import signal
+        f"""#!/usr/bin/python3 -S
 import sys
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
     print("Zed 1.9.0 {ZED_COMMIT}")
     raise SystemExit(0)
+
+import signal
 chunk = b"x" * (1024 * 1024)
 for _ in range(17):
     sys.stdout.buffer.write(chunk)
@@ -203,9 +204,8 @@ def assert_cancellation_waits_for_provider_gate(script, root):
         provider,
         textwrap.dedent(
             """\
-            #!/usr/bin/python3
+            #!/usr/bin/python3 -S
             import os
-            from pathlib import Path
             import signal
             import socket
             import sys
@@ -213,7 +213,8 @@ def assert_cancellation_waits_for_provider_gate(script, root):
             server = socket.socket()
             server.bind(("127.0.0.1", 0))
             server.listen(1)
-            Path(sys.argv[1]).write_text(f"{server.getsockname()[1]}\\n", encoding="utf-8")
+            with open(sys.argv[1], "w", encoding="utf-8") as port_file:
+                port_file.write(f"{server.getsockname()[1]}\\n")
             if sys.argv[4] != "text-delayed":
                 signal.pause()
             connection, _ = server.accept()
@@ -230,20 +231,22 @@ def assert_cancellation_waits_for_provider_gate(script, root):
         zed,
         textwrap.dedent(
             f"""\
-            #!/usr/bin/python3
-            import json
-            import os
-            from pathlib import Path
-            import signal
-            import socket
+            #!/usr/bin/python3 -S
             import sys
-            from urllib.parse import urlparse
-
             if len(sys.argv) > 1 and sys.argv[1] == "--version":
                 print("Zed 1.9.0 {ZED_COMMIT}")
                 raise SystemExit(0)
+
+            import os
+            from pathlib import Path
+            import signal
             if Path(os.environ["AVA_ZED_DOGFOOD_PHASE_ROOT"]).name == "cancellation":
-                settings = json.loads((Path(os.environ["XDG_CONFIG_HOME"]) / "zed/settings.json").read_text(encoding="utf-8"))
+                import json
+                import socket
+                from urllib.parse import urlparse
+
+                with open(os.path.join(os.environ["XDG_CONFIG_HOME"], "zed/settings.json"), encoding="utf-8") as config:
+                    settings = json.load(config)
                 endpoint = settings["agent_servers"]["AVA M6 dogfood (cancellation)"]["env"]["MOONSHOT_BASE_URL"]
                 port = urlparse(endpoint).port
                 connection = socket.create_connection(("127.0.0.1", port))
@@ -277,8 +280,7 @@ def assert_missing_request_blocks_cancellation(script, root):
         no_request_provider,
         textwrap.dedent(
             """\
-            #!/usr/bin/python3
-            from pathlib import Path
+            #!/usr/bin/python3 -S
             import signal
             import socket
             import sys
@@ -286,9 +288,10 @@ def assert_missing_request_blocks_cancellation(script, root):
             server = socket.socket()
             server.bind(("127.0.0.1", 0))
             server.listen(1)
-            Path(sys.argv[1]).write_text(f"{server.getsockname()[1]}\\n", encoding="utf-8")
+            with open(sys.argv[1], "w", encoding="utf-8") as port_file:
+                port_file.write(f"{server.getsockname()[1]}\\n")
             if sys.argv[4] == "text-delayed":
-                with Path(RELEASE_FIFO).open("rb", buffering=0) as release:
+                with open(RELEASE_FIFO, "rb", buffering=0) as release:
                     release.read(1)
                 raise SystemExit(24)
             signal.pause()
@@ -301,17 +304,18 @@ def assert_missing_request_blocks_cancellation(script, root):
         idle_zed,
         textwrap.dedent(
             f"""\
-            #!/usr/bin/python3
-            import os
-            from pathlib import Path
-            import resource
-            import signal
+            #!/usr/bin/python3 -S
             import sys
             if len(sys.argv) > 1 and sys.argv[1] == "--version":
                 print("Zed 1.9.0 {ZED_COMMIT}")
                 raise SystemExit(0)
+
+            import os
+            from pathlib import Path
+            import resource
+            import signal
             phase = Path(os.environ["AVA_ZED_DOGFOOD_PHASE_ROOT"]).name
-            with Path({str(limit_file)!r}).open("a", encoding="utf-8") as output:
+            with open({str(limit_file)!r}, "a", encoding="utf-8") as output:
                 output.write(f"{{phase}} {{resource.getrlimit(resource.RLIMIT_FSIZE)[0]}}\\n")
             def stop(_signal, _frame):
                 print("tail-on-term", flush=True)
@@ -319,7 +323,7 @@ def assert_missing_request_blocks_cancellation(script, root):
             signal.signal(signal.SIGTERM, stop)
             print("capture-started", flush=True)
             if phase == "cancellation":
-                with Path({str(missing_release)!r}).open("wb", buffering=0) as release:
+                with open({str(missing_release)!r}, "wb", buffering=0) as release:
                     release.write(b"1")
             signal.pause()
             """
