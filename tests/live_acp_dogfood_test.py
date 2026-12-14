@@ -126,27 +126,13 @@ def assert_display_validation(script, root):
 
 
 def create_startup_provider(root):
-    provider_release = root / "startup-provider-release"
-    os.mkfifo(provider_release, 0o600)
-    provider = root / "fake-provider.py"
-    write_executable(
-        provider,
-        """#!/usr/bin/python3
-import os
-from pathlib import Path
-import signal
-import sys
-port = Path(sys.argv[1])
-port.write_text("12345\\n", encoding="utf-8")
-port.with_name("provider-pid").write_text(f"{os.getpid()}\\n", encoding="utf-8")
-if len(sys.argv) > 4 and sys.argv[4] == "text-delayed":
-    with Path(RELEASE_FIFO).open("rb", buffering=0) as release:
-        release.read(1)
-    raise SystemExit(42)
-signal.pause()
-""".replace("RELEASE_FIFO", repr(str(provider_release))),
-    )
-    return provider, provider_release
+    # Both startup faults stop in the lifecycle phase, before any request.
+    provider = root / "idle-provider"
+    write_executable(provider, """#!/bin/sh
+printf '12345\\n' > "$1" || exit 1
+exec /bin/sleep infinity
+""")
+    return provider
 
 
 def assert_bounded_logs(root, *, expect_tail):
@@ -166,16 +152,17 @@ def assert_bounded_logs(root, *, expect_tail):
 
 
 def assert_startup_exit(script, root):
-    provider, _ = create_startup_provider(root)
-    exit_zed = root / "zed-exit.py"
+    provider = create_startup_provider(root)
+    trimmed_zed = root / "zed exit "
+    exit_zed = root / (trimmed_zed.name + "\n")
+    write_executable(trimmed_zed, "#!/bin/sh\nexit 1\n")
     write_executable(
         exit_zed,
-        f"""#!/usr/bin/python3
-import sys
-if len(sys.argv) > 1 and sys.argv[1] == "--version":
-    print("Zed 1.9.0 {ZED_COMMIT}")
-    raise SystemExit(0)
-raise SystemExit(0)
+        f"""#!/bin/sh
+if [ "${{1:-}}" = --version ]; then
+    printf '%s\\n' 'Zed 1.9.0 {ZED_COMMIT}'
+fi
+exit 0
 """,
     )
     exited = run_zed(script, root, provider, exit_zed)
@@ -186,7 +173,7 @@ raise SystemExit(0)
 
 
 def assert_capture_limit(script, root):
-    provider, _ = create_startup_provider(root)
+    provider = create_startup_provider(root)
     capped_zed = root / "zed-capped.py"
     write_executable(
         capped_zed,

@@ -3,9 +3,11 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from cli_test_support import isolated_environment, owned_popen, run_owned
 from timeout_support import test_timeout
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ import subprocess
 import tempfile
 import sys
 import time
+from unittest.mock import patch
 
 
 DUMMY_CREDENTIAL = "AVA_LIVE_DOGFOOD_DUMMY_KEY_NOT_A_SECRET"
@@ -126,6 +129,7 @@ def assert_success_and_parent_survival(source, fake_ava, root, launcher):
     assert canary.read_text(encoding="utf-8") == "caller-owned\n"
     assert neighbor.read_text(encoding="utf-8") == "neighbor\n"
     assert_private_tree(evidence_root)
+    return evidence_root
 
 
 def assert_rejections_precede_execution(source, fake_ava, root, launcher):
@@ -296,20 +300,12 @@ def event(kind, *, request_id="prompt", **payload):
 
 
 def tool_result(tool):
-    failed = scenario == f"failed-{tool}" or (scenario == "unrelated-tool" and tool == "read_file")
-    status = "error" if failed else "success"
     permission = {"permission_request_ids": [permission_ids[tool]]} if tool in permission_ids else {}
-    event("tool_result", tool=tool, call_id=f"call-{tool}", status=status, **permission)
-    if scenario == "unrelated-tool" and tool == "read_file":
-        event("tool_result", request_id="other-prompt", tool=tool, call_id=f"call-{tool}", status="success")
+    event("tool_result", tool=tool, call_id=f"call-{tool}", status="success", **permission)
 
 
 def validation():
-    # The sibling ok and unrelated successful responses must not hide a bad result.ok.
-    validation_session = "unrelated-session" if scenario == "unrelated-validation" else session_id
-    ok = scenario != "failed-validation"
-    response("validate-after", {"session_id": validation_session, "session_path": str(session), "ok": ok},
-             **({} if ok else {"ok": True}))
+    response("validate-after", {"session_id": session_id, "session_path": str(session), "ok": True})
 
 
 def persist_coding_turn():
@@ -321,28 +317,19 @@ def persist_coding_turn():
     def entry(record_type, entry_id, **data):
         entries.append({"type": record_type, "id": entry_id, "data": data})
 
-    def answer():
-        entry("assistant_output_item", "answer", kind="text", assistant_turn_id="answer-turn", text=marker)
-        entry("assistant_turn_commit", "answer-commit", assistant_turn_id="answer-turn", finish_reason="completed")
-
     for tool in tools:
         turn = f"turn-{tool}"
         entry("assistant_output_item", f"entry-{tool}", kind="function_call", assistant_turn_id=turn,
               call_id=f"call-{tool}", name=tool)
-        if tool == "apply_patch" and scenario == "marker-on-tool-turn":
-            entry("assistant_output_item", "tool-answer", kind="text", assistant_turn_id=turn, text=marker)
         entry("assistant_turn_commit", f"commit-{tool}", assistant_turn_id=turn, finish_reason="tool_calls")
         if tool in permission_ids:
-            permission_id = "permreq_earlier_edit" if tool == "apply_patch" and scenario == "unrelated-edit-approval" else permission_ids[tool]
             entry("permission_decision", f"approve-{tool}", tool_name=tool, operation="skill" if tool == "skill" else "edit",
-                  permission_request_id=permission_id, resolution="allow")
-        if tool == "apply_patch" and scenario == "marker-before-edit-result":
-            answer()
+                  permission_request_id=permission_ids[tool], resolution="allow")
         bound_tool = "read_file" if scenario == "unbound-session-edit" and tool == "apply_patch" else tool
         entry("tool_result", f"result-{tool}", call_id=f"call-{tool}", name=tool, success=True,
               assistant_output_entry_id=f"entry-{bound_tool}")
-    if scenario not in ("marker-on-tool-turn", "marker-before-edit-result"):
-        answer()
+    entry("assistant_output_item", "answer", kind="text", assistant_turn_id="answer-turn", text=marker)
+    entry("assistant_turn_commit", "answer-commit", assistant_turn_id="answer-turn", finish_reason="completed")
     session.write_text("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in entries), encoding="utf-8")
 
 
@@ -355,9 +342,8 @@ def finish_prompt():
         persist_coding_turn()
     if scenario == "early-validation":
         validation()
-    final = {"marker-in-messages": "I read the file.", "other-response": "No marker here.",
-             "extra-answer-text": marker + "\n"}.get(scenario, marker)
-    if scenario in ("other-response", "extra-answer-text"):
+    final = {"marker-in-messages": "I read the file.", "extra-answer-text": marker + "\n"}.get(scenario, marker)
+    if scenario == "extra-answer-text":
         response("other-prompt", {"session_id": session_id, "final_text": marker})
     response("prompt", {"session_id": session_id, "final_text": final})
 
@@ -381,8 +367,7 @@ for raw_line in sys.stdin:
     elif request["type"] == "permission_reply":
         assert (request["request_id"], request["correlation_id"], request["decision"]) == ("fake-skill", "prompt", "allow")
         finish_prompt()
-        event("permission_replied", resolver_request_id="fake-other" if scenario == "unrelated-approval" else "fake-skill",
-              decision="allow")
+        event("permission_replied", resolver_request_id="fake-skill", decision="allow")
         response(request_id, {})
     elif request_id == "validate-after":
         if scenario != "early-validation":
@@ -441,9 +426,60 @@ def assert_invalid_evidence_is_rejected(source, fake_ava, root, launcher):
         assert executed.is_file() and not list(parent.iterdir()), scenario
 
 
-def assert_checker_rejects_transcript_mutations(source, fake_ava, root):
-    # Replay scripted RPC inputs just to materialize the same JSONL fixtures
-    # used by the launchers. The checker needs neither polling nor a FIFO.
+def mutate_rpc(scenario, transcript, validation):
+    if scenario == "other-response":
+        index, prompt = next((i, record) for i, record in enumerate(transcript) if record.get("id") == "prompt")
+        transcript.insert(index, dict(prompt, id="other-prompt", result=dict(prompt["result"])))
+        prompt["result"]["final_text"] = "No marker here."
+    elif scenario in ("unrelated-tool", "failed-skill", "failed-read_file", "failed-apply_patch"):
+        tool = "read_file" if scenario == "unrelated-tool" else scenario.removeprefix("failed-")
+        index, result = next(
+            (i, record) for i, record in enumerate(transcript)
+            if record["type"] == "tool_result" and record["tool"] == tool
+        )
+        if scenario == "unrelated-tool":
+            transcript.insert(index + 1, dict(result, request_id="other-prompt", correlation_id="other-prompt",
+                                               payload=dict(result["payload"])))
+        result["status"] = result["payload"]["status"] = "error"
+    elif scenario == "unrelated-validation":
+        validation["result"]["session_id"] = "unrelated-session"
+    elif scenario == "failed-validation":
+        # A sibling ok must not hide a bad result.ok.
+        validation["result"]["ok"] = False
+        validation["ok"] = True
+    elif scenario == "unrelated-approval":
+        reply = next(record for record in transcript if record["type"] == "permission_replied")
+        reply["payload"]["resolver_request_id"] = "fake-other"
+
+
+def mutate_session(scenario, session):
+    if scenario == "unrelated-edit-approval":
+        approval = next(entry for entry in session if entry["id"] == "approve-apply_patch")
+        approval["data"]["permission_request_id"] = "permreq_earlier_edit"
+    elif scenario in ("marker-on-tool-turn", "marker-before-edit-result"):
+        answer = next(entry for entry in session if entry["id"] == "answer")
+        commit = next(entry for entry in session if entry["id"] == "answer-commit")
+        session.remove(answer)
+        session.remove(commit)
+        if scenario == "marker-on-tool-turn":
+            answer["id"] = "tool-answer"
+            answer["data"]["assistant_turn_id"] = "turn-apply_patch"
+            index = next(i for i, entry in enumerate(session) if entry["id"] == "commit-apply_patch")
+            session.insert(index, answer)
+        else:
+            index = next(i for i, entry in enumerate(session) if entry["id"] == "result-apply_patch")
+            session[index:index] = (answer, commit)
+
+
+def write_jsonl(path, records):
+    with path.open("w", encoding="utf-8") as output:
+        for record in records:
+            output.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def assert_checker_rejects_transcript_mutations(source, root, evidence_roots):
+    # Reuse both launchers' real retained transcripts as positive controls.
+    # Mutate private copies and call the same checker the wrappers execute.
     cases = {
         "model": (
             ("other-response", 2, MARKER_DIAGNOSTIC),
@@ -461,49 +497,43 @@ def assert_checker_rejects_transcript_mutations(source, fake_ava, root):
             ("marker-before-edit-result", 1, SESSION_MARKER_DIAGNOSTIC),
         ),
     }
-    checker = source / "scripts/live-dogfood-evidence.py"
+    spec = importlib.util.spec_from_file_location("ava_live_dogfood_evidence", source / "scripts/live-dogfood-evidence.py")
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
     for mode, mutations in cases.items():
         coding = mode == "coding"
         marker = "AVA_LIVE_CODING_DONE_4172" if coding else "ava-live-dogfood-marker"
-        requests = [{"id": "prompt", "type": "prompt"}]
+        evidence_root = evidence_roots[mode]
+        rpc_lines = (evidence_root / "rpc-output.jsonl").read_text(encoding="utf-8").splitlines()
         if coding:
-            requests.append({
-                "id": "reply-fake-skill", "type": "permission_reply",
-                "request_id": "fake-skill", "correlation_id": "prompt", "decision": "allow",
-            })
-        requests.extend({"id": f"{name}-after", "type": method} for name, method in (
-            ("stats", "get_session_stats"), ("validate", "validate_session"), ("messages", "get_messages"),
-        ))
-        rpc_input = "".join(json.dumps(request) + "\n" for request in requests)
+            session_lines = (evidence_root / "state/ava/sessions/fake/session.jsonl").read_text(encoding="utf-8").splitlines()
 
         for scenario, status, diagnostic in mutations:
             case = make_private_dir(root / f"checker-{mode}-{scenario}")
-            workspace = make_private_dir(case / "workspace")
+            transcript = [json.loads(line) for line in rpc_lines]
+            validation = next(record for record in transcript if record.get("id") == "validate-after")
+            mutate_rpc(scenario, transcript, validation)
+            sessions_dir = None
             if coding:
-                make_private_dir(workspace / "src")
-                (workspace / "src/task.txt").write_text("status: TODO\n", encoding="utf-8")
-            executed = case / "executed"
-            env = clean_environment(case / "home", case / "tmp", fake_ava, executed)
-            env["FAKE_AVA_TRANSCRIPT"] = scenario
+                sessions_dir = make_private_dir(case / "sessions")
+                session_path = sessions_dir / "session.jsonl"
+                session = [json.loads(line) for line in session_lines]
+                mutate_session(scenario, session)
+                write_jsonl(session_path, session)
+                validation["result"]["session_path"] = str(session_path)
             rpc_output = case / "rpc-output.jsonl"
-            with rpc_output.open("wb") as transcript:
-                fixture = run_owned(
-                    [str(fake_ava)], input=rpc_input, text=True, cwd=workspace, env=env,
-                    stdout=transcript, stderr=subprocess.PIPE, timeout=test_timeout(5),
-                )
-            assert fixture.returncode == 0 and executed.is_file(), (scenario, fixture.stderr)
-            command = [sys.executable, str(checker), "check", mode, str(rpc_output), marker]
-            if coding:
-                command.append(str(Path(env["XDG_STATE_HOME"]) / "ava/sessions"))
-            result = subprocess.run(
-                command, cwd=workspace, env=env, text=True, capture_output=True, timeout=test_timeout(5),
-            )
-            output = (scenario, result.stdout, result.stderr)
-            assert result.returncode == status, output
-            assert result.stdout.splitlines() == [
-                f"classification={EVIDENCE_CLASSIFICATIONS[status]}", diagnostic,
-            ], output
-            assert not result.stderr, output
+            write_jsonl(rpc_output, transcript)
+
+            arguments = [spec.origin, "check", mode, str(rpc_output), marker]
+            if sessions_dir is not None:
+                arguments.append(str(sessions_dir))
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(sys, "argv", arguments), redirect_stdout(stdout), redirect_stderr(stderr):
+                result = checker.main()
+            output = (scenario, stdout.getvalue(), stderr.getvalue())
+            assert result == status, output
+            assert output[1] == f"classification={EVIDENCE_CLASSIFICATIONS[status]}\n{diagnostic}\n", output
+            assert not output[2], output
 
 
 def assert_setup_failure_stops_execution(source, fake_ava, root, launcher):
@@ -590,18 +620,18 @@ def assert_launcher_checks(source, root):
     create_fake_ava(fake_ava)
 
     def check_launcher(launcher):
-        assert_success_and_parent_survival(source, fake_ava, root, launcher)
+        evidence_root = assert_success_and_parent_survival(source, fake_ava, root, launcher)
         assert_rejections_precede_execution(source, fake_ava, root, launcher)
         assert_setup_failure_stops_execution(source, fake_ava, root, launcher)
         assert_invalid_evidence_is_rejected(source, fake_ava, root, launcher)
+        return evidence_root
 
     # Each launcher owns separate case directories. Keep the same two-launch
     # bound as the matrix and join both before starting it.
     with ThreadPoolExecutor(max_workers=2) as pool:
-        checks = [pool.submit(check_launcher, launcher) for launcher in LAUNCHERS]
-        for check in checks:
-            check.result()
-    assert_checker_rejects_transcript_mutations(source, fake_ava, root)
+        checks = {launcher[0]: pool.submit(check_launcher, launcher) for launcher in LAUNCHERS}
+        evidence_roots = {name: check.result() for name, check in checks.items()}
+    assert_checker_rejects_transcript_mutations(source, root, evidence_roots)
     assert_parallel_matrix_integration(source, fake_ava, root)
     shutil.rmtree(root / "matrix", ignore_errors=False)
 

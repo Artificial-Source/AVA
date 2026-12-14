@@ -2,8 +2,9 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-readonly SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-readonly SOURCE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+script_directory=$(dirname -- "${BASH_SOURCE[0]}")
+readonly SCRIPT_PATH="$(cd -- "$script_directory" && pwd)/${BASH_SOURCE[0]##*/}"
+readonly SOURCE_ROOT="$(cd -- "$script_directory/.." && pwd)"
 # Shared standard-library fake-provider owner; the script only ever drives its
 # broker protocol, so provider process-group cleanup stays in exactly one place.
 readonly FAKE_PROVIDER_PY="$SOURCE_ROOT/tests/fake_provider.py"
@@ -74,15 +75,18 @@ require_absolute_dir() {
 }
 
 require_absolute_executable() {
-  local value=$1 label=$2 directory normalized
+  local -n executable=$1
+  local value=$executable label=$2 directory normalized
   [[ $value == /* ]] || die "$label must be an explicit absolute path: $value"
   [[ -f $value && -x $value ]] || die "$label is not an executable file: $value"
-  directory=$(cd -- "$(dirname -- "$value")" && pwd)
-  normalized="$directory/$(basename -- "$value")"
+  directory=${value%/*}
+  # End with a slash so command substitution cannot strip a directory newline.
+  directory=$(cd -- "${directory:-/}" && printf '%s/' "$PWD")
+  normalized="$directory${value##*/}"
   [[ -f $normalized && -x $normalized ]] || die "$label did not resolve to an executable file: $value"
-  # Preserve the explicitly supplied final symlink. Some launchers, including
-  # Zed's CLI shim, use argv[0] to locate and invoke the real GUI binary.
-  printf '%s\n' "$normalized"
+  # Assign directly to preserve trailing newlines and the explicitly supplied
+  # final symlink; Zed's CLI shim uses argv[0] to locate the real GUI binary.
+  executable=$normalized
 }
 
 run_ctest_gate() {
@@ -1008,9 +1012,9 @@ zed_run() {
     print_zed_reproduction "$ava" "$fake_provider" "$zed"
     die "zed run requires explicit absolute AVA, fake-provider, and Zed paths"
   fi
-  ava=$(require_absolute_executable "$ava" "AVA path")
-  fake_provider=$(require_absolute_executable "$fake_provider" "fake-provider path")
-  zed=$(require_absolute_executable "$zed" "Zed path")
+  require_absolute_executable ava "AVA path"
+  require_absolute_executable fake_provider "fake-provider path"
+  require_absolute_executable zed "Zed path"
   case $display_kind in
     x11)
       [[ -n $display && $display != *[[:space:]]* && ${#display} -le 128 ]] || die "--display must declare one bounded dedicated X11 display value"
