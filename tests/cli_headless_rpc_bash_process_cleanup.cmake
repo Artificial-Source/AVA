@@ -6,32 +6,12 @@ if(NOT DEFINED AVA_FAKE_PROVIDER_EXE)
   message(FATAL_ERROR "AVA_FAKE_PROVIDER_EXE is required")
 endif()
 
-# Timeouts for this driver. Honors AVA_DEBUG_NO_TIMEOUT at runtime (this
-# script runs via `cmake -P`, so $ENV{...} is live) so a hung driver is not
-# killed -- and does not kill its `ava` subprocess via the driver's EXIT
-# trap -- before a debugger can be attached. Each AVA_TIMEOUT_<n> /
-# AVA_POLL_<n> defaults to its authored value; setting AVA_DEBUG_NO_TIMEOUT
-# stretches all of them to one hour (or AVA_DEBUG_NO_TIMEOUT_SECONDS). Poll
-# caps are scaled at 20 iterations/second to match the sleep 0.05 loops.
-set(AVA_TIMEOUT_60 60)
-set(AVA_POLL_100 100)
-set(AVA_POLL_200 200)
-if(DEFINED ENV{AVA_DEBUG_NO_TIMEOUT})
-  set(AVA_DEBUG_SECONDS 3600)
-  if(DEFINED ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS} AND "$ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS}" MATCHES "^[1-9][0-9]*$")
-    set(AVA_DEBUG_SECONDS "$ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS}")
-  endif()
-  set(AVA_TIMEOUT_60 "${AVA_DEBUG_SECONDS}")
-  math(EXPR AVA_POLL_100 "${AVA_DEBUG_SECONDS} * 20")
-  math(EXPR AVA_POLL_200 "${AVA_DEBUG_SECONDS} * 20")
-endif()
-
 # Command discovery seals the full ancestor chain of HOME. A root inside the
 # build tree becomes stale when parallel CTest cases create sibling artifacts.
 # mktemp atomically creates a private root under /tmp's sticky namespace; do
 # not accept a supplied build-tree root or reuse a predictable /tmp path.
 include("${CMAKE_CURRENT_LIST_DIR}/cli_test_common.cmake")
-ava_cli_timeouts(60)
+ava_cli_timeouts(10 60)
 ava_cli_provider_paths()
 
 execute_process(COMMAND mktemp -d /tmp/ava-cli-bash-cleanup.XXXXXXXX
@@ -60,7 +40,7 @@ set(DRIVER_FILE "${TEST_ROOT}/driver.sh")
 file(MAKE_DIRECTORY "${WORKSPACE}" "${HOME_DIR}" "${CONFIG_DIR}/ava" "${STATE_DIR}/ava/sessions" "${DATA_DIR}")
 ava_cli_isolated_env(AVA_CLI_ENV "${TEST_ROOT}")
 ava_cli_shell_env(AVA_CLI_ENV_SHELL ${AVA_CLI_ENV})
-ava_cli_driver_support(AVA_CLI_DRIVER_SUPPORT "${TEST_ROOT}")
+ava_cli_driver_support(AVA_CLI_DRIVER_SUPPORT "${TEST_ROOT}" "${RPC_ERR}")
 # Command planning protects AVA config/session authority roots as well as the
 # workspace; keep this process-cleanup fixture's XDG layout owner-private.
 file(CHMOD "${TEST_ROOT}" "${WORKSPACE}" "${HOME_DIR}" "${CONFIG_DIR}" "${CONFIG_DIR}/ava" "${STATE_DIR}" "${STATE_DIR}/ava" "${STATE_DIR}/ava/sessions" "${DATA_DIR}"
@@ -90,34 +70,13 @@ file(WRITE "${DRIVER_FILE}"
 "ava_pid=$!\n"
 "exec 3>\"${RPC_IN}\"\n"
 "printf '%s\\n' '{\"id\":\"prompt\",\"type\":\"prompt\",\"protocol_version\":1,\"message\":\"run timed shell tree\"}' >&3\n"
-"resolver_id=\n"
-"i=0\n"
-"while [ -z \"$resolver_id\" ]; do\n"
-"  if [ -s \"${RPC_OUT}\" ]; then\n"
-"    resolver_id=$(sed -n 's/.*\"resolver_request_id\":\"\\([^\"]*\\)\".*/\\1/p' \"${RPC_OUT}\" | head -n 1)\n"
-"  fi\n"
-"  if [ -n \"$resolver_id\" ]; then break; fi\n"
-"  if ! kill -0 \"$ava_pid\" 2>/dev/null; then\n"
-"    echo \"ava exited before bash permission request\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  i=$((i + 1))\n"
-"  if [ \"$i\" -gt ${AVA_POLL_200} ]; then\n"
-"    echo \"timed out waiting for bash permission request\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  sleep 0.05\n"
-"done\n"
+"resolver_id=$(ava_rpc_wait wait-rpc-string \"${RPC_OUT}\" 10 permission_requested prompt payload.resolver_request_id) || exit 1\n"
 "trusted_home=\"${HOME_DIR}\"\n"
 "if [ -z \"$trusted_home\" ] || [ ! -d \"$trusted_home\" ]; then echo \"failed to resolve trusted account home fixture\" >&2; exit 1; fi\n"
 "home_churn=\"$trusted_home/.ava-rpc-command-freshness-$$\"\n"
 "if ! mkdir \"$home_churn\" || ! rmdir \"$home_churn\"; then echo \"failed to churn trusted-home entry fixture\" >&2; exit 1; fi\n"
 "home_churn=\n"
-"printf '%s\\n' \"{\\\"id\\\":\\\"reply\\\",\\\"type\\\":\\\"permission_reply\\\",\\\"request_id\\\":\\\"$resolver_id\\\",\\\"correlation_id\\\":\\\"prompt\\\",\\\"decision\\\":\\\"allow\\\"}\" >&3\n"
+"printf '%s\\n' \"{\\\"id\\\":\\\"reply\\\",\\\"type\\\":\\\"permission_reply\\\",\\\"request_id\\\":$resolver_id,\\\"correlation_id\\\":\\\"prompt\\\",\\\"decision\\\":\\\"allow\\\"}\" >&3\n"
 "i=0\n"
 "while [ ! -s \"${PGID_FILE}\" ]; do\n"
 "  if ! kill -0 \"$ava_pid\" 2>/dev/null; then\n"
@@ -127,7 +86,7 @@ file(WRITE "${DRIVER_FILE}"
 "    exit 1\n"
 "  fi\n"
 "  i=$((i + 1))\n"
-"  if [ \"$i\" -gt ${AVA_POLL_200} ]; then\n"
+"  if [ \"$i\" -gt ${AVA_POLL_10} ]; then\n"
 "    echo \"timed out waiting for bash process-group fixture\" >&2\n"
 "    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
 "    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
@@ -138,40 +97,17 @@ file(WRITE "${DRIVER_FILE}"
 "shell_pgid=$(cat \"${PGID_FILE}\")\n"
 "case \"$shell_pgid\" in ''|*[!0-9]*) echo \"bash process-group fixture is not a valid PID\" >&2; exit 1;; esac\n"
 "if [ \"$shell_pgid\" -le 1 ]; then echo \"bash process-group fixture is not a valid positive process group\" >&2; exit 1; fi\n"
-"i=0\n"
-"while ! grep -q '\"id\":\"prompt\".*\"type\":\"response\".*\"success\":true' \"${RPC_OUT}\" 2>/dev/null; do\n"
-"  if ! kill -0 \"$ava_pid\" 2>/dev/null; then\n"
-"    echo \"ava exited before bash cleanup prompt completed\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  i=$((i + 1))\n"
-"  if [ \"$i\" -gt ${AVA_POLL_200} ]; then\n"
-"    echo \"timed out waiting for bash cleanup prompt completion\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  sleep 0.05\n"
-"done\n"
-"ava_wait_response \"${RPC_OUT}\" \"prompt\" 60 || exit 1\n"
+"ava_wait_responses \"${RPC_OUT}\" 10 prompt || exit 1\n"
 "exec 3>&-\n"
 "wait \"$ava_pid\"\n"
 "ava_status=$?\n"
 "ava_stop_child \"$ava_pid\"\n"
 "ava_pid=\n"
-"i=0\n"
-"while ava_group_live \"$shell_pgid\"; do\n"
-"  i=$((i + 1))\n"
-"  if [ \"$i\" -gt ${AVA_POLL_100} ]; then\n"
-"    echo \"timed-out bash process group $shell_pgid still has executable members after cleanup\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  sleep 0.05\n"
-"done\n"
+"if ! ava_wait_group_absent \"$shell_pgid\" 5; then\n"
+"  cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
+"  cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
+"  exit 1\n"
+"fi\n"
 "if [ -e \"${MARKER_FILE}\" ]; then\n"
 "  echo \"timed-out bash child process survived and wrote ${MARKER_FILE}\" >&2\n"
 "  cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"

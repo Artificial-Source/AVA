@@ -10,24 +10,6 @@ if(NOT DEFINED AVA_CLI_TEST_ROOT)
   message(FATAL_ERROR "AVA_CLI_TEST_ROOT is required")
 endif()
 
-# Timeouts for this driver. Honors AVA_DEBUG_NO_TIMEOUT at runtime (this
-# script runs via `cmake -P`, so $ENV{...} is live) so a hung driver is not
-# killed -- and does not kill its `ava` subprocess via the driver's EXIT
-# trap -- before a debugger can be attached. Each AVA_TIMEOUT_<n> /
-# AVA_POLL_<n> defaults to its authored value; setting AVA_DEBUG_NO_TIMEOUT
-# stretches all of them to one hour (or AVA_DEBUG_NO_TIMEOUT_SECONDS). Poll
-# caps are scaled at 20 iterations/second to match the sleep 0.05 loops.
-set(AVA_TIMEOUT_30 30)
-set(AVA_POLL_200 200)
-if(DEFINED ENV{AVA_DEBUG_NO_TIMEOUT})
-  set(AVA_DEBUG_SECONDS 3600)
-  if(DEFINED ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS} AND "$ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS}" MATCHES "^[1-9][0-9]*$")
-    set(AVA_DEBUG_SECONDS "$ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS}")
-  endif()
-  set(AVA_TIMEOUT_30 "${AVA_DEBUG_SECONDS}")
-  math(EXPR AVA_POLL_200 "${AVA_DEBUG_SECONDS} * 20")
-endif()
-
 include("${CMAKE_CURRENT_LIST_DIR}/cli_test_common.cmake")
 ava_cli_timeouts(30)
 ava_cli_provider_paths()
@@ -52,7 +34,7 @@ file(REMOVE_RECURSE "${TEST_ROOT}")
 file(MAKE_DIRECTORY "${WORKSPACE}" "${HOME_DIR}" "${CONFIG_DIR}/ava" "${STATE_DIR}" "${DATA_DIR}")
 ava_cli_isolated_env(AVA_CLI_ENV "${TEST_ROOT}")
 ava_cli_shell_env(AVA_CLI_ENV_SHELL ${AVA_CLI_ENV})
-ava_cli_driver_support(AVA_CLI_DRIVER_SUPPORT "${TEST_ROOT}")
+ava_cli_driver_support(AVA_CLI_DRIVER_SUPPORT "${TEST_ROOT}" "${RPC_ERR}")
 file(CHMOD "${CONFIG_DIR}/ava" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 file(WRITE "${CONFIG_DIR}/ava/models.json"
      "{\"default_provider\":\"moonshot\",\"default_model\":\"ava-headless-fake\","
@@ -77,49 +59,11 @@ file(WRITE "${DRIVER_FILE}"
 "ava_pid=$!\n"
 "exec 3>\"${RPC_IN}\"\n"
 "printf '%s\\n' '{\"id\":\"prompt\",\"type\":\"prompt\",\"protocol_version\":1,\"message\":\"write outside with reply\"}' >&3\n"
-"resolver_id=\n"
-"i=0\n"
-"while [ -z \"$resolver_id\" ]; do\n"
-"  if [ -s \"${RPC_OUT}\" ]; then\n"
-"    resolver_id=$(sed -n 's/.*\"resolver_request_id\":\"\\([^\"]*\\)\".*/\\1/p' \"${RPC_OUT}\" | head -n 1)\n"
-"  fi\n"
-"  if [ -n \"$resolver_id\" ]; then break; fi\n"
-"  if ! kill -0 \"$ava_pid\" 2>/dev/null; then\n"
-"    echo \"ava exited before permission request\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  i=$((i + 1))\n"
-"  if [ \"$i\" -gt ${AVA_POLL_200} ]; then\n"
-"    echo \"timed out waiting for permission request\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  sleep 0.05\n"
-"done\n"
-"printf '%s\\n' \"{\\\"id\\\":\\\"reply\\\",\\\"type\\\":\\\"permission_reply\\\",\\\"request_id\\\":\\\"$resolver_id\\\",\\\"correlation_id\\\":\\\"prompt\\\",\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"not approved by headless client\\\"}\" >&3\n"
-"i=0\n"
-"while ! grep -q '\"id\":\"prompt\".*\"type\":\"response\".*\"success\":true' \"${RPC_OUT}\" 2>/dev/null; do\n"
-"  if ! kill -0 \"$ava_pid\" 2>/dev/null; then\n"
-"    echo \"ava exited before permission-deny prompt completed\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  i=$((i + 1))\n"
-"  if [ \"$i\" -gt ${AVA_POLL_200} ]; then\n"
-"    echo \"timed out waiting for permission-deny prompt completion\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  sleep 0.05\n"
-"done\n"
+"resolver_id=$(ava_rpc_wait wait-rpc-string \"${RPC_OUT}\" 10 permission_requested prompt payload.resolver_request_id) || exit 1\n"
+"printf '%s\\n' \"{\\\"id\\\":\\\"reply\\\",\\\"type\\\":\\\"permission_reply\\\",\\\"request_id\\\":$resolver_id,\\\"correlation_id\\\":\\\"prompt\\\",\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"not approved by headless client\\\"}\" >&3\n"
+"ava_wait_responses \"${RPC_OUT}\" 10 prompt || exit 1\n"
 "printf '%s\\n' '{\"id\":\"messages-after\",\"type\":\"get_messages\"}' >&3\n"
-"ava_wait_response \"${RPC_OUT}\" \"prompt\" 30 || exit 1\n"
-"ava_wait_response \"${RPC_OUT}\" \"messages-after\" 30 || exit 1\n"
+"ava_wait_responses \"${RPC_OUT}\" 30 messages-after || exit 1\n"
 "exec 3>&-\n"
 "wait \"$ava_pid\"\n"
 "ava_status=$?\n"

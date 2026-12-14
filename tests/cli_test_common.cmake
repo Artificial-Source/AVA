@@ -98,12 +98,10 @@ function(_ava_rpc_take_line OUT REST JSONL)
   set(${REST} "${REMAINING}" PARENT_SCOPE)
 endfunction()
 
-# ava_rpc_response_line(OUT JSONL ID) selects exactly one top-level response with
-# string id ID. Missing/duplicate matches and malformed nonempty records fail with
-# the entire output attached; events and nested ids cannot satisfy the match.
-function(ava_rpc_response_line OUT JSONL ID)
+# Index immutable transcripts in this cmake -P process. Different sessions
+# can reuse request IDs, so scope each response by the transcript content.
+function(_ava_rpc_index JSONL TRANSCRIPT)
   set(REMAINING "${JSONL}")
-  set(FOUND FALSE)
   while(NOT REMAINING STREQUAL "")
     _ava_rpc_take_line(LINE REMAINING "${REMAINING}")
     string(STRIP "${LINE}" LINE)
@@ -123,16 +121,37 @@ function(ava_rpc_response_line OUT JSONL ID)
       continue()
     endif()
     string(JSON LINE_ID GET "${LINE}" id)
-    if(LINE_ID STREQUAL "${ID}")
-      if(FOUND)
-        message(FATAL_ERROR "RPC request '${ID}' has duplicate terminal responses\nstdout:\n${JSONL}")
-      endif()
-      set(FOUND TRUE)
-      set(RESPONSE "${LINE}")
+    string(SHA256 REQUEST "${LINE_ID}")
+    set(KEY "${TRANSCRIPT}_${REQUEST}")
+    get_property(FOUND GLOBAL PROPERTY "${KEY}" SET)
+    if(FOUND)
+      set_property(GLOBAL PROPERTY "${KEY}" DUPLICATE)
+    else()
+      set_property(GLOBAL PROPERTY "${KEY}" "${LINE}")
     endif()
   endwhile()
+  set_property(GLOBAL PROPERTY "${TRANSCRIPT}" TRUE)
+endfunction()
+
+# ava_rpc_response_line(OUT JSONL ID) selects exactly one top-level response with
+# string id ID. Missing/duplicate matches and malformed nonempty records fail with
+# the entire output attached; events and nested ids cannot satisfy the match.
+function(ava_rpc_response_line OUT JSONL ID)
+  string(SHA256 TRANSCRIPT "${JSONL}")
+  set(TRANSCRIPT "AVA_RPC_${TRANSCRIPT}")
+  get_property(INDEXED GLOBAL PROPERTY "${TRANSCRIPT}" SET)
+  if(NOT INDEXED)
+    _ava_rpc_index("${JSONL}" "${TRANSCRIPT}")
+  endif()
+  string(SHA256 REQUEST "${ID}")
+  set(KEY "${TRANSCRIPT}_${REQUEST}")
+  get_property(FOUND GLOBAL PROPERTY "${KEY}" SET)
   if(NOT FOUND)
     message(FATAL_ERROR "RPC request '${ID}' has no terminal response\nstdout:\n${JSONL}")
+  endif()
+  get_property(RESPONSE GLOBAL PROPERTY "${KEY}")
+  if(RESPONSE STREQUAL "DUPLICATE")
+    message(FATAL_ERROR "RPC request '${ID}' has duplicate terminal responses\nstdout:\n${JSONL}")
   endif()
   set(${OUT} "${RESPONSE}" PARENT_SCOPE)
 endfunction()
@@ -345,7 +364,7 @@ function(ava_cli_driver_support OUT ROOT)
   file(WRITE "${SUPPORT}"
     "ava_stop_child() {\n"
     "  [ -n \"$1\" ] || return 0\n"
-    "  \"${AVA_CLI_PYTHON}\" \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cli_test_support.py\" terminate-group \"$1\" || return 1\n"
+    "  \"${AVA_CLI_PYTHON}\" -S \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cli_test_support.py\" terminate-group \"$1\" || return 1\n"
     "  wait \"$1\" 2>/dev/null || true\n"
     "}\n"
     "ava_run() {\n"
@@ -357,16 +376,16 @@ function(ava_cli_driver_support OUT ROOT)
     "  ava_pid=\n"
     "  return \"$ava_status\"\n"
     "}\n"
-    "ava_group_live() {\n"
-    "  \"${AVA_CLI_PYTHON}\" \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cli_test_support.py\" group-live \"$1\"\n"
-    "  group_status=$?\n"
-    "  case \"$group_status\" in 0|1) return \"$group_status\";; *) echo 'process-group liveness fixture failed' >&2; exit 1;; esac\n"
+    "ava_wait_group_absent() {\n"
+    "  \"${AVA_CLI_PYTHON}\" -S \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cli_test_support.py\" wait-group-absent \"$@\"\n"
+    "}\n"
+    "ava_rpc_wait() {\n"
+    "  rpc_operation=$1\n"
+    "  shift\n"
+    "  \"${AVA_CLI_PYTHON}\" -S \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cli_test_support.py\" \"$rpc_operation\"${RPC_WAIT_CHILD_ARGS} \"$@\"\n"
     "}\n"
     "ava_wait_responses() {\n"
-    "  \"${AVA_CLI_PYTHON}\" \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cli_test_support.py\" wait-responses${RPC_WAIT_CHILD_ARGS} \"$@\"\n"
-    "}\n"
-    "ava_wait_response() {\n"
-    "  ava_wait_responses \"$1\" \"$3\" \"$2\"\n"
+    "  ava_rpc_wait wait-responses \"$@\"\n"
     "}\n"
     "ava_cleanup() {\n"
     "  cleanup_status=$?\n"
@@ -384,7 +403,7 @@ function(ava_cli_driver_support OUT ROOT)
     "trap 'exit 130' INT\n"
     "trap 'exit 143' TERM\n")
   set(${OUT} "${SUPPORT}" PARENT_SCOPE)
-  set(AVA_CLI_DRIVER_COMMAND "${AVA_CLI_PYTHON}"
+  set(AVA_CLI_DRIVER_COMMAND "${AVA_CLI_PYTHON}" -S
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cli_test_support.py" run PARENT_SCOPE)
 endfunction()
 

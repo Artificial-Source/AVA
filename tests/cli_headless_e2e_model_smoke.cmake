@@ -6,28 +6,6 @@ if(NOT DEFINED AVA_FAKE_PROVIDER_EXE)
   message(FATAL_ERROR "AVA_FAKE_PROVIDER_EXE is required")
 endif()
 
-# Timeouts for this driver. Honors AVA_DEBUG_NO_TIMEOUT at runtime (this
-# script runs via `cmake -P`, so $ENV{...} is live) so a hung driver is not
-# killed -- and does not kill its `ava` subprocess via the driver's EXIT
-# trap -- before a debugger can be attached. Each AVA_TIMEOUT_<n> /
-# AVA_POLL_<n> defaults to its authored value; setting AVA_DEBUG_NO_TIMEOUT
-# stretches all of them to one hour (or AVA_DEBUG_NO_TIMEOUT_SECONDS). Poll
-# caps are scaled at 20 iterations/second to match the sleep 0.05 loops.
-set(AVA_TIMEOUT_15 15)
-set(AVA_TIMEOUT_45 45)
-set(AVA_POLL_200 200)
-set(AVA_POLL_400 400)
-if(DEFINED ENV{AVA_DEBUG_NO_TIMEOUT})
-  set(AVA_DEBUG_SECONDS 3600)
-  if(DEFINED ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS} AND "$ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS}" MATCHES "^[1-9][0-9]*$")
-    set(AVA_DEBUG_SECONDS "$ENV{AVA_DEBUG_NO_TIMEOUT_SECONDS}")
-  endif()
-  set(AVA_TIMEOUT_15 "${AVA_DEBUG_SECONDS}")
-  set(AVA_TIMEOUT_45 "${AVA_DEBUG_SECONDS}")
-  math(EXPR AVA_POLL_200 "${AVA_DEBUG_SECONDS} * 20")
-  math(EXPR AVA_POLL_400 "${AVA_DEBUG_SECONDS} * 20")
-endif()
-
 # Command discovery seals the full ancestor chain of HOME. A root inside the
 # build tree becomes stale when parallel CTest cases create sibling artifacts.
 # mktemp atomically creates a private root under /tmp's sticky namespace; do
@@ -55,7 +33,6 @@ set(PROVIDER_ERR "${TEST_ROOT}/provider.err")
 set(RPC_IN "${TEST_ROOT}/rpc-input.fifo")
 set(RPC_OUT "${TEST_ROOT}/rpc-output.jsonl")
 set(RPC_ERR "${TEST_ROOT}/rpc-error.log")
-set(REPLIED_IDS "${TEST_ROOT}/replied-permissions.txt")
 set(REPLAY_INPUT "${TEST_ROOT}/replay-input.jsonl")
 set(DRIVER_FILE "${TEST_ROOT}/driver.sh")
 set(TARGET_FILE "${WORKSPACE}/src/todo.txt")
@@ -64,7 +41,7 @@ set(MUTATION_FILE "${TEST_ROOT}/outside-todo.txt")
 file(MAKE_DIRECTORY "${WORKSPACE}/src" "${WORKSPACE}/docs" "${HOME_DIR}" "${CONFIG_DIR}/ava" "${STATE_DIR}/ava/sessions" "${DATA_DIR}")
 ava_cli_isolated_env(AVA_CLI_ENV "${TEST_ROOT}")
 ava_cli_shell_env(AVA_CLI_ENV_SHELL ${AVA_CLI_ENV})
-ava_cli_driver_support(AVA_CLI_DRIVER_SUPPORT "${TEST_ROOT}")
+ava_cli_driver_support(AVA_CLI_DRIVER_SUPPORT "${TEST_ROOT}" "${RPC_ERR}")
 # Model command sealing treats AVA's config and current-session namespace as
 # authority roots, so this fixture must model the owner-private XDG layout.
 file(CHMOD "${TEST_ROOT}" "${WORKSPACE}" "${HOME_DIR}" "${CONFIG_DIR}" "${CONFIG_DIR}/ava" "${STATE_DIR}" "${STATE_DIR}/ava" "${STATE_DIR}/ava/sessions" "${DATA_DIR}"
@@ -89,48 +66,20 @@ file(WRITE "${DRIVER_FILE}"
 "AVA_FAKE_PROVIDER_EXE=\"${AVA_FAKE_PROVIDER_EXE}\"\n"
 ". \"${AVA_FAKE_PROVIDER_SH}\"\n"
 ". \"${AVA_CLI_DRIVER_SUPPORT}\"\n"
-"rm -f \"${RPC_IN}\" \"${RPC_OUT}\" \"${RPC_ERR}\" \"${PORT_FILE}\" \"${REQUEST_LOG}\" \"${PROVIDER_OUT}\" \"${PROVIDER_ERR}\" \"${REPLIED_IDS}\"\n"
-"touch \"${REPLIED_IDS}\"\n"
+"rm -f \"${RPC_IN}\" \"${RPC_OUT}\" \"${RPC_ERR}\" \"${PORT_FILE}\" \"${REQUEST_LOG}\" \"${PROVIDER_OUT}\" \"${PROVIDER_ERR}\"\n"
 "fake_provider_start \"${TEST_ROOT}\" provider 0 end-to-end-workflow ../outside-todo.txt || exit 1\n"
 "port=$FAKE_PROVIDER_PORT\n"
 "mkfifo \"${RPC_IN}\"\n"
 "setsid env ${AVA_CLI_ENV_SHELL} MOONSHOT_API_KEY=test-key MOONSHOT_BASE_URL=\"http://127.0.0.1:$port\" \"${AVA_EXE}\" --rpc --allow read-only < \"${RPC_IN}\" > \"${RPC_OUT}\" 2> \"${RPC_ERR}\" &\n"
 "ava_pid=$!\n"
 "exec 3>\"${RPC_IN}\"\n"
-"reply_permissions() {\n"
-"  if [ ! -s \"${RPC_OUT}\" ]; then return 0; fi\n"
-"  sed -n 's/.*\"resolver_request_id\":\"\\([^\"]*\\)\".*/\\1/p' \"${RPC_OUT}\" | while IFS= read -r resolver_id; do\n"
-"    [ -n \"$resolver_id\" ] || continue\n"
-"    if grep -qx \"$resolver_id\" \"${REPLIED_IDS}\" 2>/dev/null; then continue; fi\n"
-"    printf '%s\\n' \"{\\\"id\\\":\\\"reply-$resolver_id\\\",\\\"type\\\":\\\"permission_reply\\\",\\\"request_id\\\":\\\"$resolver_id\\\",\\\"correlation_id\\\":\\\"prompt\\\",\\\"decision\\\":\\\"allow\\\",\\\"reason\\\":\\\"approved by deterministic e2e smoke\\\"}\" >&3\n"
-"    echo \"$resolver_id\" >> \"${REPLIED_IDS}\"\n"
-"  done\n"
-"}\n"
 "printf '%s\\n' '{\"id\":\"prompt\",\"type\":\"prompt\",\"protocol_version\":1,\"message\":\"Fix the TODO and verify the build.\"}' >&3\n"
-"i=0\n"
-"while ! grep -q '\"id\":\"prompt\".*\"type\":\"response\".*\"success\":true' \"${RPC_OUT}\" 2>/dev/null; do\n"
-"  reply_permissions\n"
-"  if ! kill -0 \"$ava_pid\" 2>/dev/null; then\n"
-"    echo \"ava exited before e2e prompt completed\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  i=$((i + 1))\n"
-"  if [ \"$i\" -gt ${AVA_POLL_400} ]; then\n"
-"    echo \"timed out waiting for e2e prompt completion\" >&2\n"
-"    cat \"${RPC_OUT}\" >&2 2>/dev/null || true\n"
-"    cat \"${RPC_ERR}\" >&2 2>/dev/null || true\n"
-"    exit 1\n"
-"  fi\n"
-"  sleep 0.05\n"
-"done\n"
-"reply_permissions\n"
+"ava_rpc_wait approve-rpc-permissions \"${RPC_OUT}\" 20 prompt 'approved by deterministic e2e smoke' >&3 || exit 1\n"
 "printf '%s\\n' '{\"id\":\"stats-after\",\"type\":\"get_session_stats\"}' >&3\n"
 "printf '%s\\n' '{\"id\":\"validate-after\",\"type\":\"validate_session\"}' >&3\n"
 "printf '%s\\n' '{\"id\":\"messages-after\",\"type\":\"get_messages\"}' >&3\n"
 "printf '%s\\n' '{\"id\":\"sessions-after\",\"type\":\"list_sessions\"}' >&3\n"
-"ava_wait_responses \"${RPC_OUT}\" 45 prompt stats-after validate-after messages-after sessions-after || exit 1\n"
+"ava_wait_responses \"${RPC_OUT}\" 45 stats-after validate-after messages-after sessions-after || exit 1\n"
 "exec 3>&-\n"
 "wait \"$ava_pid\"\n"
 "ava_status=$?\n"
