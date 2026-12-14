@@ -108,6 +108,12 @@ def check_seam(text: str) -> None:
                 raise AssertionError(f"seam: unreviewed data member {name}::{member_name}")
 
 
+def matching_identifiers(text: str, names: set[str]) -> set[str]:
+    # Most files contain none of the reviewed names. Avoid collecting every
+    # word in the file, but still reject only complete C++ identifiers.
+    return {name for name in names if name in text and re.search(rf"\b{re.escape(name)}\b", text)}
+
+
 def check_tree(source: Path) -> None:
     check_seam((source / SEAM_PATH).read_text(encoding="utf-8"))
     wrappers: Counter[tuple[str, str, str]] = Counter()
@@ -115,14 +121,18 @@ def check_tree(source: Path) -> None:
     for directory in ("src/ava/tui", "src/ava/app", "src/ava/frontend", "src/ava/session", "tests"):
         for path in source_files(source / directory):
             relative = path.relative_to(source).as_posix()
-            text = without_comments(path.read_text(encoding="utf-8"))
-            identifiers = set(re.findall(r"\b\w+\b", text))
+            text = path.read_text(encoding="utf-8")
+            # These two trees have only the banned-name check. Removing comments
+            # replaces them with spaces, so it cannot introduce a missing name.
+            if directory in ("tests", "src/ava/frontend") and not any(name in text for name in BANNED_IDENTIFIERS):
+                continue
+            text = without_comments(text)
             if directory != "src/ava/session":
-                forbidden = (identifiers & BANNED_IDENTIFIERS) - BANNED_IDENTIFIER_EXEMPTIONS.get(relative, set())
+                forbidden = matching_identifiers(text, BANNED_IDENTIFIERS) - BANNED_IDENTIFIER_EXEMPTIONS.get(relative, set())
                 if forbidden:
                     raise AssertionError(f"identifiers: {relative}: forbidden {sorted(forbidden)}")
             if directory == "src/ava/tui":
-                forbidden = identifiers & TUI_BACKEND_IDENTIFIERS
+                forbidden = matching_identifiers(text, TUI_BACKEND_IDENTIFIERS)
                 if forbidden:
                     raise AssertionError(f"tui backend: {relative}: forbidden {sorted(forbidden)}")
                 if SESSION_ACCESS.search(text):

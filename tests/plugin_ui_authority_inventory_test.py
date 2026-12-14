@@ -8,15 +8,26 @@ from collections.abc import Iterator
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 
 
-FACTORY = re.compile(r"\bmake_tui_plugin_ui_invocation_capability\s*\(")
-CLAIM = re.compile(r"\bclaim_plugin_ui_invocation_capability\s*\(")
-HANDLER = re.compile(r"\bPluginUiHandler\b")
-CAPABILITY_FIELD = re.compile(r"\bplugin_ui_capability\b")
+class SourcePattern(NamedTuple):
+    literal: str
+    expression: re.Pattern[str]
+
+
+def identifier(name: str, suffix: str = r"\b") -> SourcePattern:
+    return SourcePattern(name, re.compile(rf"\b{re.escape(name)}{suffix}"))
+
+
+FACTORY = identifier("make_tui_plugin_ui_invocation_capability", r"\s*\(")
+CLAIM = identifier("claim_plugin_ui_invocation_capability", r"\s*\(")
+HANDLER = identifier("PluginUiHandler")
+CAPABILITY_FIELD = identifier("plugin_ui_capability")
 # Only the shared frontend, terminal text and exit-code contracts may cross this boundary.
-TUI_APP_INCLUDE = re.compile(
-    r'^\s*#\s*include\s*[<"]ava/app/(?!frontend/|terminal_text\.h[>"]|ExitCode\.h[>"])', re.MULTILINE
+TUI_APP_INCLUDE = SourcePattern(
+    "ava/app/",
+    re.compile(r'^\s*#\s*include\s*[<"]ava/app/(?!frontend/|terminal_text\.h[>"]|ExitCode\.h[>"])', re.MULTILINE),
 )
 
 MODULE_FILES = {
@@ -43,8 +54,11 @@ def source_files(root: Path) -> list[Path]:
     return sorted(path for path in root.rglob("*") if path.suffix in {".h", ".cpp"})
 
 
-def matches(text: str, relative: Path, pattern: re.Pattern[str]) -> Iterator[tuple[Path, int]]:
-    for match in pattern.finditer(text):
+def matches(text: str, relative: Path, pattern: SourcePattern) -> Iterator[tuple[Path, int]]:
+    # Only run the boundary and whitespace checks in files containing the literal.
+    if pattern.literal not in text:
+        return
+    for match in pattern.expression.finditer(text):
         yield relative, text.count("\n", 0, match.start()) + 1
 
 
@@ -99,7 +113,7 @@ def main() -> int:
     capability_header_path = Path("app/plugin_ui_capability.h")
     checked_sources = {expected_mint, commands_path, capability_header_path}
     checked_text: dict[Path, str] = {}
-    found: dict[re.Pattern[str], list[tuple[Path, int]]] = {
+    found: dict[SourcePattern, list[tuple[Path, int]]] = {
         pattern: [] for pattern in (FACTORY, CLAIM, HANDLER, CAPABILITY_FIELD)
     }
     tui_app_includes: list[tuple[Path, int]] = []
