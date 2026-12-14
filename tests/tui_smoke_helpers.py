@@ -169,12 +169,26 @@ def tmux(tmux_client: TmuxClient, *args: str, check: bool = True) -> subprocess.
     return tmux_client.run(list(args), check=check)
 
 
+def _trim_capture(output: str) -> str:
+    return "\n".join([line.rstrip() for line in output.splitlines()])
+
+
 def capture(tmux_client: TmuxClient, session: str) -> str:
     # An exact session target also proves liveness. A bare pane target can
     # resolve to a window of the same name after the session has exited.
-    result = tmux(tmux_client, "capture-pane", "-t", f"={session}:", "-p")
-    lines = [line.rstrip() for line in result.stdout.splitlines()]
-    return "\n".join(lines)
+    return _trim_capture(tmux(tmux_client, "capture-pane", "-t", f"={session}:", "-p").stdout)
+
+
+def capture_with_pane_format(tmux_client: TmuxClient, session: str, format_string: str) -> tuple[str, str]:
+    """Capture the pane and a one-line tmux format from the same server turn."""
+    target = f"={session}:"
+    output = tmux(
+        tmux_client, "capture-pane", "-t", target, "-p",
+        ";", "display-message", "-p", "-t", target, format_string,
+    ).stdout
+    # Keep the capture's final newline so splitlines retains blank pane rows.
+    format_start = output.rfind("\n", 0, -1) + 1
+    return _trim_capture(output[:format_start]), output[format_start:-1]
 
 
 def capture_styled(tmux_client: TmuxClient, session: str) -> str:
@@ -201,8 +215,13 @@ def save_evidence(root: pathlib.Path, name: str, screen: str) -> None:
     (evidence_dir / f"{safe_name}.txt").write_text(screen.rstrip() + "\n", encoding="utf-8")
 
 
-def pane_current_command(tmux_client: TmuxClient, session: str) -> str:
-    return tmux(tmux_client, "display-message", "-p", "-t", session, "#{pane_current_command}").stdout.strip()
+def _pane_format(tmux_client: TmuxClient, session: str, format_string: str) -> str:
+    # display-message alone can succeed with empty format fields for an
+    # unknown target. A failed has-session aborts this tmux command sequence.
+    return tmux(
+        tmux_client, "has-session", "-t", f"={session}",
+        ";", "display-message", "-p", "-t", f"={session}:", format_string,
+    ).stdout.strip()
 
 
 def _poll_until(deadline: float) -> Iterator[None]:
@@ -343,7 +362,7 @@ def assert_screen_present_for(
 
 
 def pane_cursor_position(tmux_client: TmuxClient, session: str) -> str:
-    return tmux(tmux_client, "display-message", "-p", "-t", session, "#{cursor_x},#{cursor_y}").stdout.strip()
+    return _pane_format(tmux_client, session, "#{cursor_x},#{cursor_y}")
 
 
 @timed_operation("wait", label_argument="label")
@@ -354,10 +373,10 @@ def wait_for_cursor_change(
     last = previous
     for _ in _poll_until(deadline):
         timing_poll()
-        status = tmux(tmux_client, "has-session", "-t", session, check=False)
-        if status.returncode != 0:
-            raise RuntimeError(f"tmux session exited before {label}\nlast cursor position: {last}")
-        last = pane_cursor_position(tmux_client, session)
+        try:
+            last = pane_cursor_position(tmux_client, session)
+        except RuntimeError as exc:
+            raise RuntimeError(f"tmux pane unavailable before {label}\nlast cursor position: {last}\n{exc}") from exc
         if last != previous:
             return last
     screen = capture(tmux_client, session)
@@ -373,10 +392,10 @@ def wait_for_pane_command(
     last = ""
     for _ in _poll_until(deadline):
         timing_poll()
-        status = tmux(tmux_client, "has-session", "-t", session, check=False)
-        if status.returncode != 0:
-            raise RuntimeError(f"tmux session exited before {label}\nlast pane command:\n{last}")
-        last = pane_current_command(tmux_client, session)
+        try:
+            last = _pane_format(tmux_client, session, "#{pane_current_command}")
+        except RuntimeError as exc:
+            raise RuntimeError(f"tmux pane unavailable before {label}\nlast pane command:\n{last}\n{exc}") from exc
         if compiled.search(last):
             return last
     screen = capture(tmux_client, session)
@@ -384,7 +403,7 @@ def wait_for_pane_command(
 
 
 def send_keys(tmux_client: TmuxClient, session: str, *keys: str) -> None:
-    tmux(tmux_client, "send-keys", "-t", session, *keys)
+    tmux(tmux_client, "send-keys", "-t", f"={session}:", *keys)
 
 
 def send_literal(
@@ -393,7 +412,7 @@ def send_literal(
     """Batch adjacent named keys only when no intermediate frame needs observing."""
     # Separate argv commands keep -l local to the literal, including text
     # that tmux would otherwise interpret as a key name.
-    send = ("send-keys", "-t", session)
+    send = ("send-keys", "-t", f"={session}:")
     prefix = (*send, before, ";") if before is not None else ()
     suffix = (";", *send, after) if after is not None else ()
     tmux(tmux_client, *prefix, *send, "-l", text, *suffix)

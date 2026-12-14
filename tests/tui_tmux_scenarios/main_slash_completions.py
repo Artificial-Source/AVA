@@ -13,6 +13,7 @@ from tui_smoke_helpers import (
     assert_screen_present_for,
     capture,
     capture_styled,
+    capture_with_pane_format,
     pane_cursor_position,
     save_evidence,
     send_keys,
@@ -22,6 +23,7 @@ from tui_smoke_helpers import (
     wait_for_absent,
     wait_for_cursor_change,
     wait_for_screen_change,
+    wait_for_screen_state,
 )
 from .common import _finish_main, _main_session
 
@@ -34,6 +36,28 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
         raise RuntimeError(f"paste markers leaked before paste smoke\nscreen:\n{palette}")
     if "/help" not in palette or "Show commands" not in palette:
         raise RuntimeError(f"F3 ordinary palette did not retain command and description\nscreen:\n{palette}")
+
+    def wait_for_composer(draft: str, label: str, *, main_width: int | None = None) -> str:
+        def composer_matches(screen: str) -> bool:
+            rows = screen.rsplit("\n", 2)
+            return len(rows) >= 2 and rows[-2][:main_width].rstrip() == f"│  {draft}"
+
+        return wait_for_screen_state(tmux_exe, session, composer_matches, f"{label}; expected draft {draft!r}")
+
+    def wait_for_completion(draft: str, candidate: str, label: str) -> str:
+        candidate_row = re.compile(rf"^│  [› ]+ (?:{candidate})(?:\s|$)")
+
+        def completion_matches(screen: str) -> bool:
+            rows = screen.split("\n")
+            return (
+                len(rows) >= 2 and rows[-2] == f"│  {draft}"
+                and any(candidate_row.match(row) for row in rows[:-2])
+            )
+
+        return wait_for_screen_state(
+            tmux_exe, session, completion_matches, f"{label}; expected draft {draft!r} and candidate /{candidate}/"
+        )
+
     def f3_main_width(width: int, height: int) -> int:
         if width >= 159 and height >= 16:
             return width - 39
@@ -42,14 +66,7 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     def f3_canvas_left(width: int, height: int) -> int:
         return 0 if width >= 159 and height >= 16 else (width - f3_main_width(width, height)) // 2
 
-    def assert_f3_frame(
-        screen: str, width: int, height: int, label: str, *, palette_visible: bool, cursor_column: str
-    ) -> None:
-        dimensions, _, cursor_x = tmux(
-            tmux_exe, "display-message", "-p", "-t", session, "#{pane_width},#{pane_height} #{cursor_x}"
-        ).stdout.strip().partition(" ")
-        if dimensions != f"{width},{height}":
-            raise RuntimeError(f"{label} dimensions were {dimensions}, expected {width},{height}")
+    def assert_f3_frame(screen: str, width: int, height: int, label: str, *, palette_visible: bool) -> None:
         lines = screen.splitlines()
         if len(lines) != height or any(len(line) > width for line in lines):
             raise RuntimeError(f"{label} did not have an exact {height}-row, {width}-column-bounded capture\nscreen:\n{screen}")
@@ -76,20 +93,22 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
                 raise RuntimeError(f"{label} did not keep slash palette candidates within the composer bounds\nscreen:\n{screen}")
         elif candidate_lines:
             raise RuntimeError(f"{label} retained slash palette candidates after dismissal\nscreen:\n{screen}")
-        expected_cursor_column = str(int(cursor_column) + canvas_left)
-        if cursor_x != expected_cursor_column:
-            raise RuntimeError(f"{label} did not preserve the centered composer cursor column\nscreen:\n{screen}")
 
-    def wait_for_f3_composer_reflow(width: int, height: int, label: str, *, palette_visible: bool) -> str:
+    def wait_for_f3_frame(width: int, height: int, label: str, *, palette_visible: bool = True) -> str:
         """Wait for AVA's compositor, not tmux's immediate stale resize reflow."""
         deadline = time.monotonic() + 8.0
-        last = ""
+        main_width = f3_main_width(width, height)
+        canvas_left = f3_canvas_left(width, height)
+        expected_dimensions = f"{width},{height}"
+        expected_cursor_column = str(cursor_column_before_resize + canvas_left)
+        last = dimensions = cursor_x = ""
         while time.monotonic() < deadline:
-            last = capture(tmux_exe, session)
+            last, metadata = capture_with_pane_format(
+                tmux_exe, session, "#{pane_width},#{pane_height} #{cursor_x}"
+            )
+            dimensions, _, cursor_x = metadata.partition(" ")
             lines = last.splitlines()
-            main_width = f3_main_width(width, height)
-            canvas_left = f3_canvas_left(width, height)
-            input_ready = len(lines) == height and lines[height - 2][canvas_left : canvas_left + main_width].startswith("│  /")
+            input_ready = len(lines) == height and lines[height - 2][canvas_left : canvas_left + main_width].rstrip() == "│  /"
             footer_ready = (
                 len(lines) == height
                 and lines[height - 1][canvas_left : canvas_left + main_width].startswith("│  ")
@@ -103,40 +122,37 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
             side_rail_ready = width < 159 or height < 16 or (
                 len(lines) == height and all(len(line) > main_width and line[main_width] == "│" for line in lines)
             )
-            if input_ready and footer_ready and side_rail_ready and palette_ready == palette_visible:
-                dimensions = tmux(
-                    tmux_exe, "display-message", "-p", "-t", session, "#{pane_width},#{pane_height}"
-                ).stdout.strip()
-                if dimensions == f"{width},{height}":
-                    return last
+            if (
+                dimensions == expected_dimensions and cursor_x == expected_cursor_column
+                and input_ready and footer_ready and side_rail_ready and palette_ready == palette_visible
+            ):
+                assert_f3_frame(last, width, height, label, palette_visible=palette_visible)
+                return last
             time.sleep(POLL_INTERVAL)
-        raise RuntimeError(f"timed out waiting for {label} AVA composer reflow\nlast screen:\n{last}")
+        raise RuntimeError(
+            f"timed out waiting for {label} AVA composer reflow at {width},{height} "
+            f"with cursor column {expected_cursor_column}; last dimensions: {dimensions}, "
+            f"last cursor column: {cursor_x!r}\nlast screen:\n{last}"
+        )
 
-    cursor_before_resize = pane_cursor_position(tmux_exe, session)
-    cursor_column_before_resize = cursor_before_resize.split(",", 1)[0]
+    cursor_column_before_resize = int(pane_cursor_position(tmux_exe, session).split(",", 1)[0])
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "36")
-    palette = wait_for_f3_composer_reflow(120, 36, "F3 ordinary slash palette", palette_visible=True)
-    assert_f3_frame(palette, 120, 36, "F3 ordinary slash palette", palette_visible=True, cursor_column=cursor_column_before_resize)
+    palette = wait_for_f3_frame(120, 36, "F3 ordinary slash palette")
     save_evidence(root, "frontend-f3-slash-ordinary-120x36", palette)
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "80", "-y", "24")
-    narrow_palette = wait_for_f3_composer_reflow(80, 24, "F3 narrow slash palette", palette_visible=True)
-    assert_f3_frame(narrow_palette, 80, 24, "F3 narrow slash palette", palette_visible=True, cursor_column=cursor_column_before_resize)
+    narrow_palette = wait_for_f3_frame(80, 24, "F3 narrow slash palette")
     save_evidence(root, "frontend-f3-slash-narrow-80x24", narrow_palette)
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "36")
-    palette = wait_for_f3_composer_reflow(120, 36, "F3 ordinary slash palette restore", palette_visible=True)
-    assert_f3_frame(palette, 120, 36, "F3 ordinary slash palette restore", palette_visible=True, cursor_column=cursor_column_before_resize)
+    wait_for_f3_frame(120, 36, "F3 ordinary slash palette restore")
     send_keys(tmux_exe, session, "Escape")
-    cancelled_palette = wait_for_f3_composer_reflow(120, 36, "F3 slash palette cancel/focus", palette_visible=False)
-    assert_f3_frame(cancelled_palette, 120, 36, "F3 slash palette cancel/focus", palette_visible=False, cursor_column=cursor_column_before_resize)
+    cancelled_palette = wait_for_f3_frame(120, 36, "F3 slash palette cancel/focus", palette_visible=False)
     if "Esc stop" in cancelled_palette:
         raise RuntimeError(f"F3 Escape retained an idle hint row\nscreen:\n{cancelled_palette}")
     save_evidence(root, "frontend-f3-slash-cancel-focus", cancelled_palette)
     send_literal(tmux_exe, session, "/", before="BSpace")
-    palette = wait_for_f3_composer_reflow(120, 36, "F3 ordinary slash palette reopened", palette_visible=True)
-    assert_f3_frame(palette, 120, 36, "F3 ordinary slash palette reopened", palette_visible=True, cursor_column=cursor_column_before_resize)
+    wait_for_f3_frame(120, 36, "F3 ordinary slash palette reopened")
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "158", "-y", "36")
-    wide_palette = wait_for_f3_composer_reflow(158, 36, "F3 centered wide slash palette", palette_visible=True)
-    assert_f3_frame(wide_palette, 158, 36, "F3 centered wide slash palette", palette_visible=True, cursor_column=cursor_column_before_resize)
+    wide_palette = wait_for_f3_frame(158, 36, "F3 centered wide slash palette")
     wide_lines = wide_palette.splitlines()
     if not wide_lines[34].startswith(" " * 19 + "│  /") or not wide_lines[35].startswith(" " * 19 + "│  "):
         raise RuntimeError(f"wide slash palette did not retain the exact 19-column canvas inset\nscreen:\n{wide_palette}")
@@ -155,42 +171,36 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
 
     send_literal(tmux_exe, session, "/", before="C-u")
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "159", "-y", "36")
-    palette = wait_for_f3_composer_reflow(159, 36, "wide slash palette next to the automatic side rail", palette_visible=True)
-    assert_f3_frame(
-        palette,
-        159,
-        36,
-        "wide slash palette next to the automatic side rail",
-        palette_visible=True,
-        cursor_column=cursor_column_before_resize,
-    )
+    palette = wait_for_f3_frame(159, 36, "wide slash palette next to the automatic side rail")
     side_rail_click_row = next((index + 1 for index, line in enumerate(palette.splitlines()) if "/help" in line or "Show commands" in line), None)
     if side_rail_click_row is None:
         raise RuntimeError(f"wide slash palette next to the automatic side rail did not expose a candidate row\nscreen:\n{palette}")
-    send_literal(tmux_exe, session, f"\x1b[<0;150;{side_rail_click_row}M")
-    rejected_side_rail_click = capture(tmux_exe, session)
-    if "│  /" not in rejected_side_rail_click or "│  /help" in rejected_side_rail_click:
-        raise RuntimeError(f"click in the automatic side rail selected a main-pane slash candidate\nscreen:\n{rejected_side_rail_click}")
+    # A visible byte ordered after each action proves the frame is post-input,
+    # even when the action itself must leave the draft unchanged.
+    send_literal(tmux_exe, session, f"\x1b[<0;150;{side_rail_click_row}Mz")
+    wait_for_composer("/z", "side rail click did not select a main-pane slash candidate", main_width=f3_main_width(159, 36))
+    send_keys(tmux_exe, session, "BSpace")
     tmux(tmux_exe, "resize-window", "-t", session, "-x", "120", "-y", "36")
-    wait_for_f3_composer_reflow(120, 36, "ordinary slash palette after side rail click", palette_visible=True)
+    wait_for_f3_frame(120, 36, "ordinary slash palette restored after side rail click")
 
     send_literal(tmux_exe, session, "/share", before="C-u")
-    disabled_share_palette = wait_for(tmux_exe, session, r"│  /share", "idle disabled slash draft")
+    wait_for_completion("/share", "/share", "idle disabled slash palette")
     send_keys(tmux_exe, session, "Tab")
-    disabled_share_tab = assert_screen_present_for(tmux_exe, session, r"│  /share", "idle disabled slash Tab leaves the draft visible")
-    if "│  /share" not in disabled_share_tab:
-        raise RuntimeError(f"disabled slash Tab mutated the idle draft\nscreen:\n{disabled_share_tab}")
-    send_keys(tmux_exe, session, "Enter")
-    disabled_share_enter = capture(tmux_exe, session)
-    if "│  /share" not in disabled_share_enter:
-        raise RuntimeError(f"disabled slash Enter mutated or submitted the idle draft\nscreen:\n{disabled_share_enter}")
-    disabled_share_row = next((index + 1 for index, line in enumerate(disabled_share_palette.splitlines()) if "/share" in line), None)
-    if disabled_share_row is None:
-        raise RuntimeError(f"idle disabled slash palette did not expose /share\nscreen:\n{disabled_share_palette}")
-    send_literal(tmux_exe, session, f"\x1b[<0;4;{disabled_share_row}M")
-    disabled_share_mouse = capture(tmux_exe, session)
-    if "│  /share" not in disabled_share_mouse:
-        raise RuntimeError(f"disabled slash mouse click mutated or submitted the idle draft\nscreen:\n{disabled_share_mouse}")
+    assert_screen_present_for(
+        tmux_exe, session, r"(?m)^│  /share$", "idle disabled slash Tab leaves the draft visible"
+    )
+    send_literal(tmux_exe, session, "z", before="Enter")
+    wait_for_composer("/sharez", "disabled slash Enter did not mutate or submit the idle draft")
+    send_keys(tmux_exe, session, "BSpace")
+    disabled_share_palette = wait_for_completion("/share", "/share", "disabled slash palette after Enter")
+    disabled_share_row = next(
+        index + 1 for index, line in enumerate(disabled_share_palette.splitlines())
+        if re.match(r"^│  [› ]+ /share(?:\s|$)", line)
+    )
+    send_literal(tmux_exe, session, f"\x1b[<0;4;{disabled_share_row}Mz")
+    wait_for_composer("/sharez", "disabled slash mouse click did not mutate or submit the idle draft")
+    send_keys(tmux_exe, session, "BSpace")
+    wait_for_composer("/share", "disabled slash draft restored after click")
 
     send_literal(tmux_exe, session, "/per", before="C-u")
     permissions_palette = wait_for(
@@ -204,8 +214,7 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     if "Permission rules:" not in permissions_list and "No persistent permission rules" not in permissions_list:
         raise RuntimeError(f"permission rules command did not render command output\nscreen:\n{permissions_list}")
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/rd")
+    send_literal(tmux_exe, session, "/rd", before="C-u")
     fuzzy_slash = wait_for(tmux_exe, session, r"/read", "fuzzy slash command palette")
     if "/read" not in fuzzy_slash:
         raise RuntimeError(f"fuzzy slash command palette did not show /read\nscreen:\n{fuzzy_slash}")
@@ -256,8 +265,7 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
             f"screen:\n{cursor_scoped_slash_palette}"
         )
 
-    send_keys(tmux_exe, session, "C-c")
-    send_literal(tmux_exe, session, "/read sr")
+    send_literal(tmux_exe, session, "/read sr", before="C-c")
     path_palette = wait_for(tmux_exe, session, r"src/main\.cpp|src/", "slash path completion palette")
     if "src/main.cpp" not in path_palette and "src/" not in path_palette:
         raise RuntimeError(f"slash path completion did not show workspace paths\nscreen:\n{path_palette}")
@@ -266,8 +274,7 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     save_evidence(root, "frontend-f3-slash-path-quiet", path_palette)
 
     send_literal(tmux_exe, session, "review @sr", before="C-u")
-    wait_for(tmux_exe, session, r"review @sr", "file reference completion draft")
-    reference_palette = wait_for(tmux_exe, session, r"@src/main\.cpp|@src/", "file reference completion palette")
+    reference_palette = wait_for_completion("review @sr", r"@src/main\.cpp", "file reference completion palette")
     if "@src/main.cpp" not in reference_palette and "@src/" not in reference_palette:
         raise RuntimeError(f"file reference completion did not show workspace paths\nscreen:\n{reference_palette}")
     if "[Files]" in reference_palette or "directory" in reference_palette or re.search(r"file [0-9]+ bytes", reference_palette):
@@ -293,9 +300,8 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
         raise RuntimeError(f"file reference mouse click did not update the draft\nscreen:\n{clicked_reference}")
 
     send_literal(tmux_exe, session, "include=@sr", before="C-u")
-    wait_for(tmux_exe, session, r"include=@sr", "equals-delimited file reference draft")
-    equals_reference_palette = wait_for(
-        tmux_exe, session, r"@src/main\.cpp|@src/", "equals-delimited file reference completion palette"
+    equals_reference_palette = wait_for_completion(
+        "include=@sr", r"@src/(?:main\.cpp)?", "equals-delimited file reference completion palette"
     )
     if "@src/main.cpp" not in equals_reference_palette and "@src/" not in equals_reference_palette:
         raise RuntimeError(
@@ -303,9 +309,8 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
         )
 
     send_literal(tmux_exe, session, "include='@sr", before="C-u")
-    wait_for(tmux_exe, session, r"include='@sr", "single-quote-delimited file reference draft")
-    single_quote_reference_palette = wait_for(
-        tmux_exe, session, r"@src/main\.cpp|@src/", "single-quote-delimited file reference completion palette"
+    single_quote_reference_palette = wait_for_completion(
+        "include='@sr", r"@src/(?:main\.cpp)?", "single-quote-delimited file reference completion palette"
     )
     if "@src/main.cpp" not in single_quote_reference_palette and "@src/" not in single_quote_reference_palette:
         raise RuntimeError(
@@ -314,18 +319,14 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
         )
 
     send_literal(tmux_exe, session, "review @my", before="C-u")
-    wait_for(tmux_exe, session, r"review @my", "quoted file reference draft")
-    spaced_reference_palette = wait_for(
-        tmux_exe, session, r'@"my folder/"', "quoted file reference completion palette"
-    )
+    spaced_reference_palette = wait_for_completion("review @my", r'@"my folder/"', "quoted file reference completion palette")
     if '@"my folder/"' not in spaced_reference_palette:
         raise RuntimeError(
             f"quoted file reference completion did not show a path with spaces\nscreen:\n{spaced_reference_palette}"
         )
 
     send_literal(tmux_exe, session, "inspect src/", before="C-u")
-    wait_for(tmux_exe, session, r"inspect src/", "normal prompt path completion draft")
-    prompt_path_palette = wait_for(tmux_exe, session, r"src/main\.cpp", "normal prompt path completion palette")
+    prompt_path_palette = wait_for_completion("inspect src/", r"src/main\.cpp", "normal prompt path completion palette")
     if "src/main.cpp" not in prompt_path_palette:
         raise RuntimeError(f"normal prompt path completion did not show workspace paths\nscreen:\n{prompt_path_palette}")
     if "[Files]" in prompt_path_palette or "directory" in prompt_path_palette or re.search(r"file [0-9]+ bytes", prompt_path_palette):
@@ -399,10 +400,9 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
             f"equals-delimited normal prompt path completion did not show workspace paths\nscreen:\n{equals_path_palette}"
         )
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "inspect path='src/")
-    single_quote_path_palette = wait_for(
-        tmux_exe, session, r"src/main\.cpp", "single-quote-delimited normal prompt path completion palette"
+    send_literal(tmux_exe, session, "inspect path='src/", before="C-u")
+    single_quote_path_palette = wait_for_completion(
+        "inspect path='src/", r"src/main\.cpp", "single-quote-delimited normal prompt path completion palette"
     )
     if "src/main.cpp" not in single_quote_path_palette:
         raise RuntimeError(
@@ -410,23 +410,18 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
             f"screen:\n{single_quote_path_palette}"
         )
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "main")
+    # The first Tab forces the palette for a bare token; the second accepts its candidate.
+    send_literal(tmux_exe, session, "main", before="C-u", after="Tab")
+    wait_for_completion("main", r"src/main\.cpp", "forced bare-token path palette")
     send_keys(tmux_exe, session, "Tab")
-    forced_path_completion = wait_for(tmux_exe, session, r"src/main\.cpp", "forced bare-token path completion")
-    if "src/main.cpp" not in forced_path_completion:
-        raise RuntimeError(f"forced path completion did not insert workspace path\nscreen:\n{forced_path_completion}")
+    wait_for_composer("src/main.cpp", "forced path completion inserted workspace path")
 
     send_literal(tmux_exe, session, "/read main", before="C-u")
-    wait_for(tmux_exe, session, r"/read main", "slash-command argument path fallback draft")
+    wait_for_composer("/read main", "slash-command argument path fallback draft")
     send_keys(tmux_exe, session, "Tab")
-    forced_slash_argument_path = wait_for(
-        tmux_exe, session, r"/read src/main\.cpp", "forced slash-command argument path fallback"
-    )
-    if "/read src/main.cpp" not in forced_slash_argument_path:
-        raise RuntimeError(
-            f"forced slash-command argument path fallback did not update the draft\nscreen:\n{forced_slash_argument_path}"
-        )
+    wait_for_completion("/read main", r"src/main\.cpp", "forced slash-command argument path palette")
+    send_keys(tmux_exe, session, "Tab")
+    wait_for_composer("/read src/main.cpp", "forced slash-command argument path fallback updated the draft")
 
     send_literal(tmux_exe, session, "/find src/*.cpp", before="C-u")
     wait_for(tmux_exe, session, r"/find src/\*\.cpp", "find alias command draft")
@@ -435,8 +430,7 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     if "find" not in find_alias or "src/main.cpp" not in find_alias:
         raise RuntimeError(f"/find alias did not render glob output\nscreen:\n{find_alias}")
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/ls src")
+    send_literal(tmux_exe, session, "/ls src", before="C-u")
     wait_for(tmux_exe, session, r"/ls src", "ls alias command draft")
     ls_palette_before_dismissal = capture(tmux_exe, session)
     send_keys(tmux_exe, session, "Escape")
@@ -446,8 +440,7 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
     if "ls" not in ls_alias or "main.cpp" not in ls_alias:
         raise RuntimeError(f"/ls alias did not render directory output\nscreen:\n{ls_alias}")
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "!pwd")
+    send_literal(tmux_exe, session, "!pwd", before="C-u")
     wait_for(tmux_exe, session, r"│  !pwd(?:\s|$)", "bang shell command draft")
     send_keys(tmux_exe, session, "Enter")
     # The user typed the command, so it runs without a permission prompt; the command and its bash tool card
@@ -482,8 +475,7 @@ def scenario_main_slash_completions(ctx: SmokeContext) -> None:
         raise RuntimeError(f"permission add receipt did not expose a Rule ID\nscreen:\n{permission_add}")
     permission_rule_id = rule_id_match.group(1)
 
-    send_keys(tmux_exe, session, "C-u")
-    send_literal(tmux_exe, session, "/permissions explain ")
+    send_literal(tmux_exe, session, "/permissions explain ", before="C-u")
     permission_rule_palette = wait_for(
         tmux_exe,
         session,
